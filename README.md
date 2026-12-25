@@ -11,6 +11,7 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 - **Memory is really freed.** The processes of closed and inactive tabs end instead of being kept for reuse.
 - **Downloads use up to 6 connections,** also on HTTP/2 and HTTP/3 sites. When one finishes early, it takes over half of the largest part left.
 - **Interrupted parallel downloads resume correctly.** Chromium's own version, which is off by default on desktop, can damage the file.
+- **Less work at startup.** The browser looks for hardware video encoders when a page needs one, instead of every time it starts. This saves about 0.4 s of CPU time.
 - **No test experiments.** Chromium's field trial testing configuration is off.
 
 Measured against an unmodified build with the same compiler settings (one run, 8 sites repeated):
@@ -55,6 +56,8 @@ With Node 22 or later, from the `bench` folder:
 node tabs_test.mjs
 node ui_test.mjs
 node download_test.mjs
+node encode_test.mjs
+node trace_cpu.mjs Baseline https://example.com
 node bench.mjs memory
 node bench.mjs load
 node bench.mjs speedometer

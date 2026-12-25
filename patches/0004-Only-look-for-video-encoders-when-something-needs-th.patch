@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:56:06 +1030
+Subject: [PATCH] Only look for video encoders when something needs them
+
+Every page's codec factory asked the GPU process for the supported encoder
+profiles as soon as it was created. The first query starts each hardware
+encoder, which took about 0.4 s of CPU time per browser start, although
+most pages never encode video. Ask when encoder support is first needed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ media/mojo/clients/mojo_codec_factory.cc      | 34 +++++++++++++++++--
+ media/mojo/clients/mojo_codec_factory.h       | 15 ++++++++
+ ...pu_video_accelerator_factories_unittest.cc | 34 +++++++++++++++++++
+ 3 files changed, 80 insertions(+), 3 deletions(-)
+
+diff --git a/media/mojo/clients/mojo_codec_factory.cc b/media/mojo/clients/mojo_codec_factory.cc
+index 2b650c8322..af9f778781 100644
+--- a/media/mojo/clients/mojo_codec_factory.cc
++++ b/media/mojo/clients/mojo_codec_factory.cc
+@@ -31,6 +31,7 @@ MojoCodecFactory::MojoCodecFactory(
+       context_provider_(std::move(context_provider)),
+       video_decode_accelerator_enabled_(video_decode_accelerator_enabled),
+       video_encode_accelerator_enabled_(video_encode_accelerator_enabled) {
++  weak_this_ = weak_factory_.GetWeakPtr();
+   media_task_runner_->PostTask(
+       FROM_HERE, base::BindOnce(&MojoCodecFactory::BindOnTaskRunner,
+                                 weak_factory_.GetWeakPtr(),
+@@ -85,6 +86,7 @@ MojoCodecFactory::GetSupportedVideoDecoderConfigs() {
+ std::optional<VideoEncodeAccelerator::SupportedProfiles>
+ MojoCodecFactory::GetVideoEncodeAcceleratorSupportedProfiles() {
+   base::AutoLock lock(supported_profiles_lock_);
++  RequestEncoderSupportIfNeeded();
+   return supported_vea_profiles_;
+ }
+ 
+@@ -108,6 +110,7 @@ bool MojoCodecFactory::IsDecoderSupportKnown() {
+ 
+ bool MojoCodecFactory::IsEncoderSupportKnown() {
+   base::AutoLock lock(supported_profiles_lock_);
++  RequestEncoderSupportIfNeeded();
+   return encoder_support_notifier_.is_notified();
+ }
+ 
+@@ -119,6 +122,7 @@ void MojoCodecFactory::NotifyDecoderSupportKnown(base::OnceClosure callback) {
+ 
+ void MojoCodecFactory::NotifyEncoderSupportKnown(base::OnceClosure callback) {
+   base::AutoLock lock(supported_profiles_lock_);
++  RequestEncoderSupportIfNeeded();
+   encoder_support_notifier_.Register(
+       base::BindPostTaskToCurrentDefault(std::move(callback)));
+ }
+@@ -187,6 +191,33 @@ void MojoCodecFactory::OnGetVideoEncodeAcceleratorSupportedProfiles(
+   }
+ }
+ 
++void MojoCodecFactory::RequestEncoderSupportIfNeeded() {
++  if (encoder_support_requested_ || encoder_support_notifier_.is_notified() ||
++      !video_encode_accelerator_enabled_) {
++    return;
++  }
++  encoder_support_requested_ = true;
++  // The constructor has already posted BindOnTaskRunner(), so that runs first.
++  media_task_runner_->PostTask(
++      FROM_HERE,
++      base::BindOnce(&MojoCodecFactory::RequestEncoderSupportOnTaskRunner,
++                     weak_this_));
++}
++
++void MojoCodecFactory::RequestEncoderSupportOnTaskRunner() {
++  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
++  {
++    base::AutoLock lock(supported_profiles_lock_);
++    // Binding may have failed, or the GPU process may be gone.
++    if (encoder_support_notifier_.is_notified()) {
++      return;
++    }
++  }
++  vea_provider_->GetVideoEncodeAcceleratorSupportedProfiles(base::BindOnce(
++      &MojoCodecFactory::OnGetVideoEncodeAcceleratorSupportedProfiles,
++      weak_factory_.GetWeakPtr()));
++}
++
+ bool MojoCodecFactory::IsEncoderReady() {
+   return supported_vea_profiles_ && !channel_token_.is_empty();
+ }
+@@ -213,9 +244,6 @@ void MojoCodecFactory::BindOnTaskRunner(
+     // profiles.
+     vea_provider_.set_disconnect_handler(base::BindOnce(
+         &MojoCodecFactory::OnEncoderSupportFailed, weak_factory_.GetWeakPtr()));
+-    vea_provider_->GetVideoEncodeAcceleratorSupportedProfiles(base::BindOnce(
+-        &MojoCodecFactory::OnGetVideoEncodeAcceleratorSupportedProfiles,
+-        weak_factory_.GetWeakPtr()));
+   } else {
+     OnEncoderSupportFailed();
+   }
+diff --git a/media/mojo/clients/mojo_codec_factory.h b/media/mojo/clients/mojo_codec_factory.h
+index 7db7158fb2..323817d559 100644
+--- a/media/mojo/clients/mojo_codec_factory.h
++++ b/media/mojo/clients/mojo_codec_factory.h
+@@ -141,6 +141,14 @@ class MojoCodecFactory {
+   void OnEncoderSupportFailed();
+   void OnGetVideoEncodeAcceleratorSupportedProfiles(
+       const VideoEncodeAccelerator::SupportedProfiles& supported_profiles);
++
++  // Asks the GPU process for the supported encoder profiles, unless that has
++  // been done already. The first query in a GPU process starts each hardware
++  // encoder, which can take half a second of CPU time, so wait until something
++  // needs to know. Most pages never encode video.
++  void RequestEncoderSupportIfNeeded()
++      EXCLUSIVE_LOCKS_REQUIRED(supported_profiles_lock_);
++
+   bool IsEncoderReady() EXCLUSIVE_LOCKS_REQUIRED(supported_profiles_lock_);
+ 
+   // Task runner on the Media thread for running multi-media operations
+@@ -172,15 +180,22 @@ class MojoCodecFactory {
+   Notifier decoder_support_notifier_ GUARDED_BY(supported_profiles_lock_);
+   Notifier encoder_support_notifier_ GUARDED_BY(supported_profiles_lock_);
+ 
++  bool encoder_support_requested_ GUARDED_BY(supported_profiles_lock_) = false;
++
+  private:
+   void BindOnTaskRunner(
+       mojo::PendingRemote<mojom::VideoEncodeAcceleratorProvider>
+           pending_vea_provider_remote);
+ 
++  void RequestEncoderSupportOnTaskRunner();
++
+   mojo::Remote<mojom::VideoEncodeAcceleratorProvider> vea_provider_;
+   base::UnguessableToken channel_token_;
+   int32_t route_id_;
+ 
++  // Created up front because encoder support may be requested on any thread.
++  // Only dereferenced on `media_task_runner_`.
++  base::WeakPtr<MojoCodecFactory> weak_this_;
+   base::WeakPtrFactory<MojoCodecFactory> weak_factory_{this};
+ };
+ 
+diff --git a/media/mojo/clients/mojo_gpu_video_accelerator_factories_unittest.cc b/media/mojo/clients/mojo_gpu_video_accelerator_factories_unittest.cc
+index b733504056..3581fc1293 100644
+--- a/media/mojo/clients/mojo_gpu_video_accelerator_factories_unittest.cc
++++ b/media/mojo/clients/mojo_gpu_video_accelerator_factories_unittest.cc
+@@ -163,10 +163,16 @@ class FakeVEAProviderImpl
+       override {}
+   void GetVideoEncodeAcceleratorSupportedProfiles(
+       GetVideoEncodeAcceleratorSupportedProfilesCallback callback) override {
++    ++supported_profiles_query_count_;
+     std::move(callback).Run(supported_profile_);
+   }
+ 
++  int supported_profiles_query_count() const {
++    return supported_profiles_query_count_;
++  }
++
+  private:
++  int supported_profiles_query_count_ = 0;
+   mojo::Receiver<media::mojom::VideoEncodeAcceleratorProvider> receiver_{this};
+   std::vector<media::VideoEncodeAccelerator::SupportedProfile>
+       supported_profile_;
+@@ -718,6 +724,34 @@ TEST_F(MojoGpuVideoAcceleratorFactoriesTest, DefaultMojoCodecFactory) {
+ }
+ #endif  // BUILDFLAG(ENABLE_MOJO_VIDEO_DECODER) || BUILDFLAG(IS_FUCHSIA)
+ 
++// Finding the supported encoder profiles is slow, so it must not happen before
++// something needs them, and must not happen more than once.
++TEST_F(MojoGpuVideoAcceleratorFactoriesTest, QueriesEncoderSupportWhenNeeded) {
++  fake_vea_provider_.SetVideoEncodeAcceleratorSupportedProfiles(
++      {media::VideoEncodeAccelerator::SupportedProfile(
++          media::VideoCodecProfile::VP9PROFILE_MAX, kCodedSize)});
++  auto gpu_factories = MojoGpuVideoAcceleratorFactories::Create(
++      gpu_channel_host_, task_environment_.GetMainThreadTaskRunner(),
++      task_environment_.GetMainThreadTaskRunner(), mock_context_provider_,
++      CreateMojoCodecFactory(mock_context_provider_, true, true), true, true,
++      true, true);
++  base::test::TestFuture<void> decoder_known;
++  gpu_factories->NotifyDecoderSupportKnown(decoder_known.GetCallback());
++  EXPECT_TRUE(decoder_known.Wait());
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(0, fake_vea_provider_.supported_profiles_query_count());
++
++  // The first question starts the query, and later ones share its result.
++  EXPECT_FALSE(gpu_factories->IsEncoderSupportKnown());
++  base::test::TestFuture<void> encoder_known;
++  gpu_factories->NotifyEncoderSupportKnown(encoder_known.GetCallback());
++  EXPECT_TRUE(encoder_known.Wait());
++  EXPECT_TRUE(gpu_factories->IsEncoderSupportKnown());
++  EXPECT_EQ(1u,
++            gpu_factories->GetVideoEncodeAcceleratorSupportedProfiles()->size());
++  EXPECT_EQ(1, fake_vea_provider_.supported_profiles_query_count());
++}
++
+ TEST_F(MojoGpuVideoAcceleratorFactoriesTest, DestroyBeforeTaskRunnerRuns) {
+   std::unique_ptr<MojoCodecFactory> codec_factory =
+       CreateMojoCodecFactory(mock_context_provider_, true, true);
