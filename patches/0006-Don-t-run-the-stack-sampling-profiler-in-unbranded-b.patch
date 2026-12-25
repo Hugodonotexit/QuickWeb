@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:20:59 +1030
+Subject: [PATCH] Don't run the stack sampling profiler in unbranded builds
+
+It ran in every session of a build without Chrome branding, but only
+branded builds upload the profiles.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/common/profiler/thread_profiler_configuration.cc | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/common/profiler/thread_profiler_configuration.cc b/chrome/common/profiler/thread_profiler_configuration.cc
+index 22b0678834..8dc2c0f23f 100644
+--- a/chrome/common/profiler/thread_profiler_configuration.cc
++++ b/chrome/common/profiler/thread_profiler_configuration.cc
+@@ -222,9 +222,10 @@ ThreadProfilerConfiguration::GenerateBrowserProcessConfiguration(
+   if (command_line->HasSwitch(switches::kDisableStackProfiler))
+     return {std::nullopt, std::nullopt};
+ 
+-#if BUILDFLAG(CHROME_FOR_TESTING)
++#if BUILDFLAG(CHROME_FOR_TESTING) || !BUILDFLAG(GOOGLE_CHROME_BRANDING)
+   // Chrome for Testing does not upload profiles, and the profiler can crash
+-  // it on Windows (crbug.com/572877174).
++  // it on Windows (crbug.com/572877174). Builds without Chrome branding don't
++  // upload profiles either, so collecting them only costs CPU time.
+   if (!::IsBrowserTestModeEnabled()) {
+     return {std::nullopt, std::nullopt};
+   }

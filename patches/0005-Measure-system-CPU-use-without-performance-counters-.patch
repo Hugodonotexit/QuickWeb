@@ -1,0 +1,356 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:20:58 +1030
+Subject: [PATCH] Measure system CPU use without performance counters at
+ startup
+
+The CPU health tracker and the page resource monitor start in every
+session. Their first Pdh query loads all performance counter providers,
+which takes around 200 ms of CPU time. Use GetSystemTimes() for them.
+Compute Pressure and tracing keep using Pdh, which also sees the CPU use
+of Hyper-V guests.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../user_tuning/cpu_health_tracker.cc         |  2 +-
+ components/performance_manager/BUILD.gn       |  9 +++
+ .../metrics/page_resource_monitor.cc          |  2 +-
+ components/system_cpu/BUILD.gn                | 10 ++++
+ components/system_cpu/cpu_probe.cc            |  9 +++
+ components/system_cpu/cpu_probe.h             |  5 ++
+ components/system_cpu/cpu_probe_win.cc        | 56 +++++++++++++++++++
+ components/system_cpu/cpu_probe_win.h         | 45 +++++++++++++++
+ .../system_cpu/cpu_probe_win_unittest.cc      | 46 +++++++++++++++
+ 9 files changed, 182 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/browser/performance_manager/user_tuning/cpu_health_tracker.cc b/chrome/browser/performance_manager/user_tuning/cpu_health_tracker.cc
+index 249ca6d52a..68198e8269 100644
+--- a/chrome/browser/performance_manager/user_tuning/cpu_health_tracker.cc
++++ b/chrome/browser/performance_manager/user_tuning/cpu_health_tracker.cc
+@@ -44,7 +44,7 @@ CpuHealthTracker::CpuHealthTracker(
+               .AddResourceType(resource_attribution::ResourceType::kCPUTime)
+               .CreateScopedQuery()) {
+   std::unique_ptr<system_cpu::CpuProbe> cpu_probe =
+-      system_cpu::CpuProbe::Create();
++      system_cpu::CpuProbe::CreateLowOverhead();
+   if (cpu_probe) {
+     cpu_probe->StartSampling();
+     cpu_probe_timer_.Start(
+diff --git a/components/performance_manager/BUILD.gn b/components/performance_manager/BUILD.gn
+index 50ba1c997b..cdfbd956ec 100644
+--- a/components/performance_manager/BUILD.gn
++++ b/components/performance_manager/BUILD.gn
+@@ -3,6 +3,7 @@
+ # found in the LICENSE file.
+ 
+ import("//components/guest_view/buildflags/buildflags.gni")
++import("//testing/test.gni")
+ import("//third_party/protobuf/proto_library.gni")
+ 
+ proto_library("site_data_proto") {
+@@ -500,6 +501,14 @@ source_set("unit_tests") {
+   configs += [ "//build/config/compiler:no_exit_time_destructors" ]
+ }
+ 
++# Only the tests above, which is much faster to build than components_unittests.
++test("performance_manager_unittests") {
++  deps = [
++    ":unit_tests",
++    "//components/test:run_all_unittests",
++  ]
++}
++
+ source_set("browser_tests") {
+   testonly = true
+ 
+diff --git a/components/performance_manager/metrics/page_resource_monitor.cc b/components/performance_manager/metrics/page_resource_monitor.cc
+index 8c43262773..8c58427594 100644
+--- a/components/performance_manager/metrics/page_resource_monitor.cc
++++ b/components/performance_manager/metrics/page_resource_monitor.cc
+@@ -124,7 +124,7 @@ PageResourceMonitor::PageResourceMonitor(bool enable_system_cpu_probe)
+   query_observation_.Observe(&resource_query_);
+   resource_query_.Start(kCollectionDelay);
+   cpu_result_converter_ = std::make_unique<CPUResultConverter>(
+-      enable_system_cpu_probe ? CpuProbe::Create() : nullptr);
++      enable_system_cpu_probe ? CpuProbe::CreateLowOverhead() : nullptr);
+ }
+ 
+ PageResourceMonitor::~PageResourceMonitor() = default;
+diff --git a/components/system_cpu/BUILD.gn b/components/system_cpu/BUILD.gn
+index 8d4f59b44e..23d372cdd6 100644
+--- a/components/system_cpu/BUILD.gn
++++ b/components/system_cpu/BUILD.gn
+@@ -2,6 +2,8 @@
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+ 
++import("//testing/test.gni")
++
+ source_set("system_cpu") {
+   sources = [
+     "cpu_probe.cc",
+@@ -88,6 +90,14 @@ source_set("unit_tests") {
+   }
+ }
+ 
++# Only the tests above, which is much faster to build than components_unittests.
++test("system_cpu_unittests") {
++  deps = [
++    ":unit_tests",
++    "//base/test:run_all_unittests",
++  ]
++}
++
+ source_set("test_support") {
+   testonly = true
+ 
+diff --git a/components/system_cpu/cpu_probe.cc b/components/system_cpu/cpu_probe.cc
+index 4c9bdb9cc8..51d7c686bc 100644
+--- a/components/system_cpu/cpu_probe.cc
++++ b/components/system_cpu/cpu_probe.cc
+@@ -35,6 +35,15 @@ std::unique_ptr<CpuProbe> CpuProbe::Create() {
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ }
+ 
++// static
++std::unique_ptr<CpuProbe> CpuProbe::CreateLowOverhead() {
++#if BUILDFLAG(IS_WIN)
++  return std::make_unique<CpuProbeWinSystemTimes>();
++#else
++  return Create();
++#endif  // BUILDFLAG(IS_WIN)
++}
++
+ CpuProbe::CpuProbe() = default;
+ 
+ CpuProbe::~CpuProbe() {
+diff --git a/components/system_cpu/cpu_probe.h b/components/system_cpu/cpu_probe.h
+index e92f12d088..9849bfa0e5 100644
+--- a/components/system_cpu/cpu_probe.h
++++ b/components/system_cpu/cpu_probe.h
+@@ -43,6 +43,11 @@ class CpuProbe {
+   // Returns nullptr if no suitable implementation exists.
+   static std::unique_ptr<CpuProbe> Create();
+ 
++  // Like Create(), but prefers an implementation that is cheap to start, for
++  // callers that sample in every browser session. On Windows, the result
++  // doesn't include CPU time used by virtual machines that run on this device.
++  static std::unique_ptr<CpuProbe> CreateLowOverhead();
++
+   CpuProbe(const CpuProbe&) = delete;
+   CpuProbe& operator=(const CpuProbe&) = delete;
+ 
+diff --git a/components/system_cpu/cpu_probe_win.cc b/components/system_cpu/cpu_probe_win.cc
+index 1a11bf5c4c..9aa36a701b 100644
+--- a/components/system_cpu/cpu_probe_win.cc
++++ b/components/system_cpu/cpu_probe_win.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "components/system_cpu/cpu_probe_win.h"
+ 
++#include <windows.h>
++
++#include <algorithm>
+ #include <optional>
+ #include <utility>
+ 
+@@ -29,6 +32,10 @@ constexpr wchar_t kHypervisorLogicalProcessorCounter[] =
+ constexpr wchar_t kProcessorCounter[] =
+     L"\\Processor(_Total)\\% Processor Time";
+ 
++uint64_t FileTimeToUint64(const FILETIME& time) {
++  return (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime;
++}
++
+ }  // namespace
+ 
+ // Helper class that performs the actual I/O. It must run on a
+@@ -173,4 +180,53 @@ base::WeakPtr<CpuProbe> CpuProbeWin::GetWeakPtr() {
+   return weak_factory_.GetWeakPtr();
+ }
+ 
++CpuProbeWinSystemTimes::CpuProbeWinSystemTimes() = default;
++
++CpuProbeWinSystemTimes::~CpuProbeWinSystemTimes() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++}
++
++// static
++std::optional<CpuSample> CpuProbeWinSystemTimes::CalculateSample(
++    const SystemTimes& begin,
++    const SystemTimes& end) {
++  if (end.total <= begin.total) {
++    return std::nullopt;
++  }
++  const double total = end.total - begin.total;
++  const double idle = end.idle > begin.idle ? end.idle - begin.idle : 0;
++  // The times aren't read atomically, so idle time can exceed the total.
++  return CpuSample{std::clamp(1.0 - idle / total, 0.0, 1.0)};
++}
++
++void CpuProbeWinSystemTimes::Update(SampleCallback callback) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::move(callback).Run(TakeSample());
++}
++
++base::WeakPtr<CpuProbe> CpuProbeWinSystemTimes::GetWeakPtr() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  return weak_factory_.GetWeakPtr();
++}
++
++std::optional<CpuSample> CpuProbeWinSystemTimes::TakeSample() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  FILETIME idle;
++  FILETIME kernel;
++  FILETIME user;
++  if (!::GetSystemTimes(&idle, &kernel, &user)) {
++    PLOG(ERROR) << "GetSystemTimes failed";
++    return std::nullopt;
++  }
++  const SystemTimes times{
++      .idle = FileTimeToUint64(idle),
++      .total = FileTimeToUint64(kernel) + FileTimeToUint64(user)};
++  std::optional<CpuSample> sample;
++  if (last_times_) {
++    sample = CalculateSample(*last_times_, times);
++  }
++  last_times_ = times;
++  return sample;
++}
++
+ }  // namespace system_cpu
+diff --git a/components/system_cpu/cpu_probe_win.h b/components/system_cpu/cpu_probe_win.h
+index a02d9a6194..7af44d0610 100644
+--- a/components/system_cpu/cpu_probe_win.h
++++ b/components/system_cpu/cpu_probe_win.h
+@@ -5,13 +5,17 @@
+ #ifndef COMPONENTS_SYSTEM_CPU_CPU_PROBE_WIN_H_
+ #define COMPONENTS_SYSTEM_CPU_CPU_PROBE_WIN_H_
+ 
++#include <stdint.h>
++
+ #include <memory>
++#include <optional>
+ 
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/thread_annotations.h"
+ #include "base/threading/sequence_bound.h"
+ #include "components/system_cpu/cpu_probe.h"
++#include "components/system_cpu/cpu_sample.h"
+ 
+ namespace system_cpu {
+ 
+@@ -44,6 +48,47 @@ class CpuProbeWin : public CpuProbe {
+       GUARDED_BY_CONTEXT(sequence_checker_){this};
+ };
+ 
++// Measures CPU utilization with GetSystemTimes(). The first use of a Pdh query
++// in a process, as in CpuProbeWin, takes around 200 ms of CPU time to load the
++// performance counter providers. GetSystemTimes() takes a few microseconds, so
++// this doesn't need a background sequence either: Update() runs its callback
++// synchronously.
++//
++// Unlike CpuProbeWin this doesn't see the CPU usage of Hyper-V guests.
++class CpuProbeWinSystemTimes : public CpuProbe {
++ public:
++  // Accumulated times of all processors, in units of 100 ns.
++  struct SystemTimes {
++    uint64_t idle = 0;
++    // Kernel (which includes idle) and user time.
++    uint64_t total = 0;
++  };
++
++  CpuProbeWinSystemTimes();
++  ~CpuProbeWinSystemTimes() override;
++
++  CpuProbeWinSystemTimes(const CpuProbeWinSystemTimes&) = delete;
++  CpuProbeWinSystemTimes& operator=(const CpuProbeWinSystemTimes&) = delete;
++
++  // Returns the utilization between `begin` and `end`, or nullopt if no time
++  // was accounted between them.
++  static std::optional<CpuSample> CalculateSample(const SystemTimes& begin,
++                                                  const SystemTimes& end);
++
++ protected:
++  // CpuProbe implementation.
++  void Update(SampleCallback callback) override;
++  base::WeakPtr<CpuProbe> GetWeakPtr() override;
++
++ private:
++  std::optional<CpuSample> TakeSample();
++
++  std::optional<SystemTimes> last_times_ GUARDED_BY_CONTEXT(sequence_checker_);
++
++  base::WeakPtrFactory<CpuProbeWinSystemTimes> weak_factory_
++      GUARDED_BY_CONTEXT(sequence_checker_){this};
++};
++
+ }  // namespace system_cpu
+ 
+ #endif  // COMPONENTS_SYSTEM_CPU_CPU_PROBE_WIN_H_
+diff --git a/components/system_cpu/cpu_probe_win_unittest.cc b/components/system_cpu/cpu_probe_win_unittest.cc
+index e4ffcbcd08..d50ed9a9dc 100644
+--- a/components/system_cpu/cpu_probe_win_unittest.cc
++++ b/components/system_cpu/cpu_probe_win_unittest.cc
+@@ -7,9 +7,11 @@
+ #include <memory>
+ #include <optional>
+ 
++#include "base/test/bind.h"
+ #include "base/test/task_environment.h"
+ #include "base/test/test_timeouts.h"
+ #include "base/threading/platform_thread.h"
++#include "base/time/time.h"
+ #include "components/system_cpu/cpu_probe.h"
+ #include "components/system_cpu/pressure_test_support.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+@@ -47,4 +49,48 @@ TEST_F(CpuProbeWinTest, ProductionDataNoCrash) {
+   }
+ }
+ 
++TEST(CpuProbeWinSystemTimesTest, ProductionData) {
++  base::test::TaskEnvironment task_environment;
++  FakePlatformCpuProbe<CpuProbeWinSystemTimes> probe;
++  EXPECT_EQ(probe.UpdateAndWaitForSample(), std::nullopt)
++      << "No baseline on first Update()";
++
++  // Longer than the interval at which Windows updates the times.
++  base::PlatformThread::Sleep(base::Milliseconds(100));
++
++  std::optional<CpuSample> sample = probe.UpdateAndWaitForSample();
++  ASSERT_TRUE(sample.has_value());
++  EXPECT_GE(sample->cpu_utilization, 0.0);
++  EXPECT_LE(sample->cpu_utilization, 1.0);
++}
++
++TEST(CpuProbeWinSystemTimesTest, CalculateSample) {
++  using Times = CpuProbeWinSystemTimes::SystemTimes;
++  auto calculate = [](Times begin, Times end) {
++    std::optional<CpuSample> sample =
++        CpuProbeWinSystemTimes::CalculateSample(begin, end);
++    return sample ? std::optional<double>(sample->cpu_utilization)
++                  : std::nullopt;
++  };
++  const Times begin{.idle = 1000, .total = 5000};
++  EXPECT_EQ(calculate(begin, {.idle = 1300, .total = 5400}), 0.25);
++  EXPECT_EQ(calculate(begin, {.idle = 1400, .total = 5400}), 0.0);
++  EXPECT_EQ(calculate(begin, {.idle = 1000, .total = 5400}), 1.0);
++  // Inconsistent readings stay in range.
++  EXPECT_EQ(calculate(begin, {.idle = 1500, .total = 5400}), 0.0);
++  EXPECT_EQ(calculate(begin, {.idle = 900, .total = 5400}), 1.0);
++  // No time passed.
++  EXPECT_EQ(calculate(begin, begin), std::nullopt);
++}
++
++TEST(CpuProbeWinSystemTimesTest, UsedForLowOverhead) {
++  base::test::TaskEnvironment task_environment;
++  std::unique_ptr<CpuProbe> probe = CpuProbe::CreateLowOverhead();
++  ASSERT_TRUE(probe);
++  // The baseline is available synchronously, unlike with CpuProbeWin.
++  bool started = false;
++  probe->StartSampling(base::BindLambdaForTesting([&] { started = true; }));
++  EXPECT_TRUE(started);
++}
++
+ }  // namespace system_cpu

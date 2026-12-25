@@ -11,7 +11,8 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 - **Memory is really freed.** The processes of closed and inactive tabs end instead of being kept for reuse.
 - **Downloads use up to 6 connections,** also on HTTP/2 and HTTP/3 sites. When one finishes early, it takes over half of the largest part left.
 - **Interrupted parallel downloads resume correctly.** Chromium's own version, which is off by default on desktop, can damage the file.
-- **Less work at startup.** The browser looks for hardware video encoders when a page needs one, instead of every time it starts. This saves about 0.4 s of CPU time.
+- **Less work at startup.** The browser no longer loads Windows' performance counters at every start (about 0.2 s of CPU time), or runs a profiler whose results only Google Chrome uploads.
+- **Video encoders are looked up only when a page needs one.** This saved about 0.4 s of CPU time on the news and video sites tested.
 - **No test experiments.** Chromium's field trial testing configuration is off.
 
 Measured against an unmodified build with the same compiler settings (one run, 8 sites repeated):
@@ -21,6 +22,13 @@ Measured against an unmodified build with the same compiler settings (one run, 8
 | 1 | 293 MB | 205 MB |
 | 10 | 988 MB | 501 MB |
 | 30 | 2,429 MB | 546 MB |
+
+Starting with a blank page (median of 6 starts, first 4 seconds):
+
+| | Chromium | QuickWeb |
+|---|---|---|
+| CPU time | 1.72 s | 1.49 s |
+| Memory | 303 MB | 234 MB |
 
 The unmodified build runs Chromium's test experiments, so the difference from the Chrome you download may be smaller.
 
@@ -58,6 +66,8 @@ node ui_test.mjs
 node download_test.mjs
 node encode_test.mjs
 node trace_cpu.mjs Baseline https://example.com
+node startup_cpu.mjs
+node idle_cpu.mjs
 node bench.mjs memory
 node bench.mjs load
 node bench.mjs speedometer
