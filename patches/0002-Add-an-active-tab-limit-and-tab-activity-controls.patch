@@ -1,0 +1,1008 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:17:26 +1030
+Subject: [PATCH] Add an active tab limit and tab activity controls
+
+- Keep at most 5 tabs loaded across all windows, discarding the least recently
+  used. Adjustable in Settings > Performance > Memory.
+- Tab menu: 'Keep tab always active' and 'Make tab inactive'.
+- Tabs kept active are not frozen either.
+- Session restore stops loading background tabs at the limit.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/generated_resources.grd            |  18 ++
+ chrome/app/settings_strings.grdp              |   9 +
+ .../api/settings_private/prefs_util.cc        |   2 +
+ chrome/browser/performance_manager/BUILD.gn   |   3 +
+ ...er_main_extra_parts_performance_manager.cc |   3 +
+ .../policies/active_tab_limit_policy.cc       | 164 ++++++++++++++++++
+ .../policies/active_tab_limit_policy.h        |  69 ++++++++
+ .../active_tab_limit_policy_unittest.cc       | 126 ++++++++++++++
+ .../policies/background_tab_loading_policy.cc |  12 ++
+ .../user_performance_tuning_manager.h         |   1 +
+ .../user_performance_tuning_manager.cc        |  16 ++
+ .../performance_page/memory_page.html.ts      |  14 +-
+ .../settings/performance_page/memory_page.ts  |  10 ++
+ chrome/browser/ui/tabs/tab_menu_model.cc      |  10 ++
+ chrome/browser/ui/tabs/tab_strip_model.cc     | 105 +++++++++++
+ chrome/browser/ui/tabs/tab_strip_model.h      |   9 +
+ .../settings_localized_strings_provider.cc    |   5 +
+ .../freezing/cannot_freeze_reason.cc          |   2 +
+ .../freezing/freezing_policy.cc               |   8 +
+ .../freezing/freezing_policy.h                |   1 +
+ .../public/freezing/cannot_freeze_reason.h    |   3 +-
+ .../public/user_tuning/prefs.h                |   6 +
+ .../performance_manager/user_tuning/prefs.cc  |   1 +
+ .../tabs/public/tab_context_menu_command.h    |   2 +
+ 24 files changed, 597 insertions(+), 2 deletions(-)
+ create mode 100644 chrome/browser/performance_manager/policies/active_tab_limit_policy.cc
+ create mode 100644 chrome/browser/performance_manager/policies/active_tab_limit_policy.h
+ create mode 100644 chrome/browser/performance_manager/policies/active_tab_limit_policy_unittest.cc
+
+diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
+index 49ae288c45..d222f3b0e5 100644
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -11531,6 +11531,15 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Google
+         <message name="IDS_TAB_CXMENU_UNPIN_TAB" desc="The label of the tab context menu item for unpinning one or more tabs.">
+           Unpin
+         </message>
++        <message name="IDS_TAB_CXMENU_KEEP_ACTIVE" desc="The label of the tab context menu item for keeping one or more tabs loaded at all times. [ICU Syntax]">
++          {NUM_TABS, plural, =1 {Keep tab always active} other {Keep tabs always active}}
++        </message>
++        <message name="IDS_TAB_CXMENU_STOP_KEEPING_ACTIVE" desc="The label of the tab context menu item for no longer keeping one or more tabs loaded at all times. [ICU Syntax]">
++          {NUM_TABS, plural, =1 {Stop keeping tab active} other {Stop keeping tabs active}}
++        </message>
++        <message name="IDS_TAB_CXMENU_MAKE_INACTIVE" desc="The label of the tab context menu item for unloading one or more tabs to free up memory. [ICU Syntax]">
++          {NUM_TABS, plural, =1 {Make tab inactive} other {Make tabs inactive}}
++        </message>
+         <message name="IDS_TAB_CXMENU_SOUND_MUTE_SITE" desc="The label of the tab context menu item for muting one or more sites. NOTE: If having no explicit # makes the phrasing awkward, feel free to add a # as necessary. [ICU Syntax]">
+           {NUM_TABS, plural, =1 {Mute site} other {Mute sites}}
+         </message>
+@@ -11661,6 +11670,15 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Google
+         <message name="IDS_TAB_CXMENU_UNPIN_TAB" desc="In Title Case: The label of the tab context menu item for unpinning one or more tabs.">
+           Unpin
+         </message>
++        <message name="IDS_TAB_CXMENU_KEEP_ACTIVE" desc="In Title Case: The label of the tab context menu item for keeping one or more tabs loaded at all times. [ICU Syntax]">
++          {NUM_TABS, plural, =1 {Keep Tab Always Active} other {Keep Tabs Always Active}}
++        </message>
++        <message name="IDS_TAB_CXMENU_STOP_KEEPING_ACTIVE" desc="In Title Case: The label of the tab context menu item for no longer keeping one or more tabs loaded at all times. [ICU Syntax]">
++          {NUM_TABS, plural, =1 {Stop Keeping Tab Active} other {Stop Keeping Tabs Active}}
++        </message>
++        <message name="IDS_TAB_CXMENU_MAKE_INACTIVE" desc="In Title Case: The label of the tab context menu item for unloading one or more tabs to free up memory. [ICU Syntax]">
++          {NUM_TABS, plural, =1 {Make Tab Inactive} other {Make Tabs Inactive}}
++        </message>
+         <message name="IDS_TAB_CXMENU_SOUND_MUTE_SITE" desc="In Title Case: The label of the tab context menu item for muting one or more sites. NOTE: If having no explicit # makes the phrasing awkward, feel free to add a # as necessary. [ICU Syntax]">
+           {NUM_TABS, plural, =1 {Mute Site} other {Mute Sites}}
+         </message>
+diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
+index 3bea0f2645..bcebac72f3 100644
+--- a/chrome/app/settings_strings.grdp
++++ b/chrome/app/settings_strings.grdp
+@@ -1152,6 +1152,15 @@
+     <message name="IDS_SETTINGS_PERFORMANCE_SPEED_PAGE_TITLE" desc="Title of the speed section in the performance settings page.">
+       Speed
+     </message>
++    <message name="IDS_SETTINGS_PERFORMANCE_ACTIVE_TAB_LIMIT_LABEL" desc="Label for the setting that chooses how many tabs can be active (loaded) at the same time">
++      Maximum active tabs
++    </message>
++    <message name="IDS_SETTINGS_PERFORMANCE_ACTIVE_TAB_LIMIT_DESCRIPTION" desc="Description for the setting that chooses how many tabs can be active (loaded) at the same time">
++      When you go over this number, the tabs you haven't used for longest become inactive. They reload when you return to them. Tabs that are pinned, playing audio, or have unsaved input stay active.
++    </message>
++    <message name="IDS_SETTINGS_PERFORMANCE_ACTIVE_TAB_LIMIT_NONE" desc="Option for not limiting how many tabs can be active (loaded) at the same time">
++      No limit
++    </message>
+     <message name="IDS_SETTINGS_PERFORMANCE_MEMORY_SAVER_MODE_SETTING" desc="Memory saver mode setting label. This mode allows the browser to save memory from background tabs">
+       Memory Saver
+     </message>
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index 17655bedbb..7491a15f2f 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -1327,6 +1327,8 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+       settings_api::PrefType::kBoolean;
+ 
+   // Performance settings.
++  (*s_allowlist)[performance_manager::user_tuning::prefs::kActiveTabLimit] =
++      settings_api::PrefType::kNumber;
+   (*s_allowlist)
+       [performance_manager::user_tuning::prefs::kMemorySaverModeState] =
+           settings_api::PrefType::kNumber;
+diff --git a/chrome/browser/performance_manager/BUILD.gn b/chrome/browser/performance_manager/BUILD.gn
+index df597cf76f..8301ed46c9 100644
+--- a/chrome/browser/performance_manager/BUILD.gn
++++ b/chrome/browser/performance_manager/BUILD.gn
+@@ -73,6 +73,7 @@ source_set("performance_manager") {
+   if (!is_android) {
+     public += [
+       "metrics/metrics_provider_desktop.h",
++      "policies/active_tab_limit_policy.h",
+       "policies/freezing_opt_out_checker.h",
+       "policies/memory_saver_memory_coordinator_policy.h",
+       "policies/memory_saver_mode_policy.h",
+@@ -212,6 +213,7 @@ source_set("impl") {
+   if (!is_android) {
+     sources += [
+       "metrics/metrics_provider_desktop.cc",
++      "policies/active_tab_limit_policy.cc",
+       "policies/freezing_opt_out_checker.cc",
+       "policies/memory_saver_memory_coordinator_policy.cc",
+       "policies/memory_saver_mode_policy.cc",
+@@ -398,6 +400,7 @@ source_set("unit_tests") {
+       "persistence/site_data/site_data_cache_facade_unittest.cc",
+       "persistence/site_data/unittest_utils.cc",
+       "persistence/site_data/unittest_utils.h",
++      "policies/active_tab_limit_policy_unittest.cc",
+       "policies/memory_saver_mode_policy_unittest.cc",
+       "policies/page_discarding_helper_unittest.cc",
+       "policies/transient_keep_alive_policy_unittest.cc",
+diff --git a/chrome/browser/performance_manager/chrome_browser_main_extra_parts_performance_manager.cc b/chrome/browser/performance_manager/chrome_browser_main_extra_parts_performance_manager.cc
+index b0d6f29c1a..df5f4b3da7 100644
+--- a/chrome/browser/performance_manager/chrome_browser_main_extra_parts_performance_manager.cc
++++ b/chrome/browser/performance_manager/chrome_browser_main_extra_parts_performance_manager.cc
+@@ -85,6 +85,7 @@
+ #include "chrome/browser/performance_manager/policies/process_rank_policy_android.h"
+ #include "chrome/browser/performance_manager/policies/swap_pressure_discarding_policy_android.h"
+ #else
++#include "chrome/browser/performance_manager/policies/active_tab_limit_policy.h"
+ #include "chrome/browser/performance_manager/policies/memory_saver_mode_policy.h"
+ #include "chrome/browser/performance_manager/policies/urgent_page_discarding_policy.h"
+ #include "chrome/browser/performance_manager/public/user_tuning/battery_saver_mode_manager.h"
+@@ -237,6 +238,8 @@ void ChromeBrowserMainExtraPartsPerformanceManager::CreatePoliciesAndDecorators(
+ 
+   graph->PassToGraph(
+       std::make_unique<performance_manager::policies::MemorySaverModePolicy>());
++  graph->PassToGraph(
++      std::make_unique<performance_manager::policies::ActiveTabLimitPolicy>());
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+diff --git a/chrome/browser/performance_manager/policies/active_tab_limit_policy.cc b/chrome/browser/performance_manager/policies/active_tab_limit_policy.cc
+new file mode 100644
+index 0000000000..2da9f41898
+--- /dev/null
++++ b/chrome/browser/performance_manager/policies/active_tab_limit_policy.cc
+@@ -0,0 +1,164 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/performance_manager/policies/active_tab_limit_policy.h"
++
++#include <algorithm>
++#include <vector>
++
++#include "base/check.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "chrome/browser/performance_manager/policies/cannot_discard_reason.h"
++#include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
++#include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
++#include "components/performance_manager/public/decorators/page_live_state_decorator.h"
++
++namespace performance_manager::policies {
++
++namespace {
++
++ActiveTabLimitPolicy* g_active_tab_limit_policy = nullptr;
++
++// Returns true if `page_node` is a tab whose page is loaded, as opposed to a
++// discarded tab or a restored tab which was not loaded yet.
++bool IsActiveTabPage(const PageNode* page_node) {
++  if (!TabPageDecorator::FromPageNode(page_node) ||
++      !page_node->GetPrimaryMainFrameNode()) {
++    return false;
++  }
++  const auto* live_state =
++      PageLiveStateDecorator::Data::FromPageNode(page_node);
++  return !live_state || !live_state->IsDiscarded();
++}
++
++}  // namespace
++
++ActiveTabLimitPolicy::ActiveTabLimitPolicy() {
++  CHECK(!g_active_tab_limit_policy);
++  g_active_tab_limit_policy = this;
++}
++
++ActiveTabLimitPolicy::~ActiveTabLimitPolicy() {
++  CHECK_EQ(this, g_active_tab_limit_policy);
++  g_active_tab_limit_policy = nullptr;
++}
++
++// static
++ActiveTabLimitPolicy* ActiveTabLimitPolicy::GetInstance() {
++  return g_active_tab_limit_policy;
++}
++
++void ActiveTabLimitPolicy::SetLimit(int limit) {
++  limit_ = std::max(limit, 0);
++  timer_.Stop();
++  ScheduleEnforce(kEnforceDelay);
++}
++
++bool ActiveTabLimitPolicy::IsAtLimit() const {
++  if (limit_ == 0) {
++    return false;
++  }
++  int num_active = 0;
++  for (const PageNode* page_node : GetOwningGraph()->GetAllPageNodes()) {
++    num_active += IsActiveTabPage(page_node);
++  }
++  return num_active >= limit_;
++}
++
++void ActiveTabLimitPolicy::OnIsVisibleChanged(const PageNode* page_node) {
++  ScheduleEnforce(kEnforceDelay);
++}
++
++void ActiveTabLimitPolicy::OnMainFrameDocumentChanged(
++    const PageNode* page_node) {
++  ScheduleEnforce(kEnforceDelay);
++}
++
++void ActiveTabLimitPolicy::OnTabAdded(
++    TabPageDecorator::TabHandle* tab_handle) {
++  ScheduleEnforce(kEnforceDelay);
++}
++
++void ActiveTabLimitPolicy::OnPassedToGraph(Graph* graph) {
++  graph->AddPageNodeObserver(this);
++  graph->GetRegisteredObjectAs<TabPageDecorator>()->AddObserver(this);
++}
++
++void ActiveTabLimitPolicy::OnTakenFromGraph(Graph* graph) {
++  timer_.Stop();
++  // Destruction order of graph-owned objects is not defined, so only unregister
++  // from `TabPageDecorator` if it's still present.
++  if (auto* decorator = graph->GetRegisteredObjectAs<TabPageDecorator>()) {
++    decorator->RemoveObserver(this);
++  }
++  graph->RemovePageNodeObserver(this);
++}
++
++void ActiveTabLimitPolicy::ScheduleEnforce(base::TimeDelta delay) {
++  if (limit_ == 0) {
++    return;
++  }
++  // Don't push back a timer that fires soon enough, otherwise a steady stream
++  // of changes could postpone enforcement forever.
++  if (timer_.IsRunning() && timer_.GetCurrentDelay() <= delay) {
++    return;
++  }
++  timer_.Start(FROM_HERE, delay,
++               base::BindOnce(&ActiveTabLimitPolicy::Enforce,
++                              base::Unretained(this)));
++}
++
++void ActiveTabLimitPolicy::Enforce() {
++  // Unlike PROACTIVE, URGENT can discard tabs which merely update their title
++  // or may show notifications. Otherwise many common sites would ignore the
++  // limit. All other protections apply.
++  constexpr auto kReason = DiscardEligibilityPolicy::DiscardReason::URGENT;
++
++  auto* eligibility_policy =
++      DiscardEligibilityPolicy::GetFromGraph(GetOwningGraph());
++  CHECK(eligibility_policy);
++
++  int num_active = 0;
++  std::vector<const PageNode*> candidates;
++  for (const PageNode* page_node : GetOwningGraph()->GetAllPageNodes()) {
++    if (!IsActiveTabPage(page_node)) {
++      continue;
++    }
++    std::vector<CannotDiscardReason> reasons;
++    const CanDiscardResult result = eligibility_policy->CanDiscard(
++        page_node, kReason, /*ignore_recent_visibility=*/true, &reasons);
++    if (std::ranges::contains(reasons,
++                              CannotDiscardReason::kDiscardAttempted)) {
++      // Already being discarded. Counting it would discard another tab instead.
++      continue;
++    }
++    ++num_active;
++    if (result == CanDiscardResult::kEligible) {
++      candidates.push_back(page_node);
++    }
++  }
++
++  const int excess = num_active - limit_;
++  if (excess <= 0) {
++    return;
++  }
++
++  // Least recently used first.
++  std::ranges::sort(candidates, {}, &PageNode::GetLastVisibilityChangeTime);
++  const bool still_over_limit = static_cast<int>(candidates.size()) < excess;
++  if (!still_over_limit) {
++    candidates.resize(excess);
++  }
++
++  if (!candidates.empty()) {
++    PageDiscardingHelper::GetFromGraph(GetOwningGraph())
++        ->ImmediatelyDiscardMultiplePages(candidates, kReason);
++  }
++  if (still_over_limit) {
++    ScheduleEnforce(kRetryDelay);
++  }
++}
++
++}  // namespace performance_manager::policies
+diff --git a/chrome/browser/performance_manager/policies/active_tab_limit_policy.h b/chrome/browser/performance_manager/policies/active_tab_limit_policy.h
+new file mode 100644
+index 0000000000..79dc42cee9
+--- /dev/null
++++ b/chrome/browser/performance_manager/policies/active_tab_limit_policy.h
+@@ -0,0 +1,69 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_ACTIVE_TAB_LIMIT_POLICY_H_
++#define CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_ACTIVE_TAB_LIMIT_POLICY_H_
++
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "components/performance_manager/public/decorators/tab_page_decorator.h"
++#include "components/performance_manager/public/graph/graph.h"
++#include "components/performance_manager/public/graph/page_node.h"
++
++namespace performance_manager::policies {
++
++// Keeps the number of active (loaded) tabs, across all windows, at or below a
++// limit chosen by the user. When there are too many, the least recently used
++// ones are discarded.
++//
++// Tabs which the user would miss (visible, pinned, playing audio, in a call,
++// holding unsaved form input, marked "keep always active"...) are never
++// discarded, but do count towards the limit. The limit can therefore be
++// exceeded when there are many such tabs.
++class ActiveTabLimitPolicy : public GraphOwned,
++                             public PageNodeObserver,
++                             public TabPageObserverDefaultImpl {
++ public:
++  // Delay between a change to the set of active tabs and enforcing the limit.
++  // Coalesces bursts of changes, such as opening several links at once.
++  static constexpr base::TimeDelta kEnforceDelay = base::Seconds(1);
++  // Delay before trying again when protected tabs kept the count above the
++  // limit. Protection may end at any time, e.g. when audio stops.
++  static constexpr base::TimeDelta kRetryDelay = base::Seconds(30);
++
++  ActiveTabLimitPolicy();
++  ~ActiveTabLimitPolicy() override;
++
++  // Returns the instance, or nullptr if there is none.
++  static ActiveTabLimitPolicy* GetInstance();
++
++  // Sets the maximum number of active tabs. 0 means no limit.
++  void SetLimit(int limit);
++
++  // Returns true if loading one more tab would exceed the limit.
++  bool IsAtLimit() const;
++
++  // PageNodeObserver:
++  void OnIsVisibleChanged(const PageNode* page_node) override;
++  void OnMainFrameDocumentChanged(const PageNode* page_node) override;
++
++  // TabPageObserverDefaultImpl:
++  void OnTabAdded(TabPageDecorator::TabHandle* tab_handle) override;
++
++  // GraphOwned:
++  void OnPassedToGraph(Graph* graph) override;
++  void OnTakenFromGraph(Graph* graph) override;
++
++ private:
++  // Makes sure that the limit is enforced within `delay`.
++  void ScheduleEnforce(base::TimeDelta delay);
++  void Enforce();
++
++  int limit_ = 0;
++  base::OneShotTimer timer_;
++};
++
++}  // namespace performance_manager::policies
++
++#endif  // CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_ACTIVE_TAB_LIMIT_POLICY_H_
+diff --git a/chrome/browser/performance_manager/policies/active_tab_limit_policy_unittest.cc b/chrome/browser/performance_manager/policies/active_tab_limit_policy_unittest.cc
+new file mode 100644
+index 0000000000..342241f230
+--- /dev/null
++++ b/chrome/browser/performance_manager/policies/active_tab_limit_policy_unittest.cc
+@@ -0,0 +1,126 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/performance_manager/policies/active_tab_limit_policy.h"
++
++#include <memory>
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
++#include "chrome/browser/performance_manager/test_support/page_discarding_utils.h"
++#include "components/performance_manager/public/decorators/page_live_state_decorator.h"
++#include "components/performance_manager/public/decorators/tab_page_decorator.h"
++
++namespace performance_manager::policies {
++
++class ActiveTabLimitPolicyTest
++    : public testing::GraphTestHarnessWithMockDiscarder {
++ public:
++  void SetUp() override {
++    testing::GraphTestHarnessWithMockDiscarder::SetUp();
++    graph()->PassToGraph(std::make_unique<TabPageDecorator>());
++    DiscardEligibilityPolicy::GetFromGraph(graph())
++        ->SetNoDiscardPatternsForProfile(
++            static_cast<PageNode*>(page_node())->GetBrowserContextID(), {});
++    auto policy = std::make_unique<ActiveTabLimitPolicy>();
++    policy_ = policy.get();
++    graph()->PassToGraph(std::move(policy));
++    // Recreates `page_node()`, so it's captured by `TabPageDecorator`.
++    RecreateNodes();
++  }
++
++  void TearDown() override {
++    tabs_.clear();
++    policy_ = nullptr;
++    testing::GraphTestHarnessWithMockDiscarder::TearDown();
++  }
++
++ protected:
++  struct Tab {
++    TestNodeWrapper<ProcessNodeImpl> process;
++    TestNodeWrapper<PageNodeImpl> page;
++    TestNodeWrapper<FrameNodeImpl> frame;
++  };
++
++  // Adds a hidden, discardable tab, more recently used than existing ones.
++  PageNodeImpl* AddTab() {
++    auto tab = std::make_unique<Tab>();
++    tab->process = CreateNode<ProcessNodeImpl>();
++    tab->page = CreateNode<PageNodeImpl>();
++    tab->frame = CreateFrameNodeAutoId(tab->process.get(), tab->page.get());
++    tab->page->SetType(PageType::kTab);
++    tab->page->SetIsVisible(true);
++    testing::MakePageNodeDiscardable(tab->page.get(), task_env());
++    tabs_.push_back(std::move(tab));
++    return tabs_.back()->page.get();
++  }
++
++  void ExpectDiscard(PageNodeImpl* page) {
++    EXPECT_CALL(*discarder(), DiscardPageNodeImpl(page))
++        .WillOnce(::testing::Return(true));
++  }
++
++  void SetLimitAndWait(int limit) {
++    policy_->SetLimit(limit);
++    task_env().FastForwardBy(ActiveTabLimitPolicy::kEnforceDelay);
++    ::testing::Mock::VerifyAndClearExpectations(discarder());
++  }
++
++  // Frames must be destroyed before their page and process, hence Tab's order.
++  std::vector<std::unique_ptr<Tab>> tabs_;
++  raw_ptr<ActiveTabLimitPolicy> policy_ = nullptr;
++};
++
++TEST_F(ActiveTabLimitPolicyTest, NoLimit) {
++  AddTab();
++  AddTab();
++  SetLimitAndWait(0);
++  EXPECT_FALSE(policy_->IsAtLimit());
++}
++
++TEST_F(ActiveTabLimitPolicyTest, BelowLimit) {
++  AddTab();
++  SetLimitAndWait(3);
++  EXPECT_FALSE(policy_->IsAtLimit());
++}
++
++TEST_F(ActiveTabLimitPolicyTest, DiscardsLeastRecentlyUsed) {
++  PageNodeImpl* const second = AddTab();
++  AddTab();
++  AddTab();
++  ExpectDiscard(page_node());
++  ExpectDiscard(second);
++  SetLimitAndWait(2);
++}
++
++TEST_F(ActiveTabLimitPolicyTest, SkipsTabKeptActive) {
++  PageNodeImpl* const second = AddTab();
++  AddTab();
++  PageLiveStateDecorator::Data::GetOrCreateForPageNode(page_node())
++      ->SetIsAutoDiscardableForTesting(false);
++  ExpectDiscard(second);
++  SetLimitAndWait(2);
++}
++
++TEST_F(ActiveTabLimitPolicyTest, SkipsVisibleTab) {
++  PageNodeImpl* const second = AddTab();
++  page_node()->SetIsVisible(true);
++  ExpectDiscard(second);
++  SetLimitAndWait(1);
++}
++
++TEST_F(ActiveTabLimitPolicyTest, RetriesWhenProtectionEnds) {
++  AddTab()->SetIsVisible(true);
++  page_node()->SetIsAudible(true);
++  SetLimitAndWait(1);
++
++  page_node()->SetIsAudible(false);
++  ExpectDiscard(page_node());
++  task_env().FastForwardBy(kTabAudioProtectionTime +
++                           2 * ActiveTabLimitPolicy::kRetryDelay);
++  ::testing::Mock::VerifyAndClearExpectations(discarder());
++}
++
++}  // namespace performance_manager::policies
+diff --git a/chrome/browser/performance_manager/policies/background_tab_loading_policy.cc b/chrome/browser/performance_manager/policies/background_tab_loading_policy.cc
+index 4feb0778e1..b27c61725d 100644
+--- a/chrome/browser/performance_manager/policies/background_tab_loading_policy.cc
++++ b/chrome/browser/performance_manager/policies/background_tab_loading_policy.cc
+@@ -39,6 +39,10 @@
+ #include "third_party/blink/public/common/permissions/permission_utils.h"
+ #include "url/gurl.h"
+ 
++#if !BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/performance_manager/policies/active_tab_limit_policy.h"
++#endif
++
+ namespace performance_manager {
+ 
+ namespace policies {
+@@ -408,6 +412,14 @@ base::DictValue BackgroundTabLoadingPolicy::DescribeSystemNodeData(
+ 
+ bool BackgroundTabLoadingPolicy::ShouldLoad(
+     const PageNodeToLoadData& page_node_data) {
++#if !BUILDFLAG(IS_ANDROID)
++  // Don't load tabs which would be discarded right away.
++  if (auto* limit_policy = ActiveTabLimitPolicy::GetInstance();
++      limit_policy && limit_policy->IsAtLimit()) {
++    return false;
++  }
++#endif
++
+   if (tab_loads_started_ < min_tabs_to_load_) {
+     return true;
+   }
+diff --git a/chrome/browser/performance_manager/public/user_tuning/user_performance_tuning_manager.h b/chrome/browser/performance_manager/public/user_tuning/user_performance_tuning_manager.h
+index 2f9aac063e..a7ed5f8f25 100644
+--- a/chrome/browser/performance_manager/public/user_tuning/user_performance_tuning_manager.h
++++ b/chrome/browser/performance_manager/public/user_tuning/user_performance_tuning_manager.h
+@@ -179,6 +179,7 @@ class UserPerformanceTuningManager {
+   void OnMemorySaverAggressivenessPrefChanged();
+ 
+   void UpdateTabFreezingState();
++  void UpdateActiveTabLimit();
+   void OnTabFreezingPrefChanged();
+ 
+   void NotifyTabCountThresholdReached();
+diff --git a/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc b/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc
+index bb913b0f4d..250729d4fb 100644
+--- a/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc
++++ b/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc
+@@ -16,6 +16,7 @@
+ #include "base/time/time.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++#include "chrome/browser/performance_manager/policies/active_tab_limit_policy.h"
+ #include "chrome/browser/performance_manager/policies/memory_saver_mode_policy.h"
+ #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
+ #include "chrome/browser/performance_manager/user_tuning/user_performance_tuning_notifier.h"
+@@ -258,6 +259,21 @@ void UserPerformanceTuningManager::Start() {
+           base::Unretained(this)));
+   // Make sure the initial state of the pref is passed on to the policy.
+   UpdateTabFreezingState();
++
++  pref_change_registrar_.Add(
++      prefs::kActiveTabLimit,
++      base::BindRepeating(&UserPerformanceTuningManager::UpdateActiveTabLimit,
++                          base::Unretained(this)));
++  // Make sure the initial state of the pref is passed on to the policy.
++  UpdateActiveTabLimit();
++}
++
++void UserPerformanceTuningManager::UpdateActiveTabLimit() {
++  // The policy doesn't exist in some tests.
++  if (auto* policy = policies::ActiveTabLimitPolicy::GetInstance()) {
++    policy->SetLimit(
++        pref_change_registrar_.prefs()->GetInteger(prefs::kActiveTabLimit));
++  }
+ }
+ 
+ void UserPerformanceTuningManager::UpdateMemorySaverModeState() {
+diff --git a/chrome/browser/resources/settings/performance_page/memory_page.html.ts b/chrome/browser/resources/settings/performance_page/memory_page.html.ts
+index 7b5b47682c..4f1079f582 100644
+--- a/chrome/browser/resources/settings/performance_page/memory_page.html.ts
++++ b/chrome/browser/resources/settings/performance_page/memory_page.html.ts
+@@ -12,7 +12,19 @@ export function getHtml(this: SettingsMemoryPageElement) {
+ <settings-section ?show-send-feedback-button="${this.showSendFeedbackButton_()}"
+     @send-feedback="${this.onSendFeedback_}"
+     page-title="$i18n{memoryPageTitle}">
+-  <settings-toggle-button id="toggleButton"
++  <div class="cr-row first">
++    <div class="flex cr-padded-text" aria-hidden="true">
++      <div>$i18n{activeTabLimitLabel}</div>
++      <div class="cr-secondary-text">$i18n{activeTabLimitDescription}</div>
++    </div>
++    <settings-dropdown-menu id="activeTabLimit"
++        label="$i18n{activeTabLimitLabel}"
++        sub-label="$i18n{activeTabLimitDescription}"
++        pref-key="performance_tuning.active_tab_limit"
++        .menuOptions="${this.activeTabLimitOptions_}">
++    </settings-dropdown-menu>
++  </div>
++  <settings-toggle-button id="toggleButton" class="hr"
+       @change="${this.onMemorySaverModeChange_}"
+       pref-key="performance_tuning.high_efficiency_mode.state"
+       label="$i18n{memorySaverModeLabel}"
+diff --git a/chrome/browser/resources/settings/performance_page/memory_page.ts b/chrome/browser/resources/settings/performance_page/memory_page.ts
+index a86ae1b111..6a42c633b1 100644
+--- a/chrome/browser/resources/settings/performance_page/memory_page.ts
++++ b/chrome/browser/resources/settings/performance_page/memory_page.ts
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ import '../controls/controlled_radio_button.js';
++import '../controls/settings_dropdown_menu.js';
+ import '../controls/settings_radio_group.js';
+ import '../controls/settings_toggle_button.js';
+ import 'chrome://resources/cr_elements/cr_collapse/cr_collapse.js';
+@@ -13,6 +14,7 @@ import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_
+ import {OpenWindowProxyImpl} from 'chrome://resources/js/open_window_proxy.js';
+ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ 
++import type {DropdownMenuOptionList} from '../controls/settings_dropdown_menu.js';
+ import type {SettingsToggleButtonElement} from '../controls/settings_toggle_button.js';
+ import {loadTimeData} from '../i18n_setup.js';
+ 
+@@ -22,6 +24,8 @@ import {PerformanceBrowserProxyImpl, PerformanceFeedbackCategory} from './perfor
+ import type {PerformanceMetricsProxy} from './performance_metrics_proxy.js';
+ import {MemorySaverModeState, PerformanceMetricsProxyImpl} from './performance_metrics_proxy.js';
+ 
++export const ACTIVE_TAB_LIMIT_PREF = 'performance_tuning.active_tab_limit';
++
+ export const MEMORY_SAVER_MODE_PREF =
+     'performance_tuning.high_efficiency_mode.state';
+ 
+@@ -51,12 +55,18 @@ export class SettingsMemoryPageElement extends SettingsMemoryPageElementBase {
+ 
+   static override get properties() {
+     return {
++      activeTabLimitOptions_: {type: Array},
+       numericUncheckedValues_: {type: Array},
+       numericCheckedValue_: {type: Number},
+       memorySaverStatePref_: {type: Object},
+     };
+   }
+ 
++  protected accessor activeTabLimitOptions_: DropdownMenuOptionList = [
++    ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 30].map(
++        value => ({value, name: value.toLocaleString()})),
++    {value: 0, name: loadTimeData.getString('activeTabLimitNone')},
++  ];
+   protected accessor numericUncheckedValues_: MemorySaverModeState[] =
+       [MemorySaverModeState.DISABLED];
+   protected accessor numericCheckedValue_: MemorySaverModeState =
+diff --git a/chrome/browser/ui/tabs/tab_menu_model.cc b/chrome/browser/ui/tabs/tab_menu_model.cc
+index 001dffea4e..588173dfd1 100644
+--- a/chrome/browser/ui/tabs/tab_menu_model.cc
++++ b/chrome/browser/ui/tabs/tab_menu_model.cc
+@@ -576,6 +576,16 @@ void TabMenuModel::Build(tabs::TabHandle context_tab) {
+             ui::kColorMenuIcon, ui::SimpleMenuModel::kDefaultIconSize));
+   }
+ 
++  AddItem(TabStripModel::CommandToggleKeepActive,
++          l10n_util::GetPluralStringFUTF16(
++              tab_strip_->WillContextMenuKeepActive(context_tab)
++                  ? IDS_TAB_CXMENU_KEEP_ACTIVE
++                  : IDS_TAB_CXMENU_STOP_KEEPING_ACTIVE,
++              num_tabs));
++  AddItem(TabStripModel::CommandMakeInactive,
++          l10n_util::GetPluralStringFUTF16(IDS_TAB_CXMENU_MAKE_INACTIVE,
++                                           num_tabs));
++
+   const bool show_glic_items =
+       glic::GlicEnabling::IsReadyForProfile(tab_strip_->profile());
+   const bool show_ai_mode_share = tab_strip_->IsContextMenuCommandEnabled(
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
+index 071f220548..67f9e851fd 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -35,6 +35,7 @@
+ #include "base/notimplemented.h"
+ #include "base/notreached.h"
+ #include "base/observer_list.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/trace_event/common/trace_event_common.h"
+ #include "base/trace_event/trace_event.h"
+ #include "base/types/pass_key.h"
+@@ -49,6 +50,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/reading_list/reading_list_model_factory.h"
+ #include "chrome/browser/resource_coordinator/tab_helper.h"
++#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+ #include "chrome/browser/search/search.h"
+ #include "chrome/browser/send_tab_to_self/send_tab_to_self_util.h"
+ #include "chrome/browser/ui/bookmarks/bookmark_utils.h"
+@@ -194,6 +196,23 @@ void RecordToggleFocusGroupMetrics(bool is_unfocus,
+   }
+ }
+ 
++// Returns the object controlling whether `tab` is loaded, or nullptr.
++resource_coordinator::TabLifecycleUnitExternal* GetLifecycleUnit(
++    tabs::TabHandle tab) {
++  tabs::TabInterface* const tab_ptr = tab.Get();
++  return tab_ptr && tab_ptr->GetContents()
++             ? resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
++                   tab_ptr->GetContents())
++             : nullptr;
++}
++
++// Returns true if `tab` is loaded, and can thus be discarded.
++bool CanMakeInactive(tabs::TabHandle tab) {
++  const auto* lifecycle_unit = GetLifecycleUnit(tab);
++  return lifecycle_unit && lifecycle_unit->GetTabState() !=
++                               ::mojom::LifecycleUnitState::DISCARDED;
++}
++
+ bool ShouldActivateWindowForContextMenuCommand(
+     TabStripModel::ContextMenuCommand command_id) {
+   switch (command_id) {
+@@ -230,6 +249,8 @@ bool ShouldActivateWindowForContextMenuCommand(
+     case TabStripModel::CommandAiModeCreateNewThread:
+     case TabStripModel::CommandAiModeUnshare:
+     case TabStripModel::CommandToggleFocusGroup:
++    case TabStripModel::CommandToggleKeepActive:
++    case TabStripModel::CommandMakeInactive:
+       return true;
+   }
+ }
+@@ -2922,6 +2943,25 @@ bool TabStripModel::IsContextMenuCommandEnabled(
+     case CommandTogglePinned:
+       return true;
+ 
++    case CommandToggleKeepActive:
++      return std::ranges::any_of(
++          GetTabsForCommand(context_tab), [](tabs::TabHandle tab) {
++            return GetLifecycleUnit(tab) != nullptr;
++          });
++
++    case CommandMakeInactive: {
++      const std::vector<tabs::TabHandle> tabs = GetTabsForCommand(context_tab);
++      // Some tab must remain to be shown instead of the active one.
++      const bool includes_active_tab = std::ranges::any_of(
++          tabs, [this](tabs::TabHandle tab) {
++            return tab.Get() && tab.Get() == GetActiveTab();
++          });
++      if (includes_active_tab && static_cast<int>(tabs.size()) == count()) {
++        return false;
++      }
++      return std::ranges::any_of(tabs, &CanMakeInactive);
++    }
++
+     case CommandToggleGrouped:
+       return SupportsTabGroups();
+ 
+@@ -3225,6 +3265,20 @@ void TabStripModel::ExecuteContextMenuCommand(tabs::TabHandle context_tab,
+       break;
+     }
+ 
++    case CommandToggleKeepActive: {
++      const bool keep_active = WillContextMenuKeepActive(context_tab);
++      for (tabs::TabHandle tab : GetTabsForCommand(context_tab)) {
++        if (auto* lifecycle_unit = GetLifecycleUnit(tab)) {
++          lifecycle_unit->SetAutoDiscardable(!keep_active);
++        }
++      }
++      break;
++    }
++
++    case CommandMakeInactive:
++      MakeTabsInactive(GetTabsForCommand(context_tab));
++      break;
++
+     case CommandToggleGrouped: {
+       base::UmaHistogramCounts1000(
+           "Tab.ContextMenu.ToggleGrouped.SelectedTabsCount",
+@@ -3847,6 +3901,57 @@ bool TabStripModel::WillContextMenuPin(tabs::TabHandle context_tab) {
+   return false;
+ }
+ 
++bool TabStripModel::WillContextMenuKeepActive(tabs::TabHandle context_tab) {
++  // If all tabs are kept active, then stop doing so, otherwise keep all active.
++  return std::ranges::any_of(
++      GetTabsForCommand(context_tab), [](tabs::TabHandle tab) {
++        const auto* lifecycle_unit = GetLifecycleUnit(tab);
++        return lifecycle_unit && lifecycle_unit->IsAutoDiscardable();
++      });
++}
++
++void TabStripModel::MakeTabsInactive(const std::vector<tabs::TabHandle>& tabs) {
++  if (GetActiveTab() &&
++      std::ranges::contains(tabs, GetActiveTab()->GetHandle())) {
++    // Show the most recently used other tab, preferably one that is loaded.
++    tabs::TabInterface* next_tab = nullptr;
++    std::pair<bool, base::TimeTicks> next_rank;
++    for (int i = 0; i < count(); ++i) {
++      tabs::TabInterface* const tab = GetTabAtIndex(i);
++      if (std::ranges::contains(tabs, tab->GetHandle())) {
++        continue;
++      }
++      const std::pair<bool, base::TimeTicks> rank(
++          CanMakeInactive(tab->GetHandle()),
++          tab->GetContents()->GetLastActiveTimeTicks());
++      if (!next_tab || rank > next_rank) {
++        next_tab = tab;
++        next_rank = rank;
++      }
++    }
++    if (!next_tab) {
++      return;
++    }
++    ActivateTabAt(GetIndexOfTab(next_tab));
++  }
++
++  // Discarding modifies the tab strip, so do it once the current command and
++  // the tab switch are done.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](const std::vector<tabs::TabHandle>& tabs) {
++            for (tabs::TabHandle tab : tabs) {
++              // The tab may have been closed or activated in the meantime.
++              if (CanMakeInactive(tab) && !tab.Get()->IsActivated()) {
++                GetLifecycleUnit(tab)->DiscardTab(
++                    ::mojom::LifecycleUnitDiscardReason::EXTERNAL);
++              }
++            }
++          },
++          tabs));
++}
++
+ bool TabStripModel::WillContextMenuGroup(tabs::TabHandle context_tab) {
+   if (!group_model_) {
+     return false;
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.h b/chrome/browser/ui/tabs/tab_strip_model.h
+index 773ec66181..df34f33ca0 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.h
++++ b/chrome/browser/ui/tabs/tab_strip_model.h
+@@ -895,6 +895,11 @@ class TabStripModel {
+   // supplied to `ExecuteContextMenuCommand`.
+   bool WillContextMenuPin(tabs::TabHandle context_tab);
+ 
++  // Returns true if 'CommandToggleKeepActive' will keep tabs always active, as
++  // opposed to letting them become inactive again. `context_tab` is the tab
++  // supplied to `ExecuteContextMenuCommand`.
++  bool WillContextMenuKeepActive(tabs::TabHandle context_tab);
++
+   // Returns true if 'CommandToggleGrouped' will group. `context_tab` is the tab
+   // supplied to `ExecuteContextMenuCommand`.
+   bool WillContextMenuGroup(tabs::TabHandle context_tab);
+@@ -1174,6 +1179,10 @@ class TabStripModel {
+   // increasing order.
+   std::vector<int> GetIndicesForCommand(int index) const;
+ 
++  // Discards `tabs` to free their memory. If the active tab is one of them,
++  // another tab is activated first.
++  void MakeTabsInactive(const std::vector<tabs::TabHandle>& tabs);
++
+   // Returns sorted indices corresponding to `tabs`. Any tabs not present in
+   // this model are ignored.
+   std::vector<int> GetSortedIndicesForTabs(
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index f7eca2dda7..98cfc6e119 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -1298,6 +1298,11 @@ void AddPerformanceStrings(content::WebUIDataSource* html_source) {
+        IDS_SETTINGS_PERFORMANCE_GENERAL_PAGE_TITLE},
+       {"memoryPageTitle", IDS_SETTINGS_PERFORMANCE_MEMORY_PAGE_TITLE},
+       {"speedPageTitle", IDS_SETTINGS_PERFORMANCE_SPEED_PAGE_TITLE},
++      {"activeTabLimitLabel",
++       IDS_SETTINGS_PERFORMANCE_ACTIVE_TAB_LIMIT_LABEL},
++      {"activeTabLimitDescription",
++       IDS_SETTINGS_PERFORMANCE_ACTIVE_TAB_LIMIT_DESCRIPTION},
++      {"activeTabLimitNone", IDS_SETTINGS_PERFORMANCE_ACTIVE_TAB_LIMIT_NONE},
+       {"memorySaverModeLabel",
+        IDS_SETTINGS_PERFORMANCE_MEMORY_SAVER_MODE_SETTING},
+       {"memorySaverModeHeuristicsLabel",
+diff --git a/components/performance_manager/freezing/cannot_freeze_reason.cc b/components/performance_manager/freezing/cannot_freeze_reason.cc
+index e3306c548a..e79e0b2634 100644
+--- a/components/performance_manager/freezing/cannot_freeze_reason.cc
++++ b/components/performance_manager/freezing/cannot_freeze_reason.cc
+@@ -56,6 +56,8 @@ const char* CannotFreezeReasonToString(CannotFreezeReason reason) {
+       return "most recently used";
+     case CannotFreezeReason::kWebUI:
+       return "WebUI";
++    case CannotFreezeReason::kKeptActive:
++      return "kept active";
+   }
+   NOTREACHED();
+ }
+diff --git a/components/performance_manager/freezing/freezing_policy.cc b/components/performance_manager/freezing/freezing_policy.cc
+index 90bd2c8e47..afa9a17348 100644
+--- a/components/performance_manager/freezing/freezing_policy.cc
++++ b/components/performance_manager/freezing/freezing_policy.cc
+@@ -971,6 +971,14 @@ void FreezingPolicy::OnIsCapturingAudioChanged(const PageNode* page_node) {
+                              CannotFreezeReason::kCapturingAudio);
+ }
+ 
++void FreezingPolicy::OnIsAutoDiscardableChanged(const PageNode* page_node) {
++  const bool kept_active =
++      !PageLiveStateDecorator::Data::FromPageNode(page_node)
++           ->IsAutoDiscardable();
++  OnCannotFreezeReasonChange(page_node, /*add=*/kept_active,
++                             CannotFreezeReason::kKeptActive);
++}
++
+ void FreezingPolicy::OnIsBeingMirroredChanged(const PageNode* page_node) {
+   OnCannotFreezeReasonChange(page_node, /*add=*/IsPageBeingMirrored(page_node),
+                              CannotFreezeReason::kBeingMirrored);
+diff --git a/components/performance_manager/freezing/freezing_policy.h b/components/performance_manager/freezing/freezing_policy.h
+index c416430447..3dba7b5d3f 100644
+--- a/components/performance_manager/freezing/freezing_policy.h
++++ b/components/performance_manager/freezing/freezing_policy.h
+@@ -231,6 +231,7 @@ class FreezingPolicy : public PageNodeObserver,
+   void OnIsAudibleChanged(const FrameNode* frame_node) override;
+ 
+   // PageLiveStateObserver:
++  void OnIsAutoDiscardableChanged(const PageNode* page_node) override;
+   void OnIsConnectedToUSBDeviceChanged(const PageNode* page_node) override;
+   void OnIsConnectedToBluetoothDeviceChanged(
+       const PageNode* page_node) override;
+diff --git a/components/performance_manager/public/freezing/cannot_freeze_reason.h b/components/performance_manager/public/freezing/cannot_freeze_reason.h
+index e48b752b4a..2d459359ac 100644
+--- a/components/performance_manager/public/freezing/cannot_freeze_reason.h
++++ b/components/performance_manager/public/freezing/cannot_freeze_reason.h
+@@ -39,7 +39,8 @@ enum class CannotFreezeReason {
+   kOptedOut,
+   kMostRecentlyUsed,
+   kWebUI,
+-  kMax = kWebUI,  // Upper bound for EnumSet.
++  kKeptActive,
++  kMax = kKeptActive,  // Upper bound for EnumSet.
+ };
+ 
+ using CannotFreezeReasonSet = base::EnumSet<CannotFreezeReason,
+diff --git a/components/performance_manager/public/user_tuning/prefs.h b/components/performance_manager/public/user_tuning/prefs.h
+index fef19f1904..23a70fa62a 100644
+--- a/components/performance_manager/public/user_tuning/prefs.h
++++ b/components/performance_manager/public/user_tuning/prefs.h
+@@ -94,6 +94,12 @@ inline constexpr char kForceForegroundPriorityForUrls[] =
+ inline constexpr char kDiscardRingTreatmentEnabled[] =
+     "performance_tuning.discard_ring_treatment.enabled";
+ 
++// The pref storing the maximum number of active (loaded) tabs. The least
++// recently used tabs above the limit are discarded. 0 means no limit.
++inline constexpr char kActiveTabLimit[] = "performance_tuning.active_tab_limit";
++
++constexpr int kDefaultActiveTabLimit = 5;
++
+ // The pref storing whether automatic tab freezing is enabled.
+ inline constexpr char kTabFreezingEnabled[] =
+     "performance_tuning.tab_freezing.enabled";
+diff --git a/components/performance_manager/user_tuning/prefs.cc b/components/performance_manager/user_tuning/prefs.cc
+index 8effd2c5e0..a7fd16e3d9 100644
+--- a/components/performance_manager/user_tuning/prefs.cc
++++ b/components/performance_manager/user_tuning/prefs.cc
+@@ -41,6 +41,7 @@ void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
+       static_cast<int>(BatterySaverModeState::kEnabledBelowThreshold));
+   registry->RegisterTimePref(kLastBatteryUseTimestamp, base::Time());
+   registry->RegisterBooleanPref(kDiscardRingTreatmentEnabled, true);
++  registry->RegisterIntegerPref(kActiveTabLimit, kDefaultActiveTabLimit);
+   registry->RegisterBooleanPref(kTabFreezingEnabled, true);
+   registry->RegisterBooleanPref(kPerformanceInterventionNotificationEnabled,
+                                 true);
+diff --git a/components/tabs/public/tab_context_menu_command.h b/components/tabs/public/tab_context_menu_command.h
+index 2ea2372364..a75891eadb 100644
+--- a/components/tabs/public/tab_context_menu_command.h
++++ b/components/tabs/public/tab_context_menu_command.h
+@@ -42,6 +42,8 @@ enum TabContextMenuCommand {
+   CommandAiModeCreateNewThread,
+   CommandAiModeUnshare,
+   CommandToggleFocusGroup,
++  CommandToggleKeepActive,
++  CommandMakeInactive,
+ };
+ // LINT.ThenChange(//tools/metrics/histograms/metadata/tab/histograms.xml:TabContextMenuCommand)
+ 

@@ -1,0 +1,12 @@
+# QuickWeb, optimised like an official release (PGO + ThinLTO). The unmodified build is in out/BaselineApp.
+is_official_build = true
+is_debug = false
+is_component_build = false
+target_cpu = "x64"
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+chrome_pgo_phase = 2
+# QuickWeb: don't run Chromium's test experiments. They override our defaults,
+# keep unused processes alive and use more memory.
+disable_fieldtrial_testing_config = true

@@ -1,0 +1,9 @@
+chromium/
+depot_tools/
+*.log
+runtime_deps.txt
+quick.*
+quick_targets.txt
+check.cmd
+bench/diag*.mjs
+bench/results/
