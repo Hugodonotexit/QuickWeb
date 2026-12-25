@@ -14,14 +14,15 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 - **Active tab limit.** At most 5 tabs stay loaded; the least recently used ones become inactive and reload when you return to them. Change it in Settings > Performance > Memory.
 - **Tab menu.** Right-click a tab to keep it always active, or to make it inactive now.
 - **Memory is really freed.** The processes of closed and inactive tabs end instead of being kept for reuse.
-- **Downloads use up to 6 connections,** also on HTTP/2 and HTTP/3 sites. When one finishes early, it takes over half of the largest part left.
+- **Downloads use up to 6 connections,** also on sites with HTTP/2 or HTTP/3. When one finishes early, it takes over half of the largest part left.
 - **Interrupted parallel downloads resume correctly.** Chromium's own version, which is off by default on desktop, can damage the file.
 - **Less work at startup.** The browser no longer loads Windows' performance counters at every start (about 0.2 s of CPU time), or runs a profiler whose results only Google Chrome uploads.
 - **Video encoders are looked up only when a page needs one.** This saved about 0.4 s of CPU time on the news and video sites tested.
 - **Less repeated work.** Windows is asked for the monitor setup at most once a second instead of for every frame, and measurements that only Google Chrome uploads are skipped.
 - **Its own identity.** Name, version, logo, dark blue look, profile folder and settings are separate from Chrome and Chromium.
 - **Sync without an account.** Settings > You and Google creates a sync code; enter it on your other computers to share bookmarks, passwords, settings, extensions and open tabs. Everything except the list of your computers is encrypted before it is sent. Whoever has the code can read the data, and nobody can recover a lost code. Browsing history isn't synced. The server is quickweb.zetalon.com.
-- **Common video formats and protected video.** H.264 and AAC are on, and so is PlayReady, the copy protection in Windows 11, if the graphics hardware supports it. Widevine isn't included. Handing out builds with H.264 and AAC may need patent licences.
+- **H.264 and AAC come from Windows.** Most video sites need these formats. QuickWeb contains no decoder or encoder for them: it uses the graphics card, or Windows' own decoder if the card can't play a video. 10-bit H.264, which few sites use, doesn't play. Windows "N" editions need Microsoft's free Media Feature Pack for this.
+- **Protected video.** PlayReady, the copy protection in Windows 11, is on if the graphics hardware supports it. Widevine isn't included.
 - **No test experiments.** Chromium's field trial testing configuration is off.
 
 Measured against an unmodified build with the same compiler settings (one run, 8 sites repeated):
@@ -47,14 +48,22 @@ Downloading a 48 MB file from test servers that limit each connection to 4 MB/s 
 
 | Server | Chromium | QuickWeb |
 |---|---|---|
-| HTTP/1.1 | 17.7 s | 3.0 s |
-| HTTP/2 | 18.1 s | 3.3 s |
-| HTTP/1.1, one connection 10 times slower | 17.7 s | 7.5 s |
-| No range support | 17.7 s | 18.0 s |
+| HTTP/1.1 | 12.0 s | 2.1 s |
+| HTTP/2 | 12.0 s | 2.1 s |
+| HTTP/3 | 12.0 s | 2.1 s |
+| HTTP/3 only | 12.0 s | 12.0 s |
+| HTTP/1.1, one connection 10 times slower | 12.0 s | 6.6 s |
+| No range support | 12.0 s | 12.0 s |
 
-![Download times on four kinds of server](docs/downloads.png)
+The extra connections use HTTP/1.1, even if the page and the first connection use HTTP/2 or HTTP/3. That isn't possible with a server that only offers HTTP/3.
+
+![Download times on six kinds of server](docs/downloads.png)
 
 This only helps when the server limits each connection. If one connection already fills your line, downloads take about as long as before, or slightly longer.
+
+## Install
+
+Download `QuickWebSetup.exe` from the [latest release](https://github.com/Hugodonotexit/QuickWeb/releases/latest) and run it. It needs 64-bit Windows 10 or later and installs for your account only, without administrator rights. The installer isn't signed, so Windows may warn about it: choose "More info", then "Run anyway".
 
 ## Build
 
@@ -79,6 +88,7 @@ With Node 22 or later, from the `bench` folder:
 node tabs_test.mjs
 node ui_test.mjs
 node download_test.mjs
+node codec_test.mjs
 node encode_test.mjs
 node drm_test.mjs
 node sync_test.mjs
@@ -90,6 +100,8 @@ node bench.mjs memory
 node bench.mjs load
 node bench.mjs speedometer
 ```
+
+The HTTP/3 downloads need Python with `aioquic`, given as `PYTHON=path\to\python.exe`. Without it, they are left out.
 
 `python charts.py` redraws the graphs from the tables above.
 

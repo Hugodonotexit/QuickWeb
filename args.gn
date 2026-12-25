@@ -10,8 +10,10 @@ chrome_pgo_phase = 2
 # QuickWeb: don't run Chromium's test experiments. They override our defaults,
 # keep unused processes alive and use more memory.
 disable_fieldtrial_testing_config = true
-# H.264 video and AAC sound, which many websites need. Handing out builds with these may need patent licences.
+# H.264 video and AAC sound, which many websites need, come from Windows and the graphics card.
+# The browser itself contains no decoder or encoder for them.
 proprietary_codecs = true
-ffmpeg_branding = "Chrome"
+ffmpeg_branding = "Chromium"
+media_use_openh264 = false
 # Protected video through PlayReady, which is part of Windows 11. Needs a graphics card with hardware protection.
 enable_playready = true

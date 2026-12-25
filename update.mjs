@@ -119,6 +119,7 @@ async function finish() {
   const bench = (f, ...a) => test(f, process.execPath, [f, ...a], join(ROOT, 'bench')), results = [];
   results.push(...await Promise.all([...unit.map(u => test(u, join(OUT, `${u}.exe`), ['--test-launcher-jobs=4'], SRC)), bench('download_test.mjs', 'Baseline', 'local')]));
   results.push(...await Promise.all([bench('tabs_test.mjs'), bench('ui_test.mjs'), bench('encode_test.mjs')]));
+  results.push(await bench('codec_test.mjs')); // alone, because it plays videos in real time
   if (results.includes(false)) throw new Stop('A test failed. The version before the update is in chromium\\src\\out\\Previous.');
   writeFileSync(TESTED, v);
   if (v === released()) { say(`QuickWeb ${v} passed all tests.`); return; }
