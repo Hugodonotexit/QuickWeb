@@ -1,0 +1,955 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:42:26 +1030
+Subject: [PATCH] Download files over several connections
+
+Turn on parallel downloading on desktop, with 6 requests instead of 3.
+
+Give each request its own HTTP/1.1 connection. On HTTP/2 and HTTP/3 sites
+they used to share one connection, and so its speed. They have their own
+socket pool group, so that a download doesn't use up the connections that
+pages from the same server need.
+
+When a request finishes, split the largest remaining part with a new one.
+The slowest connection used to decide when the download finished. Servers
+that refuse requests don't get more of them.
+
+Fix damaged files after resuming an interrupted parallel download. The
+partial file was truncated to the number of bytes received, which removed
+slices after the holes, and they were never downloaded again. Also refuse
+to resume a partial file that is too short to have all of its slices, and
+check that every response is for the same version of the file.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ components/download/internal/common/BUILD.gn  |  9 ++
+ .../internal/common/download_file_impl.cc     | 24 ++++-
+ .../internal/common/download_file_unittest.cc | 55 +++++++++++
+ .../internal/common/download_utils.cc         |  3 +
+ .../internal/common/download_worker.cc        | 13 +++
+ .../internal/common/download_worker.h         | 16 +++
+ .../internal/common/parallel_download_job.cc  | 68 +++++++++++++
+ .../internal/common/parallel_download_job.h   | 22 +++++
+ .../common/parallel_download_job_unittest.cc  | 98 ++++++++++++++++++-
+ .../common/parallel_download_utils.cc         | 43 +++++++-
+ .../internal/common/parallel_download_utils.h | 12 +++
+ .../public/common/download_features.cc        | 11 +--
+ .../public/common/download_features.h         |  5 +
+ .../public/common/download_url_parameters.h   |  8 ++
+ net/base/load_flags_list.h                    |  8 ++
+ net/http/http_stream_factory_job.cc           | 12 ++-
+ .../http_stream_factory_job_controller.cc     |  5 +-
+ net/socket/client_socket_pool.cc              | 18 ++--
+ net/socket/client_socket_pool.h               |  9 +-
+ net/socket/client_socket_pool_manager.cc      |  4 +-
+ 20 files changed, 420 insertions(+), 23 deletions(-)
+
+diff --git a/components/download/internal/common/BUILD.gn b/components/download/internal/common/BUILD.gn
+index 7cd0531cbf..7bc2dbbb3d 100644
+--- a/components/download/internal/common/BUILD.gn
++++ b/components/download/internal/common/BUILD.gn
+@@ -10,6 +10,7 @@ if (is_android) {
+   import("//build/config/android/rules.gni")
+   import("//third_party/jni_zero/jni_zero.gni")
+ }
++import("//testing/test.gni")
+ 
+ source_set("internal") {
+   visibility = [
+@@ -220,3 +221,11 @@ source_set("unit_tests") {
+     "//testing/gtest",
+   ]
+ }
++
++# Only the tests above, which is much faster to build than components_unittests.
++test("download_common_unittests") {
++  deps = [
++    ":unit_tests",
++    "//mojo/core/test:run_all_unittests",
++  ]
++}
+diff --git a/components/download/internal/common/download_file_impl.cc b/components/download/internal/common/download_file_impl.cc
+index b42ca7cb01..69af3e87c2 100644
+--- a/components/download/internal/common/download_file_impl.cc
++++ b/components/download/internal/common/download_file_impl.cc
+@@ -253,6 +253,17 @@ void DownloadFileImpl::Initialize(
+                        save_info_->hash_of_partial_file,
+                        std::exchange(save_info_->hash_state, std::nullopt),
+                        IsSparseFile(), &bytes_wasted);
++
++  // The hash of a file with holes isn't checked when resuming, so at least make
++  // sure that the file is long enough to have the slices that were received.
++  // Otherwise the missing data would never be downloaded.
++  if (reason == DOWNLOAD_INTERRUPT_REASON_NONE && !received_slices_.empty() &&
++      base::GetFileSize(file_.full_path()).value_or(0) <
++          received_slices_.back().offset +
++              received_slices_.back().received_bytes) {
++    bytes_wasted = bytes_so_far;
++    reason = DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT;
++  }
+   if (reason != DOWNLOAD_INTERRUPT_REASON_NONE) {
+     main_task_runner_->PostTask(
+         FROM_HERE,
+@@ -939,9 +950,20 @@ void DownloadFileImpl::SendErrorUpdateIfFinished(
+   // Our observer will clean us up.
+   weak_factory_.InvalidateWeakPtrs();
+ 
++  // Finish() truncates the file to the length it is given, or to the number of
++  // bytes received if the length isn't known. While there are still holes, some
++  // of the received slices are beyond that. They must be kept, because they
++  // won't be downloaded again when the download is resumed.
++  int64_t length_to_keep = potential_file_length_;
++  if (!received_slices_.empty()) {
++    length_to_keep = std::max(length_to_keep,
++                              received_slices_.back().offset +
++                                  received_slices_.back().received_bytes);
++  }
++
+   // TODO(b/367257039): Maintain obfuscated file hash for interrupted downloads.
+   std::optional<crypto::hash::Hasher> hash_state =
+-      file_.Finish(potential_file_length_);
++      file_.Finish(length_to_keep);
+   main_task_runner_->PostTask(
+       FROM_HERE,
+       base::BindOnce(&DownloadDestinationObserver::DestinationError, observer_,
+diff --git a/components/download/internal/common/download_file_unittest.cc b/components/download/internal/common/download_file_unittest.cc
+index d62add9d6d..7622601c78 100644
+--- a/components/download/internal/common/download_file_unittest.cc
++++ b/components/download/internal/common/download_file_unittest.cc
+@@ -24,6 +24,7 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "base/test/task_environment.h"
++#include "base/test/test_future.h"
+ #include "base/test/test_file_util.h"
+ #include "build/build_config.h"
+ #include "components/download/internal/common/download_file_with_copy.h"
+@@ -1132,6 +1133,60 @@ TEST_F(DownloadFileTest, MultipleStreamsWrite) {
+   DestroyDownloadFile(0);
+ }
+ 
++// If a download with holes is interrupted, data after the holes must be kept,
++// because it isn't downloaded again when the download is resumed.
++TEST_F(DownloadFileTest, MultipleStreamsInterruptedKeepsAllSlices) {
++  const int64_t stream_0_length = GetBuffersLength(kTestData6);
++  const int64_t stream_1_length = GetBuffersLength(kTestData7);
++  const int64_t stream_1_offset = stream_0_length + 1000;
++  ASSERT_TRUE(CreateDownloadFile(stream_0_length, true,
++                                 DownloadItem::ReceivedSlices()));
++
++  Sequence seq_0;
++  SetupDataAppend(kTestData6, input_stream_, seq_0, 0);
++  SetupFinishStream(DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED,
++                    input_stream_, seq_0);
++  additional_streams_[0] = new StrictMock<MockInputStream>();
++  Sequence seq_1;
++  SetupDataAppend(kTestData7, additional_streams_[0], seq_1, stream_1_offset);
++  SetupFinishStream(DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED,
++                    additional_streams_[0], seq_1);
++
++  EXPECT_CALL(
++      *(observer_.get()),
++      MockDestinationError(DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED,
++                           stream_0_length + stream_1_length, _));
++  download_file_->AddInputStream(
++      std::unique_ptr<MockInputStream>(additional_streams_[0]),
++      stream_1_offset);
++  sink_callback_.Run(MOJO_RESULT_OK);
++  base::RunLoop().RunUntilIdle();
++
++  // Compares the file with the expected data, including its length.
++  DestroyDownloadFile(0);
++}
++
++// A partial file that is too short to have all of its slices isn't resumed.
++TEST_F(DownloadFileTest, ResumeWithMissingSliceFails) {
++  auto save_info = std::make_unique<DownloadSaveInfo>();
++  ASSERT_TRUE(base::CreateTemporaryFileInDir(download_dir_.GetPath(),
++                                             &save_info->file_path));
++  ASSERT_TRUE(base::WriteFile(save_info->file_path, std::string(150, 'x')));
++  save_info->offset = 50;
++  download_file_ = std::make_unique<TestDownloadFileImpl>(
++      std::move(save_info), download_dir_.GetPath(),
++      std::make_unique<StrictMock<MockInputStream>>(),
++      DownloadItem::kInvalidId, observer_factory_.GetWeakPtr());
++  base::test::TestFuture<DownloadInterruptReason, int64_t> result;
++  download_file_->Initialize(
++      result.GetRepeatingCallback(), DownloadFile::CancelRequestCallback(),
++      {DownloadItem::ReceivedSlice(0, 50), DownloadItem::ReceivedSlice(100, 80)});
++  EXPECT_EQ(DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT, result.Get<0>());
++  EXPECT_EQ(130, result.Get<1>());
++  download_file_->Cancel();
++  download_file_.reset();
++}
++
+ // 3 streams write to one sink, the second stream has a limited length.
+ TEST_F(DownloadFileTest, MultipleStreamsLimitedLength) {
+   int64_t stream_0_length = GetBuffersLength(kTestData6);
+diff --git a/components/download/internal/common/download_utils.cc b/components/download/internal/common/download_utils.cc
+index 945609be41..6c5f8b9255 100644
+--- a/components/download/internal/common/download_utils.cc
++++ b/components/download/internal/common/download_utils.cc
+@@ -547,6 +547,9 @@ int GetLoadFlags(DownloadUrlParameters* params, bool has_upload_data) {
+   } else {
+     load_flags |= net::LOAD_DISABLE_CACHE;
+   }
++  if (params->use_separate_connection()) {
++    load_flags |= net::LOAD_SEPARATE_HTTP11_CONNECTION;
++  }
+   return load_flags;
+ }
+ 
+diff --git a/components/download/internal/common/download_worker.cc b/components/download/internal/common/download_worker.cc
+index 5142cae631..06558cced1 100644
+--- a/components/download/internal/common/download_worker.cc
++++ b/components/download/internal/common/download_worker.cc
+@@ -135,6 +135,16 @@ void DownloadWorker::OnUrlDownloadStarted(
+   if (offset_ != create_info->offset)
+     create_info->result = DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE;
+ 
++  // Servers may ignore If-Match, so make sure this is still the same file.
++  // Otherwise parts of two different files would be joined together.
++  if (create_info->result == DOWNLOAD_INTERRUPT_REASON_NONE &&
++      ((!expected_etag_.empty() && !create_info->etag.empty() &&
++        create_info->etag != expected_etag_) ||
++       (expected_total_bytes_ > 0 && create_info->total_bytes > 0 &&
++        offset_ + create_info->total_bytes != expected_total_bytes_))) {
++    create_info->result = DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE;
++  }
++
+   if (create_info->result != DOWNLOAD_INTERRUPT_REASON_NONE) {
+     RecordParallelRequestCreationFailure(create_info->result);
+     VLOG(kWorkerVerboseLevel)
+@@ -159,6 +169,9 @@ void DownloadWorker::OnUrlDownloadStopped(UrlDownloadHandlerID downloader) {
+   // Release the |url_download_handler_|, the object will be deleted on IO
+   // thread.
+   url_download_handler_.reset();
++  if (!is_canceled_) {
++    delegate_->OnRequestStopped(this);
++  }
+ }
+ 
+ void DownloadWorker::OnUrlDownloadHandlerCreated(
+diff --git a/components/download/internal/common/download_worker.h b/components/download/internal/common/download_worker.h
+index 1dbb98a0ed..87b94a96da 100644
+--- a/components/download/internal/common/download_worker.h
++++ b/components/download/internal/common/download_worker.h
+@@ -6,6 +6,7 @@
+ #define COMPONENTS_DOWNLOAD_INTERNAL_COMMON_DOWNLOAD_WORKER_H_
+ 
+ #include <memory>
++#include <string>
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -34,6 +35,10 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadWorker
+         DownloadWorker* worker,
+         std::unique_ptr<InputStream> input_stream,
+         std::unique_ptr<DownloadCreateInfo> download_create_info) = 0;
++
++    // Called when the network request ends by itself, successfully or not.
++    // Not called after Cancel().
++    virtual void OnRequestStopped(DownloadWorker* worker) {}
+   };
+ 
+   DownloadWorker(DownloadWorker::Delegate* delegate, int64_t offset);
+@@ -45,6 +50,13 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadWorker
+ 
+   int64_t offset() const { return offset_; }
+ 
++  // Sets what the response must look like to belong to the same file as the
++  // original request. An empty `etag` or a zero `total_bytes` isn't checked.
++  void SetExpectedFile(const std::string& etag, int64_t total_bytes) {
++    expected_etag_ = etag;
++    expected_total_bytes_ = total_bytes;
++  }
++
+   // Send network request to ask for a download.
+   void SendRequest(
+       std::unique_ptr<DownloadUrlParameters> params,
+@@ -74,6 +86,10 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadWorker
+   // The starting position of the content for this worker to download.
+   int64_t offset_;
+ 
++  // Identifies the file being downloaded. See SetExpectedFile().
++  std::string expected_etag_;
++  int64_t expected_total_bytes_ = 0;
++
+   // States of the worker.
+   bool is_paused_;
+   bool is_canceled_;
+diff --git a/components/download/internal/common/parallel_download_job.cc b/components/download/internal/common/parallel_download_job.cc
+index 41cc99c9bd..d664446874 100644
+--- a/components/download/internal/common/parallel_download_job.cc
++++ b/components/download/internal/common/parallel_download_job.cc
+@@ -7,10 +7,12 @@
+ #include <algorithm>
+ #include <optional>
+ 
++#include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/time/time.h"
+ #include "components/download/internal/common/parallel_download_utils.h"
+ #include "components/download/public/common/download_create_info.h"
++#include "components/download/public/common/download_features.h"
+ #include "components/download/public/common/download_stats.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "net/base/isolation_info.h"
+@@ -20,6 +22,9 @@
+ namespace download {
+ namespace {
+ const int kDownloadJobVerboseLevel = 1;
++
++// How long to wait after a request finishes before splitting what remains.
++constexpr base::TimeDelta kSplitDelay = base::Milliseconds(50);
+ }  // namespace
+ 
+ ParallelDownloadJob::ParallelDownloadJob(
+@@ -52,6 +57,7 @@ void ParallelDownloadJob::OnDownloadFileInitialized(
+ 
+ void ParallelDownloadJob::Cancel(bool user_cancel) {
+   is_canceled_ = true;
++  split_timer_.Stop();
+   DownloadJobImpl::Cancel(user_cancel);
+ 
+   if (!requests_sent_) {
+@@ -89,6 +95,12 @@ void ParallelDownloadJob::Resume(bool resume_request) {
+ 
+   for (auto& worker : workers_)
+     worker.second->Resume();
++
++  // A request may have finished just before the download was paused.
++  if (static_cast<int>(active_offsets_.size()) < max_requests_) {
++    split_timer_.Start(FROM_HERE, kSplitDelay, this,
++                       &ParallelDownloadJob::SplitRemainingSlices);
++  }
+ }
+ 
+ int ParallelDownloadJob::GetParallelRequestCount() const {
+@@ -106,12 +118,14 @@ int ParallelDownloadJob::GetMinRemainingTimeInSeconds() const {
+ void ParallelDownloadJob::CancelRequestWithOffset(int64_t offset) {
+   if (initial_request_offset_ == offset) {
+     DownloadJobImpl::Cancel(false);
++    OnRequestFinished(offset);
+     return;
+   }
+ 
+   auto it = workers_.find(offset);
+   CHECK(it != workers_.end());
+   it->second->Cancel(false);
++  OnRequestFinished(offset);
+ }
+ 
+ void ParallelDownloadJob::BuildParallelRequestAfterDelay() {
+@@ -127,6 +141,14 @@ void ParallelDownloadJob::OnInputStreamReady(
+     DownloadWorker* worker,
+     std::unique_ptr<InputStream> input_stream,
+     std::unique_ptr<DownloadCreateInfo> download_create_info) {
++  if (download_create_info->result != DOWNLOAD_INTERRUPT_REASON_NONE) {
++    // The server may not accept this many connections, or range requests at
++    // all. The preceding request downloads this part instead.
++    active_offsets_.erase(worker->offset());
++    max_requests_ =
++        std::min(max_requests_, static_cast<int>(active_offsets_.size()));
++  }
++
+   bool success =
+       DownloadJob::AddInputStream(std::move(input_stream), worker->offset());
+ 
+@@ -138,6 +160,43 @@ void ParallelDownloadJob::OnInputStreamReady(
+   }
+ }
+ 
++void ParallelDownloadJob::OnRequestStopped(DownloadWorker* worker) {
++  OnRequestFinished(worker->offset());
++}
++
++void ParallelDownloadJob::OnRequestFinished(int64_t offset) {
++  if (!active_offsets_.erase(offset) || is_canceled_ || is_paused()) {
++    return;
++  }
++  split_timer_.Start(FROM_HERE, kSplitDelay, this,
++                     &ParallelDownloadJob::SplitRemainingSlices);
++}
++
++void ParallelDownloadJob::SplitRemainingSlices() {
++  if (is_canceled_ || is_paused() ||
++      download_item_->GetState() != DownloadItem::DownloadState::IN_PROGRESS) {
++    return;
++  }
++
++  // The slices are cleared when all data has been received, while the item is
++  // still in progress.
++  if (download_item_->AllDataSaved() ||
++      download_item_->GetReceivedSlices().empty()) {
++    return;
++  }
++
++  while (static_cast<int>(active_offsets_.size()) < max_requests_) {
++    std::optional<int64_t> offset =
++        FindOffsetToSplit(download_item_->GetReceivedSlices(), active_offsets_,
++                          download_item_->GetTotalBytes(), GetMinSliceSize());
++    if (!offset || workers_.contains(*offset)) {
++      return;
++    }
++    active_offsets_.insert(*offset);
++    CreateRequest(*offset);
++  }
++}
++
+ void ParallelDownloadJob::BuildParallelRequests() {
+   DCHECK(!requests_sent_);
+   DCHECK(!is_paused());
+@@ -200,6 +259,8 @@ void ParallelDownloadJob::BuildParallelRequests() {
+   if (slices_to_download.empty())
+     return;
+ 
++  active_offsets_.insert(initial_request_offset_);
++  max_requests_ = GetParallelRequestCount();
+   ForkSubRequests(slices_to_download);
+ 
+   requests_sent_ = true;
+@@ -230,6 +291,7 @@ void ParallelDownloadJob::ForkSubRequests(
+     // All parallel requests are half open, which sends request headers like
+     // "Range:50-".
+     // If server rejects a certain request, others should take over.
++    active_offsets_.insert(it->offset);
+     CreateRequest(it->offset);
+   }
+ }
+@@ -238,6 +300,8 @@ void ParallelDownloadJob::CreateRequest(int64_t offset) {
+   DCHECK(download_item_);
+ 
+   auto worker = std::make_unique<DownloadWorker>(this, offset);
++  worker->SetExpectedFile(download_item_->GetETag(),
++                          download_item_->GetTotalBytes());
+ 
+   net::NetworkTrafficAnnotationTag traffic_annotation =
+       net::DefineNetworkTrafficAnnotation("parallel_download_job", R"(
+@@ -281,6 +345,10 @@ void ParallelDownloadJob::CreateRequest(int64_t offset) {
+   // Subsequent range requests don't need the "If-Range" header.
+   download_params->set_use_if_range(false);
+ 
++  // Requests that share a connection also share its speed.
++  download_params->set_use_separate_connection(base::FeatureList::IsEnabled(
++      features::kParallelDownloadSeparateConnections));
++
+   // Subsequent range requests have the same referrer URL as the original
+   // download request.
+   download_params->set_referrer(download_item_->GetReferrerUrl());
+diff --git a/components/download/internal/common/parallel_download_job.h b/components/download/internal/common/parallel_download_job.h
+index f28edffd69..c5dd1dae90 100644
+--- a/components/download/internal/common/parallel_download_job.h
++++ b/components/download/internal/common/parallel_download_job.h
+@@ -6,6 +6,7 @@
+ #define COMPONENTS_DOWNLOAD_INTERNAL_COMMON_PARALLEL_DOWNLOAD_JOB_H_
+ 
+ #include <memory>
++#include <set>
+ #include <unordered_map>
+ 
+ #include "base/timer/timer.h"
+@@ -71,6 +72,16 @@ class COMPONENTS_DOWNLOAD_EXPORT ParallelDownloadJob
+       DownloadWorker* worker,
+       std::unique_ptr<InputStream> input_stream,
+       std::unique_ptr<DownloadCreateInfo> download_create_info) override;
++  void OnRequestStopped(DownloadWorker* worker) override;
++
++  // Called when the request at `offset` has nothing left to download. Starts
++  // new requests soon, so that its connection's share of the bandwidth is used.
++  void OnRequestFinished(int64_t offset);
++
++  // Splits the largest remaining parts of the file between the requests that
++  // are downloading them and new requests, until there are `max_requests_`.
++  // Without this, the slowest connection decides when the download finishes.
++  void SplitRemainingSlices();
+ 
+   // Build parallel requests after a delay, to effectively measure the single
+   // stream bandwidth.
+@@ -105,6 +116,17 @@ class COMPONENTS_DOWNLOAD_EXPORT ParallelDownloadJob
+   // Used to send parallel requests after a delay based on Finch config.
+   base::OneShotTimer timer_;
+ 
++  // Used to start new requests after one finishes. The delay lets the download
++  // item receive the latest slices, and handles several finishing at once.
++  base::OneShotTimer split_timer_;
++
++  // Offsets of the requests that are still downloading, or waiting to.
++  std::set<int64_t> active_offsets_;
++
++  // The most requests to have at the same time. Reduced when the server refuses
++  // a request.
++  int max_requests_ = 0;
++
+   // If we have sent parallel requests.
+   bool requests_sent_;
+ 
+diff --git a/components/download/internal/common/parallel_download_job_unittest.cc b/components/download/internal/common/parallel_download_job_unittest.cc
+index 8e5ff1c539..a3d2c1ca48 100644
+--- a/components/download/internal/common/parallel_download_job_unittest.cc
++++ b/components/download/internal/common/parallel_download_job_unittest.cc
+@@ -162,7 +162,8 @@ class ParallelDownloadJobTest : public testing::Test {
+   ParallelDownloadJobTest()
+       : task_environment_(
+             base::test::TaskEnvironment::MainThreadType::UI,
+-            base::test::TaskEnvironment::ThreadPoolExecutionMode::QUEUED) {}
++            base::test::TaskEnvironment::ThreadPoolExecutionMode::QUEUED,
++            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
+ 
+   void CreateParallelJob(int64_t initial_request_offset,
+                          int64_t content_length,
+@@ -201,6 +202,15 @@ class ParallelDownloadJobTest : public testing::Test {
+     job->CreateRequest(offset);
+   }
+ 
++  void FinishRequest(int64_t offset) { job_->CancelRequestWithOffset(offset); }
++
++  void FailRequest(int64_t offset) {
++    auto info = std::make_unique<DownloadCreateInfo>();
++    info->result = DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED;
++    job_->ParallelDownloadJob::OnInputStreamReady(
++        job_->workers()[offset].get(), nullptr, std::move(info));
++  }
++
+   void set_received_slices(const DownloadItem::ReceivedSlices& slices) {
+     received_slices_ = slices;
+   }
+@@ -323,6 +333,92 @@ TEST_F(ParallelDownloadJobTest, CreateNewDownloadRequestsWithSlices) {
+   DestroyParallelJob();
+ }
+ 
++// When a request finishes, a new one takes half of the largest remaining part.
++TEST_F(ParallelDownloadJobTest, SplitsLargestSliceWhenRequestFinishes) {
++  CreateParallelJob(0, 300, DownloadItem::ReceivedSlices(), 3, 10, 10);
++  BuildParallelRequests();
++  EXPECT_EQ(2u, job_->workers().size());
++  VerifyWorker(100, 0);
++  VerifyWorker(200, 0);
++
++  // The first request reached 100. 110-200 and 240-300 are left.
++  FinishRequest(0);
++  set_received_slices({DownloadItem::ReceivedSlice(0, 100),
++                       DownloadItem::ReceivedSlice(100, 10),
++                       DownloadItem::ReceivedSlice(200, 40)});
++  task_environment_.FastForwardBy(base::Seconds(1));
++  EXPECT_EQ(3u, job_->workers().size());
++  VerifyWorker(155, 0);
++
++  // Two finish together. The request at 155 hasn't written anything yet, so
++  // 110-155 is only half as long as the hole that it's in.
++  FinishRequest(200);
++  task_environment_.FastForwardBy(base::Seconds(1));
++  EXPECT_EQ(4u, job_->workers().size());
++  VerifyWorker(270, 0);
++  DestroyParallelJob();
++}
++
++// Nothing is split if the parts would be smaller than the minimum size.
++TEST_F(ParallelDownloadJobTest, DoesNotSplitSmallSlices) {
++  CreateParallelJob(0, 200, DownloadItem::ReceivedSlices(), 2, 50, 10);
++  BuildParallelRequests();
++  EXPECT_EQ(1u, job_->workers().size());
++  FinishRequest(0);
++  set_received_slices({DownloadItem::ReceivedSlice(0, 100),
++                       DownloadItem::ReceivedSlice(100, 10)});
++  task_environment_.FastForwardBy(base::Seconds(1));
++  EXPECT_EQ(1u, job_->workers().size());
++  DestroyParallelJob();
++}
++
++// A server that refuses requests doesn't get more of them.
++TEST_F(ParallelDownloadJobTest, DoesNotReplaceRefusedRequests) {
++  CreateParallelJob(0, 300, DownloadItem::ReceivedSlices(), 3, 10, 10);
++  BuildParallelRequests();
++  FailRequest(100);
++  FailRequest(200);
++  set_received_slices({DownloadItem::ReceivedSlice(0, 20)});
++  task_environment_.FastForwardBy(base::Seconds(1));
++  EXPECT_EQ(2u, job_->workers().size());
++  DestroyParallelJob();
++}
++
++// Nothing is requested again once the whole file has arrived. The slices are
++// cleared at that point, before the download leaves the in-progress state.
++TEST_F(ParallelDownloadJobTest, DoesNotSplitCompletedFile) {
++  CreateParallelJob(0, 300, DownloadItem::ReceivedSlices(), 3, 10, 10);
++  BuildParallelRequests();
++  FinishRequest(0);
++  FinishRequest(100);
++  set_received_slices({});
++  task_environment_.FastForwardBy(base::Seconds(1));
++  EXPECT_EQ(2u, job_->workers().size());
++  DestroyParallelJob();
++}
++
++// Paused and cancelled downloads don't start new requests.
++TEST_F(ParallelDownloadJobTest, DoesNotSplitWhilePausedOrCanceled) {
++  CreateParallelJob(0, 300, DownloadItem::ReceivedSlices(), 3, 10, 10);
++  BuildParallelRequests();
++  set_received_slices({DownloadItem::ReceivedSlice(0, 100),
++                       DownloadItem::ReceivedSlice(100, 10),
++                       DownloadItem::ReceivedSlice(200, 10)});
++  FinishRequest(0);
++  job_->Pause();
++  task_environment_.FastForwardBy(base::Seconds(1));
++  EXPECT_EQ(2u, job_->workers().size());
++  job_->Resume(true);
++  task_environment_.FastForwardBy(base::Seconds(1));
++  EXPECT_EQ(3u, job_->workers().size());
++
++  FinishRequest(100);
++  job_->Cancel(true);
++  task_environment_.FastForwardBy(base::Seconds(1));
++  EXPECT_EQ(3u, job_->workers().size());
++  DestroyParallelJob();
++}
++
+ // Ensure that in download resumption, if the first hole is filled before
+ // sending multiple requests, the new requests can be correctly calculated.
+ TEST_F(ParallelDownloadJobTest, CreateResumptionRequestsFirstSliceFilled) {
+diff --git a/components/download/internal/common/parallel_download_utils.cc b/components/download/internal/common/parallel_download_utils.cc
+index 28173ff830..d8cf9ce225 100644
+--- a/components/download/internal/common/parallel_download_utils.cc
++++ b/components/download/internal/common/parallel_download_utils.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "components/download/internal/common/parallel_download_utils.h"
+ 
++#include <algorithm>
++
+ #include "base/metrics/field_trial_params.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/time/time.h"
+@@ -19,8 +21,9 @@ namespace {
+ const int64_t kMinSliceSizeParallelDownload = 1365333;
+ 
+ // Default value for |kParallelRequestCountFinchKey|, when no parameter is
+-// specified.
+-const int kParallelRequestCount = 3;
++// specified. The requests after the first one have their own socket pool group,
++// which allows 6 connections per host.
++const int kParallelRequestCount = 6;
+ 
+ // The default remaining download time in seconds required for parallel request
+ // creation.
+@@ -157,6 +160,42 @@ std::vector<DownloadItem::ReceivedSlice> FindSlicesForRemainingContent(
+   return new_slices;
+ }
+ 
++std::optional<int64_t> FindOffsetToSplit(
++    const DownloadItem::ReceivedSlices& received_slices,
++    const std::set<int64_t>& active_offsets,
++    int64_t total_length,
++    int64_t min_slice_size) {
++  int64_t largest_start = 0;
++  int64_t largest_length = 0;
++  auto consider = [&](int64_t start, int64_t end) {
++    if (end - start > largest_length) {
++      largest_start = start;
++      largest_length = end - start;
++    }
++  };
++
++  for (const auto& hole : FindSlicesToDownload(received_slices)) {
++    int64_t start = hole.offset;
++    const int64_t end = hole.received_bytes == DownloadSaveInfo::kLengthFullContent
++                            ? total_length
++                            : hole.offset + hole.received_bytes;
++    // A request that hasn't written any data yet has no received slice, but the
++    // data after its offset is its own to download.
++    for (auto it = active_offsets.upper_bound(start);
++         it != active_offsets.end() && *it < end; ++it) {
++      consider(start, *it);
++      start = *it;
++    }
++    consider(start, end);
++  }
++
++  const int64_t half = largest_length / 2;
++  if (half < std::max<int64_t>(min_slice_size, 1)) {
++    return std::nullopt;
++  }
++  return largest_start + half;
++}
++
+ int64_t GetMinSliceSizeConfig() {
+   std::string finch_value = base::GetFieldTrialParamValueByFeature(
+       features::kParallelDownloading, kMinSliceSizeFinchKey);
+diff --git a/components/download/internal/common/parallel_download_utils.h b/components/download/internal/common/parallel_download_utils.h
+index c7d10302b4..3654b84675 100644
+--- a/components/download/internal/common/parallel_download_utils.h
++++ b/components/download/internal/common/parallel_download_utils.h
+@@ -5,6 +5,8 @@
+ #ifndef COMPONENTS_DOWNLOAD_INTERNAL_COMMON_PARALLEL_DOWNLOAD_UTILS_H_
+ #define COMPONENTS_DOWNLOAD_INTERNAL_COMMON_PARALLEL_DOWNLOAD_UTILS_H_
+ 
++#include <optional>
++#include <set>
+ #include <vector>
+ 
+ #include "components/download/public/common/download_export.h"
+@@ -44,6 +46,16 @@ FindSlicesForRemainingContent(int64_t current_offset,
+                               int request_count,
+                               int64_t min_slice_size);
+ 
++// Returns the offset where a new request should start in order to take over half
++// of the largest part of the file that one request still has to download, or
++// nullopt if both halves wouldn't be at least `min_slice_size` bytes.
++// `active_offsets` has the start offset of each request that is still running.
++COMPONENTS_DOWNLOAD_EXPORT std::optional<int64_t> FindOffsetToSplit(
++    const DownloadItem::ReceivedSlices& received_slices,
++    const std::set<int64_t>& active_offsets,
++    int64_t total_length,
++    int64_t min_slice_size);
++
+ // Finch configuration utilities.
+ //
+ // Get the minimum slice size to use parallel download from finch configuration.
+diff --git a/components/download/public/common/download_features.cc b/components/download/public/common/download_features.cc
+index 953568d8bf..358c6c2ab9 100644
+--- a/components/download/public/common/download_features.cc
++++ b/components/download/public/common/download_features.cc
+@@ -9,13 +9,10 @@
+ namespace download {
+ namespace features {
+ 
+-BASE_FEATURE(kParallelDownloading,
+-#if BUILDFLAG(IS_ANDROID)
+-             base::FEATURE_ENABLED_BY_DEFAULT
+-#else
+-             base::FEATURE_DISABLED_BY_DEFAULT
+-#endif
+-);
++BASE_FEATURE(kParallelDownloading, base::FEATURE_ENABLED_BY_DEFAULT);
++
++BASE_FEATURE(kParallelDownloadSeparateConnections,
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+ BASE_FEATURE(kBackoffInDownloading, base::FEATURE_DISABLED_BY_DEFAULT);
+diff --git a/components/download/public/common/download_features.h b/components/download/public/common/download_features.h
+index ea125a513c..909b3c0878 100644
+--- a/components/download/public/common/download_features.h
++++ b/components/download/public/common/download_features.h
+@@ -16,6 +16,11 @@ namespace features {
+ // Whether a download can be handled by parallel jobs.
+ COMPONENTS_DOWNLOAD_EXPORT BASE_DECLARE_FEATURE(kParallelDownloading);
+ 
++// Whether each parallel download request uses its own HTTP/1.1 connection, even
++// if the server supports HTTP/2 or HTTP/3.
++COMPONENTS_DOWNLOAD_EXPORT
++BASE_DECLARE_FEATURE(kParallelDownloadSeparateConnections);
++
+ // Whether we allow the download job resume in a backoff.
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+ COMPONENTS_DOWNLOAD_EXPORT BASE_DECLARE_FEATURE(kBackoffInDownloading);
+diff --git a/components/download/public/common/download_url_parameters.h b/components/download/public/common/download_url_parameters.h
+index bc20f0fe71..2747e4bfd8 100644
+--- a/components/download/public/common/download_url_parameters.h
++++ b/components/download/public/common/download_url_parameters.h
+@@ -148,6 +148,12 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
+   // If the "If-Range" header is used in a partial request.
+   void set_use_if_range(bool use_if_range) { use_if_range_ = use_if_range; }
+ 
++  // Sends the request over its own HTTP/1.1 connection, instead of sharing an
++  // HTTP/2 or HTTP/3 session with other requests to the server.
++  void set_use_separate_connection(bool use_separate_connection) {
++    use_separate_connection_ = use_separate_connection;
++  }
++
+   // HTTP method to use.
+   void set_method(const std::string& method) { method_ = method; }
+ 
+@@ -328,6 +334,7 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
+   const std::string& last_modified() const { return last_modified_; }
+   const std::string& etag() const { return etag_; }
+   bool use_if_range() const { return use_if_range_; }
++  bool use_separate_connection() const { return use_separate_connection_; }
+   const std::string& method() const { return method_; }
+   ::network::mojom::CredentialsMode credentials_mode() const {
+     return credentials_mode_;
+@@ -422,6 +429,7 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
+   std::string last_modified_;
+   std::string etag_;
+   bool use_if_range_;
++  bool use_separate_connection_ = false;
+   std::string method_;
+   ::network::mojom::CredentialsMode credentials_mode_;
+   ::network::mojom::RequestMode fetch_request_mode_;
+diff --git a/net/base/load_flags_list.h b/net/base/load_flags_list.h
+index c10df92f30..70031038d7 100644
+--- a/net/base/load_flags_list.h
++++ b/net/base/load_flags_list.h
+@@ -123,4 +123,12 @@ LOAD_FLAG(SHOULD_BYPASS_HSTS, 1 << 18)
+ // compromised renderer concern is acceptable.
+ LOAD_FLAG(IS_MAIN_FRAME_ORIGIN_RECENTLY_ACCESSED, 1 << 19)
+ 
++// Sends the request over its own HTTP/1.1 connection, rather than sharing an
++// HTTP/2 or HTTP/3 session with other requests to the same server. These
++// connections have their own socket pool group, so they don't use up the
++// per-host connection limit that applies to other requests. Used by parallel
++// downloads, where several streams in one session would share one congestion
++// window and wouldn't be any faster.
++LOAD_FLAG(SEPARATE_HTTP11_CONNECTION, 1 << 20)
++
+ // See note at top of file about why adding LoadFlags is often a bad idea.
+diff --git a/net/http/http_stream_factory_job.cc b/net/http/http_stream_factory_job.cc
+index 7d56007697..cbb4e17543 100644
+--- a/net/http/http_stream_factory_job.cc
++++ b/net/http/http_stream_factory_job.cc
+@@ -366,8 +366,9 @@ bool HttpStreamFactory::Job::TargettedSocketGroupHasActiveSocket() const {
+   ClientSocketPool::GroupId connection_group(
+       destination_, request_info_.privacy_mode,
+       request_info_.network_anonymization_key, request_info_.secure_dns_policy,
+-      disable_cert_verification_network_fetches(),
+-      request_info_.target_network);
++      disable_cert_verification_network_fetches(), request_info_.target_network,
++      /*http11_only=*/
++      !!(request_info_.load_flags & LOAD_SEPARATE_HTTP11_CONNECTION));
+   return pool->HasActiveSocket(connection_group);
+ }
+ 
+@@ -417,6 +418,13 @@ bool HttpStreamFactory::Job::UsingHttpProxyWithoutTunnel() const {
+ bool HttpStreamFactory::Job::CanUseExistingSpdySession() const {
+   DCHECK(!using_quic_);
+ 
++  // Plain HTTP requests may still share an HTTP/2 session with an HTTPS proxy,
++  // since the flag is only about the connection to the destination.
++  if ((request_info_.load_flags & LOAD_SEPARATE_HTTP11_CONNECTION) &&
++      using_ssl_) {
++    return false;
++  }
++
+   if (session_->http_server_properties()->RequiresHTTP11(
+           url::SchemeHostPort(request_info_.url),
+           request_info_.network_anonymization_key)) {
+diff --git a/net/http/http_stream_factory_job_controller.cc b/net/http/http_stream_factory_job_controller.cc
+index 2783d4d0b5..de3e5c894b 100644
+--- a/net/http/http_stream_factory_job_controller.cc
++++ b/net/http/http_stream_factory_job_controller.cc
+@@ -159,7 +159,9 @@ HttpStreamFactory::JobController::JobController(
+       is_preconnect_(is_preconnect),
+       is_websocket_(is_websocket),
+       enable_ip_based_pooling_for_h2_(enable_ip_based_pooling_for_h2),
+-      enable_alternative_services_(enable_alternative_services),
++      enable_alternative_services_(
++          enable_alternative_services &&
++          !(http_request_info.load_flags & LOAD_SEPARATE_HTTP11_CONNECTION)),
+       delay_main_job_with_available_spdy_session_(
+           delay_main_job_with_available_spdy_session),
+       management_config_(http_request_info.connection_management_config),
+@@ -948,6 +950,7 @@ int HttpStreamFactory::JobController::DoCreateJobs() {
+ 
+   if (session_->host_resolver()->IsHappyEyeballsV3Enabled() &&
+       proxy_info_.is_direct() && !is_websocket_ &&
++      !(request_info_.load_flags & LOAD_SEPARATE_HTTP11_CONNECTION) &&
+       request_info_.socket_tag == SocketTag()) {
+     SwitchToHttpStreamPool();
+     return OK;
+diff --git a/net/socket/client_socket_pool.cc b/net/socket/client_socket_pool.cc
+index 86495f35e2..b08a2caaad 100644
+--- a/net/socket/client_socket_pool.cc
++++ b/net/socket/client_socket_pool.cc
+@@ -126,7 +126,8 @@ ClientSocketPool::GroupId::GroupId(
+     NetworkAnonymizationKey network_anonymization_key,
+     SecureDnsPolicy secure_dns_policy,
+     bool disable_cert_network_fetches,
+-    handles::NetworkHandle target_network)
++    handles::NetworkHandle target_network,
++    bool http11_only)
+     : destination_(std::move(destination)),
+       privacy_mode_(privacy_mode),
+       network_anonymization_key_(
+@@ -135,7 +136,8 @@ ClientSocketPool::GroupId::GroupId(
+               : NetworkAnonymizationKey()),
+       secure_dns_policy_(secure_dns_policy),
+       disable_cert_network_fetches_(disable_cert_network_fetches),
+-      target_network_(target_network) {
++      target_network_(target_network),
++      http11_only_(http11_only) {
+   DCHECK(destination_.IsValid());
+ 
+   // ClientSocketPool only expected to be used for HTTP/HTTPS/WS/WSS cases, and
+@@ -156,7 +158,8 @@ ClientSocketPool::GroupId& ClientSocketPool::GroupId::operator=(
+ 
+ std::string ClientSocketPool::GroupId::ToString() const {
+   return base::StrCat(
+-      {disable_cert_network_fetches_ ? "disable_cert_network_fetches/" : "",
++      {http11_only_ ? "http11_only/" : "",
++       disable_cert_network_fetches_ ? "disable_cert_network_fetches/" : "",
+        GetSecureDnsPolicyGroupIdPrefix(secure_dns_policy_),
+        GetPrivacyModeGroupIdPrefix(privacy_mode_),
+        target_network_ != handles::kInvalidNetworkHandle
+@@ -223,9 +226,9 @@ std::unique_ptr<ConnectJob> ClientSocketPool::CreateConnectJob(
+ 
+   // If applicable, set up a callback to handle checking for H2 IP pooling
+   // opportunities. We don't perform H2 IP pooling to or through proxy servers,
+-  // so ignore those cases.
++  // so ignore those cases. HTTP/1.1-only groups never use H2 sessions.
+   OnHostResolutionCallback resolution_callback;
+-  if (using_ssl && GetProxyChain().is_direct()) {
++  if (using_ssl && GetProxyChain().is_direct() && !group_id.http11_only()) {
+     resolution_callback = base::BindRepeating(
+         &OnHostResolution, common_connect_job_params_->spdy_session_pool,
+         // TODO(crbug.com/40181080): Pass along as SchemeHostPort.
+@@ -252,8 +255,9 @@ std::unique_ptr<ConnectJob> ClientSocketPool::CreateConnectJob(
+   // provides hardening against cross-protocol attacks and allows for the False
+   // Start (RFC 7918) optimization.
+   ConnectJobFactory::AlpnMode alpn_mode =
+-      is_for_websockets_ ? ConnectJobFactory::AlpnMode::kHttp11Only
+-                         : ConnectJobFactory::AlpnMode::kHttpAll;
++      is_for_websockets_ || group_id.http11_only()
++          ? ConnectJobFactory::AlpnMode::kHttp11Only
++          : ConnectJobFactory::AlpnMode::kHttpAll;
+ 
+   return connect_job_factory_->CreateConnectJob(
+       group_id.destination(), GetProxyChain(), proxy_annotation_tag,
+diff --git a/net/socket/client_socket_pool.h b/net/socket/client_socket_pool.h
+index 5db1b533d3..e78acd90ab 100644
+--- a/net/socket/client_socket_pool.h
++++ b/net/socket/client_socket_pool.h
+@@ -132,7 +132,8 @@ class NET_EXPORT ClientSocketPool : public LowerLayeredPool {
+             NetworkAnonymizationKey network_anonymization_key,
+             SecureDnsPolicy secure_dns_policy,
+             bool disable_cert_network_fetches,
+-            handles::NetworkHandle target_network);
++            handles::NetworkHandle target_network,
++            bool http11_only = false);
+     GroupId(const GroupId& group_id);
+ 
+     ~GroupId();
+@@ -156,6 +157,8 @@ class NET_EXPORT ClientSocketPool : public LowerLayeredPool {
+ 
+     handles::NetworkHandle target_network() const { return target_network_; }
+ 
++    bool http11_only() const { return http11_only_; }
++
+     // Returns the group ID as a string, for logging.
+     std::string ToString() const;
+ 
+@@ -182,6 +185,10 @@ class NET_EXPORT ClientSocketPool : public LowerLayeredPool {
+     bool disable_cert_network_fetches_;
+ 
+     handles::NetworkHandle target_network_ = handles::kInvalidNetworkHandle;
++
++    // Whether only HTTP/1.1 may be negotiated with the destination. See
++    // LOAD_SEPARATE_HTTP11_CONNECTION.
++    bool http11_only_ = false;
+   };
+ 
+   // Parameters that, in combination with GroupId, proxy, websocket information,
+diff --git a/net/socket/client_socket_pool_manager.cc b/net/socket/client_socket_pool_manager.cc
+index 7c7946b3b9..d488beb852 100644
+--- a/net/socket/client_socket_pool_manager.cc
++++ b/net/socket/client_socket_pool_manager.cc
+@@ -105,7 +105,9 @@ int InitSocketPoolHelper(
+       !!(request_load_flags & LOAD_DISABLE_CERT_NETWORK_FETCHES);
+   ClientSocketPool::GroupId connection_group(
+       std::move(endpoint), privacy_mode, std::move(network_anonymization_key),
+-      secure_dns_policy, disable_cert_network_fetches, target_network);
++      secure_dns_policy, disable_cert_network_fetches, target_network,
++      /*http11_only=*/
++      !!(request_load_flags & LOAD_SEPARATE_HTTP11_CONNECTION));
+   scoped_refptr<ClientSocketPool::SocketParams> socket_params =
+       CreateSocketParams(connection_group, allowed_bad_certs);
+ 

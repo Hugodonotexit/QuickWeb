@@ -9,6 +9,8 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 - **Active tab limit.** At most 5 tabs stay loaded; the least recently used ones become inactive and reload when you return to them. Change it in Settings > Performance > Memory.
 - **Tab menu.** Right-click a tab to keep it always active, or to make it inactive now.
 - **Memory is really freed.** The processes of closed and inactive tabs end instead of being kept for reuse.
+- **Downloads use up to 6 connections,** also on HTTP/2 and HTTP/3 sites. When one finishes early, it takes over half of the largest part left.
+- **Interrupted parallel downloads resume correctly.** Chromium's own version, which is off by default on desktop, can damage the file.
 - **No test experiments.** Chromium's field trial testing configuration is off.
 
 Measured against an unmodified build with the same compiler settings (one run, 8 sites repeated):
@@ -20,6 +22,17 @@ Measured against an unmodified build with the same compiler settings (one run, 8
 | 30 | 2,429 MB | 546 MB |
 
 The unmodified build runs Chromium's test experiments, so the difference from the Chrome you download may be smaller.
+
+Downloading a 48 MB file from test servers that limit each connection to 4 MB/s (one run):
+
+| Server | Chromium | QuickWeb |
+|---|---|---|
+| HTTP/1.1 | 17.7 s | 3.0 s |
+| HTTP/2 | 18.1 s | 3.3 s |
+| HTTP/1.1, one connection 10 times slower | 17.7 s | 7.5 s |
+| No range support | 17.7 s | 18.0 s |
+
+This only helps when the server limits each connection. If one connection already fills your line, downloads take about as long as before, or slightly longer.
 
 ## Build
 
@@ -41,6 +54,7 @@ With Node 22 or later, from the `bench` folder:
 ```
 node tabs_test.mjs
 node ui_test.mjs
+node download_test.mjs
 node bench.mjs memory
 node bench.mjs load
 node bench.mjs speedometer
