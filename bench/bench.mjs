@@ -1,11 +1,11 @@
 // node bench.mjs <load|memory|speedometer> [outdir=Baseline] [reps=3]
 // Arms: "plain" and "blocked" (common ad/tracker hosts fail DNS). Fresh throwaway profiles.
+import {exe} from './browser.mjs';
 import {spawn, execFileSync} from 'node:child_process';
 import {mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync} from 'node:fs';
 import {tmpdir, freemem} from 'node:os';
 import {join} from 'node:path';
 const [mode, build = 'Baseline', repsArg = '3'] = process.argv.slice(2);
-const EXE = `${join(import.meta.dirname, "..")}\\chromium\\src\\out\\${build}\\chrome.exe`;
 const SITES = ['https://en.wikipedia.org/wiki/Web_browser', 'https://www.theguardian.com/international',
   'https://www.bbc.com/news', 'https://edition.cnn.com/', 'https://github.com/chromium/chromium',
   'https://developer.mozilla.org/en-US/docs/Web/CSS', 'https://www.theverge.com/', 'https://www.independent.co.uk/'];
@@ -26,7 +26,7 @@ async function launch(blocked) {
   if (blocked && process.env.ALT_BUILD) ;
   else if (blocked && process.env.ALT_FLAGS) args.push(...process.env.ALT_FLAGS.split(' '));
   else if (blocked) args.push('--host-resolver-rules=' + HOSTS.flatMap(h => [`MAP ${h} ~NOTFOUND`, `MAP *.${h} ~NOTFOUND`]).join(','));
-  const proc = spawn(blocked && process.env.ALT_BUILD ? EXE.replace(`\\out\\${build}\\`, `\\out\\${process.env.ALT_BUILD}\\`) : EXE, [...args, 'about:blank'], {stdio: 'ignore'});
+  const proc = spawn(blocked && process.env.ALT_BUILD ? exe(process.env.ALT_BUILD) : exe(build), [...args, 'about:blank'], {stdio: 'ignore'});
   const pf = join(dir, 'DevToolsActivePort');
   let lines; for (let i = 0; i < 150; i++) { await sleep(100); if (existsSync(pf)) { lines = readFileSync(pf, 'utf8').trim().split('\n'); if (lines.length === 2) break; } }
   const ws = new WebSocket(`ws://127.0.0.1:${lines[0].trim()}${lines[1].trim()}`);
@@ -106,4 +106,4 @@ if (mode === 'load') {
     out.result = v; console.log(JSON.stringify(v), `${((Date.now() - t0) / 1000).toFixed(0)}s`);
   } finally { await b.close(); }
 }
-writeFileSync(new URL(`./results/${build}-${mode}-${Date.now()}.json`, import.meta.url), JSON.stringify(out, null, 1));
+writeFileSync(new URL(`./results/${build.replace(/.*[\\/]|\.exe$/g, '')}-${mode}-${Date.now()}.json`, import.meta.url), JSON.stringify(out, null, 1));

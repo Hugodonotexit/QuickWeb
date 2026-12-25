@@ -1,5 +1,6 @@
 // CPU time that an idle browser uses, measured from outside, without tracing. Builds run at the same time.
 // Usage: node idle_cpu.mjs [seconds] [outdir...]   FLAGS="..." adds a run of the last build with those flags.
+import {exe} from './browser.mjs';
 import {execFileSync, spawn} from 'node:child_process';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -10,10 +11,10 @@ const arms = builds.map(b => ({name: b, build: b, flags: []}));
 if (process.env.FLAGS) arms.push({name: builds.at(-1) + ' +flags', build: builds.at(-1), flags: process.env.FLAGS.split(' ')});
 for (const a of arms) {
   a.dir = mkdtempSync(join(tmpdir(), 'qwidle-'));
-  a.proc = spawn(`${join(import.meta.dirname, '..')}\\chromium\\src\\out\\${a.build}\\chrome.exe`, ['--headless=new', `--user-data-dir=${a.dir}`, '--remote-debugging-port=0', '--no-first-run', '--disable-component-update', ...a.flags, 'about:blank'], {stdio: 'ignore'});
+  a.proc = spawn(exe(a.build), ['--headless=new', `--user-data-dir=${a.dir}`, '--remote-debugging-port=0', '--no-first-run', '--disable-component-update', ...a.flags, 'about:blank'], {stdio: 'ignore'});
 }
 const sample = () => { // CPU ms by process type for each arm; the profile folder is in every child's command line or its parent's
-  const out = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | select ProcessId,ParentProcessId,CommandLine,@{n='ms';e={($_.KernelModeTime+$_.UserModeTime)/10000}} | ConvertTo-Json -Compress"], {maxBuffer: 1e8}));
+  const out = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' or Name='quickweb.exe'\" | select ProcessId,ParentProcessId,CommandLine,@{n='ms';e={($_.KernelModeTime+$_.UserModeTime)/10000}} | ConvertTo-Json -Compress"], {maxBuffer: 1e8}));
   const list = Array.isArray(out) ? out : [out];
   return arms.map(a => { const r = {}; for (const p of list) if (p.ProcessId === a.proc.pid || p.ParentProcessId === a.proc.pid) { const t = p.ProcessId === a.proc.pid ? 'browser' : /--utility-sub-type=([\w.]+)/.exec(p.CommandLine)?.[1].split('.')[0] ?? /--type=([\w-]+)/.exec(p.CommandLine)?.[1] ?? '?'; r[t] = (r[t] ?? 0) + p.ms; } return r; });
 };

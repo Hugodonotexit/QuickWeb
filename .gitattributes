@@ -4,3 +4,7 @@
 *.mjs text eol=lf
 *.gn text eol=lf
 *.template text eol=lf
+*.py text eol=lf
+*.png -text
+# The browser's own code is in these patches. Without this, GitHub only counts the test scripts.
+patches/*.patch linguist-language=C++ linguist-detectable

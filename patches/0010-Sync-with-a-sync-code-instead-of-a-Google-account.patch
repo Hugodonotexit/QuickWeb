@@ -1,0 +1,1833 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 00:00:48 +1030
+Subject: [PATCH] Sync with a sync code instead of a Google account
+
+Settings can create a random sync code. The key that identifies the account
+to QuickWeb's server and the passphrase that encrypts the data both come from
+it. Nothing is synced before the passphrase is in use, and types that are
+never encrypted are left out, except the list of devices.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/settings_strings.grdp              |  67 ++++++
+ chrome/browser/resources/settings/BUILD.gn    |   4 +
+ .../settings/people_page/people_page.html.ts  |   2 +
+ .../settings/people_page/people_page.ts       |   1 +
+ .../people_page/sync_code_browser_proxy.ts    |  60 ++++++
+ .../people_page/sync_code_section.css         |  29 +++
+ .../people_page/sync_code_section.html.ts     | 107 ++++++++++
+ .../settings/people_page/sync_code_section.ts | 167 +++++++++++++++
+ chrome/browser/sync/sync_service_factory.cc   |   2 +-
+ chrome/browser/ui/webui/settings/BUILD.gn     |   5 +
+ .../settings_localized_strings_provider.cc    |  21 ++
+ .../browser/ui/webui/settings/settings_ui.cc  |   4 +
+ .../ui/webui/settings/sync_code_handler.cc    | 194 ++++++++++++++++++
+ .../ui/webui/settings/sync_code_handler.h     |  79 +++++++
+ components/sync/BUILD.gn                      |   1 +
+ components/sync/base/BUILD.gn                 |   5 +-
+ components/sync/base/DEPS                     |   1 +
+ components/sync/base/pref_names.h             |   4 +
+ components/sync/base/sync_code.cc             | 116 +++++++++++
+ components/sync/base/sync_code.h              |  56 +++++
+ components/sync/base/sync_code_unittest.cc    |  79 +++++++
+ .../engine/engine_components_factory_impl.cc  |  22 +-
+ .../engine/engine_components_factory_impl.h   |   8 +
+ .../net/sync_server_connection_manager.cc     |  15 +-
+ .../net/sync_server_connection_manager.h      |   9 +-
+ components/sync/engine/syncer_proto_util.cc   |   3 +-
+ components/sync/service/sync_prefs.cc         |  41 ++++
+ components/sync/service/sync_prefs.h          |  23 ++-
+ components/sync/service/sync_service_impl.cc  | 108 +++++++++-
+ components/sync/service/sync_service_impl.h   |  17 ++
+ .../sync/service/sync_user_settings_impl.cc   |   7 +
+ 31 files changed, 1240 insertions(+), 17 deletions(-)
+ create mode 100644 chrome/browser/resources/settings/people_page/sync_code_browser_proxy.ts
+ create mode 100644 chrome/browser/resources/settings/people_page/sync_code_section.css
+ create mode 100644 chrome/browser/resources/settings/people_page/sync_code_section.html.ts
+ create mode 100644 chrome/browser/resources/settings/people_page/sync_code_section.ts
+ create mode 100644 chrome/browser/ui/webui/settings/sync_code_handler.cc
+ create mode 100644 chrome/browser/ui/webui/settings/sync_code_handler.h
+ create mode 100644 components/sync/base/sync_code.cc
+ create mode 100644 components/sync/base/sync_code.h
+ create mode 100644 components/sync/base/sync_code_unittest.cc
+
+diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
+index bcebac72f3..8cbbc8472f 100644
+--- a/chrome/app/settings_strings.grdp
++++ b/chrome/app/settings_strings.grdp
+@@ -3710,6 +3710,73 @@
+     </if>
+ 
+     <if expr="not is_chromeos">
++      <!-- Sync with a sync code -->
++      <message name="IDS_SETTINGS_SYNC_CODE_TITLE" desc="Title of the setting that keeps the data of several computers the same.">
++        Sync
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_OFF" desc="Explains sync with a sync code while it is off.">
++        Have the same bookmarks, passwords, settings and extensions on all your computers. There is no account: a sync code connects them. Everything except the list of your computers is encrypted before it is sent.
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_RESTART" desc="Status of sync.">
++        Restart the browser to start syncing.
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_CONNECTING" desc="Status of sync.">
++        Connecting to the sync server…
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_ON" desc="Status of sync.">
++        Sync is on.
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_STOPPED" desc="Status of sync.">
++        Sync has stopped because this sync code can’t be used. Turn sync off, then on again.
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_CREATE" desc="Button that turns sync on with a new sync code.">
++        Turn on
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_ENTER" desc="Button, and title of the dialog, to turn sync on with the sync code of another computer.">
++        Enter a sync code
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_SHOW" desc="Button that shows the sync code in use.">
++        Show code
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_TURN_OFF" desc="Button that turns sync off.">
++        Turn off
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_YOUR_CODE" desc="Title of the dialog that shows the sync code.">
++        Your sync code
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_KEEP_SAFE" desc="Advice in the dialog that shows the sync code.">
++        Enter this code on your other computers. Keep it somewhere safe and secret: anyone who has it can read your synced data, passwords included, and nobody can recover a lost code.
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_MERGE" desc="Tells what happens to existing data when sync is turned on.">
++        What is on this computer is combined with what is already synced.
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_LABEL" desc="Label of the input for a sync code.">
++        Sync code
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_INVALID" desc="Error for a mistyped sync code.">
++        This isn’t a valid sync code. Check it for typing mistakes.
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_COPY" desc="Button that copies the sync code.">
++        Copy
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_COPIED" desc="Shown on the copy button after the sync code was copied.">
++        Copied
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_TURN_ON_CONFIRM" desc="Button that turns sync on and restarts the browser.">
++        Turn on and restart
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_TURN_OFF_TITLE" desc="Title of the dialog to turn sync off.">
++        Turn off sync?
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_TURN_OFF_BODY" desc="Text of the dialog to turn sync off.">
++        Your data stays on this computer and on the sync server. To turn sync on again with the same data, you need the sync code.
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_TURN_OFF_CONFIRM" desc="Button that turns sync off and restarts the browser.">
++        Turn off and restart
++      </message>
++      <message name="IDS_SETTINGS_SYNC_CODE_AUTHENTICATE" desc="Shown by the operating system when it asks for the password before the sync code is shown.">
++        show the sync code
++      </message>
+       <!-- Import Settings Dialog -->
+       <message name="IDS_SETTINGS_IMPORT_SETTINGS_TITLE" desc="Dialog title for import dialog.">
+         Import bookmarks and settings
+diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
+index 5bbc68b047..3e3d9eb847 100644
+--- a/chrome/browser/resources/settings/BUILD.gn
++++ b/chrome/browser/resources/settings/BUILD.gn
+@@ -549,6 +549,9 @@ build_webui("build") {
+       "people_page/manage_profile.html.ts",
+       "people_page/manage_profile.ts",
+       "people_page/manage_profile_browser_proxy.ts",
++      "people_page/sync_code_browser_proxy.ts",
++      "people_page/sync_code_section.html.ts",
++      "people_page/sync_code_section.ts",
+       "relaunch_confirmation_dialog.html.ts",
+       "relaunch_confirmation_dialog.ts",
+       "system_page/system_page.html.ts",
+@@ -700,6 +703,7 @@ build_webui("build") {
+     "people_page/people_page_index.css",
+     "people_page/signout_dialog.css",
+     "people_page/sync_account_control.css",
++    "people_page/sync_code_section.css",
+     "people_page/sync_controls.css",
+     "people_page/sync_encryption_options.css",
+     "people_page/sync_page.css",
+diff --git a/chrome/browser/resources/settings/people_page/people_page.html.ts b/chrome/browser/resources/settings/people_page/people_page.html.ts
+index 62ecdd2164..7ac8678025 100644
+--- a/chrome/browser/resources/settings/people_page/people_page.html.ts
++++ b/chrome/browser/resources/settings/people_page/people_page.html.ts
+@@ -108,6 +108,8 @@ export function getHtml(this: SettingsPeoplePageElement) {
+       </cr-link-row>
+     ` : ''}
+ 
++    <settings-sync-code-section></settings-sync-code-section>
++
+     <cr-link-row id="importDataDialogTrigger" label="$i18n{importTitle}"
+         @click="${this.onImportDataClick_}">
+     </cr-link-row>
+diff --git a/chrome/browser/resources/settings/people_page/people_page.ts b/chrome/browser/resources/settings/people_page/people_page.ts
+index 9abc9f93ca..6038457a4d 100644
+--- a/chrome/browser/resources/settings/people_page/people_page.ts
++++ b/chrome/browser/resources/settings/people_page/people_page.ts
+@@ -16,6 +16,7 @@ import 'chrome://resources/cr_elements/policy/cr_policy_indicator.js';
+ import '../controls/settings_toggle_button.js';
+ // <if expr="not is_chromeos">
+ import './sync_account_control.js';
++import './sync_code_section.js';
+ // </if>
+ import '../icons.html.js';
+ import '../settings_page/settings_section.js';
+diff --git a/chrome/browser/resources/settings/people_page/sync_code_browser_proxy.ts b/chrome/browser/resources/settings/people_page/sync_code_browser_proxy.ts
+new file mode 100644
+index 0000000000..0047fe3150
+--- /dev/null
++++ b/chrome/browser/resources/settings/people_page/sync_code_browser_proxy.ts
+@@ -0,0 +1,60 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {sendWithPromise} from 'chrome://resources/js/cr.js';
++
++// The values come from SyncCodeHandler::GetStatus().
++export enum SyncCodeStatus {
++  OFF = 'off',
++  // Takes effect when the browser restarts.
++  RESTART = 'restart',
++  CONNECTING = 'connecting',
++  ON = 'on',
++  // The code can't be used.
++  STOPPED = 'stopped',
++}
++
++export interface SyncCodeBrowserProxy {
++  getStatus(): Promise<SyncCodeStatus>;
++  // Returns a new code. Nothing is stored.
++  create(): Promise<string>;
++  // Restarts the browser. Returns false if the code isn't valid.
++  turnOn(code: string): Promise<boolean>;
++  // Restarts the browser.
++  turnOff(): void;
++  // Returns the code, or an empty string if the user didn't confirm.
++  show(): Promise<string>;
++}
++
++export class SyncCodeBrowserProxyImpl implements SyncCodeBrowserProxy {
++  getStatus() {
++    return sendWithPromise<SyncCodeStatus>('syncCodeGetStatus');
++  }
++
++  create() {
++    return sendWithPromise<string>('syncCodeCreate');
++  }
++
++  turnOn(code: string) {
++    return sendWithPromise<boolean>('syncCodeTurnOn', code);
++  }
++
++  turnOff() {
++    chrome.send('syncCodeTurnOff');
++  }
++
++  show() {
++    return sendWithPromise<string>('syncCodeShow');
++  }
++
++  static getInstance(): SyncCodeBrowserProxy {
++    return instance || (instance = new SyncCodeBrowserProxyImpl());
++  }
++
++  static setInstance(obj: SyncCodeBrowserProxy) {
++    instance = obj;
++  }
++}
++
++let instance: SyncCodeBrowserProxy|null = null;
+diff --git a/chrome/browser/resources/settings/people_page/sync_code_section.css b/chrome/browser/resources/settings/people_page/sync_code_section.css
+new file mode 100644
+index 0000000000..0a793e8aeb
+--- /dev/null
++++ b/chrome/browser/resources/settings/people_page/sync_code_section.css
+@@ -0,0 +1,29 @@
++/* Copyright 2026 The Chromium Authors
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file. */
++
++/* #css_wrapper_metadata_start
++ * #type=style-lit
++ * #import=../settings_shared_lit.css.js
++ * #import=chrome://resources/cr_elements/cr_shared_style_lit.css.js
++ * #import=chrome://resources/cr_elements/cr_shared_vars.css.js
++ * #include=cr-shared-style-lit settings-shared-lit
++ * #css_wrapper_metadata_end */
++
++.cr-row cr-button {
++  flex-shrink: 0;
++  margin-inline-start: 8px;
++}
++
++#code {
++  font-family: monospace;
++  font-size: 1.25rem;
++  line-height: 1.75;
++  margin-bottom: 16px;
++  text-align: center;
++  user-select: text;
++}
++
++.paragraph {
++  margin-top: 12px;
++}
+diff --git a/chrome/browser/resources/settings/people_page/sync_code_section.html.ts b/chrome/browser/resources/settings/people_page/sync_code_section.html.ts
+new file mode 100644
+index 0000000000..dea3c8ed0d
+--- /dev/null
++++ b/chrome/browser/resources/settings/people_page/sync_code_section.html.ts
+@@ -0,0 +1,107 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {html} from '//resources/lit/v3_0/lit.rollup.js';
++
++import {SyncCodeStatus} from './sync_code_browser_proxy.js';
++import type {SettingsSyncCodeSectionElement} from './sync_code_section.js';
++import {SyncCodeDialog} from './sync_code_section.js';
++
++export function getHtml(this: SettingsSyncCodeSectionElement) {
++  return html`<!--_html_template_start_-->
++<div class="cr-row two-line" ?hidden="${this.status_ === null}">
++  <div class="flex cr-padded-text">
++    <div>$i18n{syncCodeTitle}</div>
++    <div id="status" class="secondary" role="status">
++      ${this.getStatusText_()}
++    </div>
++  </div>
++  ${this.status_ === SyncCodeStatus.OFF ? html`
++    <cr-button id="enter" @click="${this.onEnterClick_}">
++      $i18n{syncCodeEnter}
++    </cr-button>
++    <cr-button id="create" class="action-button"
++        @click="${this.onCreateClick_}">
++      $i18n{syncCodeCreate}
++    </cr-button>
++  ` : html`
++    <cr-button id="show" @click="${this.onShowClick_}">
++      $i18n{syncCodeShow}
++    </cr-button>
++    <cr-button id="turnOff" @click="${this.onTurnOffClick_}">
++      $i18n{syncCodeTurnOff}
++    </cr-button>
++  `}
++</div>
++
++${this.dialog_ === SyncCodeDialog.CREATE ||
++    this.dialog_ === SyncCodeDialog.SHOW ? html`
++  <cr-dialog show-on-attach close-text="$i18n{close}"
++      @close="${this.onDialogClose_}">
++    <div slot="title">$i18n{syncCodeYourCode}</div>
++    <div slot="body">
++      <div id="code">${this.code_}</div>
++      <div>$i18n{syncCodeKeepSafe}</div>
++      ${this.dialog_ === SyncCodeDialog.CREATE ? html`
++        <div class="paragraph">$i18n{syncCodeMerge}</div>
++      ` : ''}
++    </div>
++    <div slot="button-container">
++      <cr-button id="copy" @click="${this.onCopyClick_}">
++        ${this.copied_ ? html`$i18n{syncCodeCopied}` :
++                         html`$i18n{syncCodeCopy}`}
++      </cr-button>
++      ${this.dialog_ === SyncCodeDialog.CREATE ? html`
++        <cr-button id="turnOnConfirm" class="action-button"
++            ?disabled="${this.busy_}" @click="${this.onTurnOnConfirmClick_}">
++          $i18n{syncCodeTurnOnConfirm}
++        </cr-button>
++      ` : ''}
++    </div>
++  </cr-dialog>
++` : ''}
++
++${this.dialog_ === SyncCodeDialog.ENTER ? html`
++  <cr-dialog show-on-attach close-text="$i18n{close}"
++      @close="${this.onDialogClose_}">
++    <div slot="title">$i18n{syncCodeEnter}</div>
++    <div slot="body">
++      <cr-input id="codeInput" autofocus label="$i18n{syncCodeLabel}"
++          .value="${this.code_}" ?invalid="${this.invalid_}"
++          error-message="$i18n{syncCodeInvalid}" spellcheck="false"
++          @input="${this.onCodeInput_}">
++      </cr-input>
++      <div>$i18n{syncCodeMerge}</div>
++    </div>
++    <div slot="button-container">
++      <cr-button class="cancel-button" @click="${this.onCancelClick_}">
++        $i18n{cancel}
++      </cr-button>
++      <cr-button id="turnOnConfirm" class="action-button"
++          ?disabled="${this.busy_ || !this.code_}"
++          @click="${this.onTurnOnConfirmClick_}">
++        $i18n{syncCodeTurnOnConfirm}
++      </cr-button>
++    </div>
++  </cr-dialog>
++` : ''}
++
++${this.dialog_ === SyncCodeDialog.TURN_OFF ? html`
++  <cr-dialog show-on-attach close-text="$i18n{close}"
++      @close="${this.onDialogClose_}">
++    <div slot="title">$i18n{syncCodeTurnOffTitle}</div>
++    <div slot="body">$i18n{syncCodeTurnOffBody}</div>
++    <div slot="button-container">
++      <cr-button class="cancel-button" @click="${this.onCancelClick_}">
++        $i18n{cancel}
++      </cr-button>
++      <cr-button id="turnOffConfirm" class="action-button"
++          ?disabled="${this.busy_}" @click="${this.onTurnOffConfirmClick_}">
++        $i18n{syncCodeTurnOffConfirm}
++      </cr-button>
++    </div>
++  </cr-dialog>
++` : ''}
++<!--_html_template_end_-->`;
++}
+diff --git a/chrome/browser/resources/settings/people_page/sync_code_section.ts b/chrome/browser/resources/settings/people_page/sync_code_section.ts
+new file mode 100644
+index 0000000000..dceef960a8
+--- /dev/null
++++ b/chrome/browser/resources/settings/people_page/sync_code_section.ts
+@@ -0,0 +1,167 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++/**
++ * @fileoverview
++ * 'settings-sync-code-section' turns sync with a sync code on and off.
++ */
++import 'chrome://resources/cr_elements/cr_button/cr_button.js';
++import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
++import 'chrome://resources/cr_elements/cr_input/cr_input.js';
++
++import type {CrInputElement} from 'chrome://resources/cr_elements/cr_input/cr_input.js';
++import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
++import {assertNotReachedCase} from 'chrome://resources/js/assert.js';
++import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import {loadTimeData} from '../i18n_setup.js';
++
++import type {SyncCodeBrowserProxy} from './sync_code_browser_proxy.js';
++import {SyncCodeBrowserProxyImpl, SyncCodeStatus} from './sync_code_browser_proxy.js';
++import {getCss} from './sync_code_section.css.js';
++import {getHtml} from './sync_code_section.html.js';
++
++export enum SyncCodeDialog {
++  NONE,
++  // Turn sync on with a new code.
++  CREATE,
++  // Turn sync on with the code of another computer.
++  ENTER,
++  // Show the code in use.
++  SHOW,
++  TURN_OFF,
++}
++
++const SettingsSyncCodeSectionElementBase = WebUiListenerMixinLit(CrLitElement);
++
++export class SettingsSyncCodeSectionElement extends
++    SettingsSyncCodeSectionElementBase {
++  static get is() {
++    return 'settings-sync-code-section';
++  }
++
++  static override get styles() {
++    return getCss();
++  }
++
++  override render() {
++    return getHtml.bind(this)();
++  }
++
++  static override get properties() {
++    return {
++      status_: {type: String},
++      dialog_: {type: Number},
++      code_: {type: String},
++      invalid_: {type: Boolean},
++      copied_: {type: Boolean},
++      busy_: {type: Boolean},
++    };
++  }
++
++  protected accessor status_: SyncCodeStatus|null = null;
++  protected accessor dialog_: SyncCodeDialog = SyncCodeDialog.NONE;
++  protected accessor code_: string = '';
++  protected accessor invalid_: boolean = false;
++  protected accessor copied_: boolean = false;
++  protected accessor busy_: boolean = false;
++
++  private browserProxy_: SyncCodeBrowserProxy =
++      SyncCodeBrowserProxyImpl.getInstance();
++
++  override connectedCallback() {
++    super.connectedCallback();
++
++    const update = (status: SyncCodeStatus) => {
++      this.status_ = status;
++    };
++    this.addWebUiListener('sync-code-status-changed', update);
++    this.browserProxy_.getStatus().then(update);
++  }
++
++  protected getStatusText_(): string {
++    switch (this.status_) {
++      case null:
++        return '';
++      case SyncCodeStatus.OFF:
++        return loadTimeData.getString('syncCodeOff');
++      case SyncCodeStatus.RESTART:
++        return loadTimeData.getString('syncCodeRestart');
++      case SyncCodeStatus.CONNECTING:
++        return loadTimeData.getString('syncCodeConnecting');
++      case SyncCodeStatus.ON:
++        return loadTimeData.getString('syncCodeOn');
++      case SyncCodeStatus.STOPPED:
++        return loadTimeData.getString('syncCodeStopped');
++      default:
++        assertNotReachedCase(this.status_);
++    }
++  }
++
++  protected async onCreateClick_() {
++    this.openDialog_(SyncCodeDialog.CREATE, await this.browserProxy_.create());
++  }
++
++  protected onEnterClick_() {
++    this.openDialog_(SyncCodeDialog.ENTER, '');
++  }
++
++  protected async onShowClick_() {
++    const code = await this.browserProxy_.show();
++    if (code) {
++      this.openDialog_(SyncCodeDialog.SHOW, code);
++    }
++  }
++
++  protected onTurnOffClick_() {
++    this.openDialog_(SyncCodeDialog.TURN_OFF, '');
++  }
++
++  private openDialog_(dialog: SyncCodeDialog, code: string) {
++    this.code_ = code;
++    this.invalid_ = false;
++    this.copied_ = false;
++    this.busy_ = false;
++    this.dialog_ = dialog;
++  }
++
++  protected onDialogClose_() {
++    this.dialog_ = SyncCodeDialog.NONE;
++    this.code_ = '';
++  }
++
++  protected onCancelClick_() {
++    this.shadowRoot.querySelector('cr-dialog')!.close();
++  }
++
++  protected async onCopyClick_() {
++    await navigator.clipboard.writeText(this.code_);
++    this.copied_ = true;
++  }
++
++  protected onCodeInput_(e: Event) {
++    this.code_ = (e.target as CrInputElement).value;
++    this.invalid_ = false;
++  }
++
++  protected async onTurnOnConfirmClick_() {
++    this.busy_ = true;
++    this.invalid_ = !await this.browserProxy_.turnOn(this.code_);
++    this.busy_ = false;
++  }
++
++  protected onTurnOffConfirmClick_() {
++    this.busy_ = true;
++    this.browserProxy_.turnOff();
++  }
++}
++
++declare global {
++  interface HTMLElementTagNameMap {
++    'settings-sync-code-section': SettingsSyncCodeSectionElement;
++  }
++}
++
++customElements.define(
++    SettingsSyncCodeSectionElement.is, SettingsSyncCodeSectionElement);
+diff --git a/chrome/browser/sync/sync_service_factory.cc b/chrome/browser/sync/sync_service_factory.cc
+index 1d58ad6539..bd35012c9e 100644
+--- a/chrome/browser/sync/sync_service_factory.cc
++++ b/chrome/browser/sync/sync_service_factory.cc
+@@ -448,7 +448,7 @@ std::unique_ptr<KeyedService> BuildSyncService(
+   local_sync_backend_enabled = prefs.IsLocalSyncEnabled();
+   base::UmaHistogramBoolean("Sync.Local.Enabled2", local_sync_backend_enabled);
+ 
+-  if (local_sync_backend_enabled) {
++  if (local_sync_backend_enabled && !prefs.IsSyncCodeEnabled()) {
+     base::FilePath local_sync_backend_folder =
+         init_params.sync_client->GetLocalSyncBackendFolder();
+ 
+diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
+index 9b02231934..9ab71a0774 100644
+--- a/chrome/browser/ui/webui/settings/BUILD.gn
++++ b/chrome/browser/ui/webui/settings/BUILD.gn
+@@ -64,6 +64,7 @@ source_set("settings") {
+     "shared_settings_localized_strings_provider.h",
+     "site_settings_handler.h",
+     "site_settings_helper.h",
++    "sync_code_handler.h",
+   ]
+ 
+   public_deps = [
+@@ -199,6 +200,7 @@ source_set("impl") {
+     "shared_settings_localized_strings_provider.cc",
+     "site_settings_handler.cc",
+     "site_settings_helper.cc",
++    "sync_code_handler.cc",
+   ]
+ 
+   deps = [
+@@ -334,6 +336,8 @@ source_set("impl") {
+     "//components/language/core/common",
+     "//components/live_caption:constants",
+     "//components/media_effects",
++    "//components/os_crypt/async/browser",
++    "//components/os_crypt/async/common",
+     "//components/password_manager/core/browser/actor_login:permissions_manager_impl",
+     "//components/password_manager/core/browser/features:password_features",
+     "//components/performance_manager",
+@@ -351,6 +355,7 @@ source_set("impl") {
+     "//components/site_engagement/content",
+     "//components/skills:features",
+     "//components/strings:components_strings",
++    "//components/sync/base",
+     "//components/sync/base:features",
+     "//components/sync/protocol",
+     "//components/sync/service",
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index 98cfc6e119..51a5e0c416 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -1270,6 +1270,27 @@ void AddResetStrings(content::WebUIDataSource* html_source, Profile* profile) {
+ #if !BUILDFLAG(IS_CHROMEOS)
+ void AddImportDataStrings(content::WebUIDataSource* html_source) {
+   static constexpr webui::LocalizedString kLocalizedStrings[] = {
++      {"syncCodeTitle", IDS_SETTINGS_SYNC_CODE_TITLE},
++      {"syncCodeOff", IDS_SETTINGS_SYNC_CODE_OFF},
++      {"syncCodeRestart", IDS_SETTINGS_SYNC_CODE_RESTART},
++      {"syncCodeConnecting", IDS_SETTINGS_SYNC_CODE_CONNECTING},
++      {"syncCodeOn", IDS_SETTINGS_SYNC_CODE_ON},
++      {"syncCodeStopped", IDS_SETTINGS_SYNC_CODE_STOPPED},
++      {"syncCodeCreate", IDS_SETTINGS_SYNC_CODE_CREATE},
++      {"syncCodeEnter", IDS_SETTINGS_SYNC_CODE_ENTER},
++      {"syncCodeShow", IDS_SETTINGS_SYNC_CODE_SHOW},
++      {"syncCodeTurnOff", IDS_SETTINGS_SYNC_CODE_TURN_OFF},
++      {"syncCodeYourCode", IDS_SETTINGS_SYNC_CODE_YOUR_CODE},
++      {"syncCodeKeepSafe", IDS_SETTINGS_SYNC_CODE_KEEP_SAFE},
++      {"syncCodeMerge", IDS_SETTINGS_SYNC_CODE_MERGE},
++      {"syncCodeLabel", IDS_SETTINGS_SYNC_CODE_LABEL},
++      {"syncCodeInvalid", IDS_SETTINGS_SYNC_CODE_INVALID},
++      {"syncCodeCopy", IDS_SETTINGS_SYNC_CODE_COPY},
++      {"syncCodeCopied", IDS_SETTINGS_SYNC_CODE_COPIED},
++      {"syncCodeTurnOnConfirm", IDS_SETTINGS_SYNC_CODE_TURN_ON_CONFIRM},
++      {"syncCodeTurnOffTitle", IDS_SETTINGS_SYNC_CODE_TURN_OFF_TITLE},
++      {"syncCodeTurnOffBody", IDS_SETTINGS_SYNC_CODE_TURN_OFF_BODY},
++      {"syncCodeTurnOffConfirm", IDS_SETTINGS_SYNC_CODE_TURN_OFF_CONFIRM},
+       {"importTitle", IDS_SETTINGS_IMPORT_SETTINGS_TITLE},
+       {"importFromLabel", IDS_SETTINGS_IMPORT_FROM_LABEL},
+       {"importDescription", IDS_SETTINGS_IMPORT_ITEMS_LABEL},
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+index 8b71e2d226..2bf3b515a7 100644
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -99,6 +99,7 @@
+ #include "chrome/browser/ui/webui/settings/settings_telemetry_handler.h"
+ #include "chrome/browser/ui/webui/settings/shared_settings_localized_strings_provider.h"
+ #include "chrome/browser/ui/webui/settings/site_settings_handler.h"
++#include "chrome/browser/ui/webui/settings/sync_code_handler.h"
+ #include "chrome/browser/ui/webui/theme_source.h"
+ #include "chrome/browser/universal_optout/universal_optout_service_factory.h"
+ #include "chrome/common/channel_info.h"
+@@ -313,6 +314,9 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+   AddSettingsPageUIHandler(std::make_unique<SecureDnsHandler>());
+   AddSettingsPageUIHandler(std::make_unique<SiteSettingsHandler>(profile));
+   AddSettingsPageUIHandler(std::make_unique<StartupPagesHandler>(web_ui));
++#if !BUILDFLAG(IS_CHROMEOS)
++  AddSettingsPageUIHandler(std::make_unique<SyncCodeHandler>(profile));
++#endif
+   AddSettingsPageUIHandler(std::make_unique<SettingsTelemetryHandler>());
+   AddSettingsPageUIHandler(std::make_unique<SecurityKeysPINHandler>());
+   AddSettingsPageUIHandler(std::make_unique<SecurityKeysResetHandler>());
+diff --git a/chrome/browser/ui/webui/settings/sync_code_handler.cc b/chrome/browser/ui/webui/settings/sync_code_handler.cc
+new file mode 100644
+index 0000000000..6da2ac47f7
+--- /dev/null
++++ b/chrome/browser/ui/webui/settings/sync_code_handler.cc
+@@ -0,0 +1,194 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/settings/sync_code_handler.h"
++
++#include <optional>
++
++#include "base/check_deref.h"
++#include "base/functional/bind.h"
++#include "base/time/time.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/device_reauth/chrome_device_authenticator_factory.h"
++#include "chrome/browser/lifetime/application_lifetime.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/sync/sync_service_factory.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/device_reauth/device_authenticator.h"
++#include "components/os_crypt/async/browser/os_crypt_async.h"
++#include "components/os_crypt/async/common/encryptor.h"
++#include "components/prefs/pref_service.h"
++#include "components/sync/base/pref_names.h"
++#include "components/sync/base/sync_code.h"
++#include "components/sync/service/sync_prefs.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_ui.h"
++#include "ui/base/l10n/l10n_util.h"
++
++namespace settings {
++
++SyncCodeHandler::SyncCodeHandler(Profile* profile)
++    : profile_(CHECK_DEREF(profile)) {}
++
++SyncCodeHandler::~SyncCodeHandler() = default;
++
++void SyncCodeHandler::RegisterMessages() {
++  // Unretained: `web_ui()` owns both this object and the callbacks.
++  web_ui()->RegisterMessageCallback(
++      "syncCodeGetStatus",
++      base::BindRepeating(&SyncCodeHandler::HandleGetStatus,
++                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "syncCodeCreate", base::BindRepeating(&SyncCodeHandler::HandleCreate,
++                                            base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "syncCodeTurnOn", base::BindRepeating(&SyncCodeHandler::HandleTurnOn,
++                                            base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "syncCodeTurnOff", base::BindRepeating(&SyncCodeHandler::HandleTurnOff,
++                                             base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "syncCodeShow", base::BindRepeating(&SyncCodeHandler::HandleShow,
++                                          base::Unretained(this)));
++}
++
++void SyncCodeHandler::OnJavascriptAllowed() {
++  if (syncer::SyncService* sync =
++          SyncServiceFactory::GetForProfile(&profile_.get())) {
++    sync_observation_.Observe(sync);
++  }
++}
++
++void SyncCodeHandler::OnJavascriptDisallowed() {
++  sync_observation_.Reset();
++  weak_factory_.InvalidateWeakPtrs();
++  authenticator_.reset();
++}
++
++void SyncCodeHandler::OnStateChanged(syncer::SyncService* sync) {
++  std::string status = GetStatus();
++  if (status != last_status_) {
++    last_status_ = status;
++    FireWebUIListener("sync-code-status-changed", base::Value(status));
++  }
++}
++
++void SyncCodeHandler::OnSyncShutdown(syncer::SyncService* sync) {
++  sync_observation_.Reset();
++}
++
++std::string SyncCodeHandler::GetStatus() const {
++  if (profile_->GetPrefs()->GetString(syncer::prefs::kSyncCode).empty()) {
++    return "off";
++  }
++  const syncer::SyncService* sync =
++      SyncServiceFactory::GetForProfile(&profile_.get());
++  if (!sync || !sync->IsLocalSyncEnabled()) {
++    return "restart";
++  }
++  switch (sync->GetTransportState()) {
++    case syncer::SyncService::TransportState::DISABLED:
++    case syncer::SyncService::TransportState::PAUSED:
++      return "stopped";
++    case syncer::SyncService::TransportState::ACTIVE:
++      return "on";
++    case syncer::SyncService::TransportState::START_DEFERRED:
++    case syncer::SyncService::TransportState::INITIALIZING:
++    case syncer::SyncService::TransportState::PENDING_DESIRED_CONFIGURATION:
++    case syncer::SyncService::TransportState::CONFIGURING:
++      return "connecting";
++  }
++}
++
++void SyncCodeHandler::HandleGetStatus(const base::ListValue& args) {
++  AllowJavascript();
++  last_status_ = GetStatus();
++  ResolveJavascriptCallback(args[0], base::Value(last_status_));
++}
++
++void SyncCodeHandler::HandleCreate(const base::ListValue& args) {
++  AllowJavascript();
++  ResolveJavascriptCallback(
++      args[0],
++      base::Value(syncer::FormatSyncCode(syncer::GenerateSyncCode())));
++}
++
++void SyncCodeHandler::HandleTurnOn(const base::ListValue& args) {
++  AllowJavascript();
++  const std::string& callback_id = args[0].GetString();
++  const std::optional<std::string> code =
++      syncer::ParseSyncCode(args[1].GetString());
++  // To change to another code, sync has to be turned off first: that clears
++  // what the browser remembers about the data on the server.
++  if (!code || GetStatus() != "off") {
++    ResolveJavascriptCallback(base::Value(callback_id), base::Value(false));
++    return;
++  }
++  g_browser_process->os_crypt_async()->GetInstance(
++      base::BindOnce(&SyncCodeHandler::TurnOnWithEncryptor,
++                     weak_factory_.GetWeakPtr(), callback_id, *code));
++}
++
++void SyncCodeHandler::TurnOnWithEncryptor(
++    const std::string& callback_id,
++    const std::string& code,
++    scoped_refptr<os_crypt_async::Encryptor> encryptor) {
++  const bool success =
++      syncer::SyncPrefs::SetSyncCode(profile_->GetPrefs(), code, *encryptor);
++  ResolveJavascriptCallback(base::Value(callback_id), base::Value(success));
++  if (success) {
++    chrome::AttemptRestart();
++  }
++}
++
++void SyncCodeHandler::HandleTurnOff(const base::ListValue& args) {
++  syncer::SyncPrefs::ClearSyncCode(profile_->GetPrefs());
++  chrome::AttemptRestart();
++}
++
++void SyncCodeHandler::HandleShow(const base::ListValue& args) {
++  AllowJavascript();
++  const std::string& callback_id = args[0].GetString();
++  if (authenticator_) {
++    // Windows is already asking.
++    ResolveJavascriptCallback(base::Value(callback_id),
++                              base::Value(std::string()));
++    return;
++  }
++  // The code opens all synced passwords, so guard it like the passwords.
++  authenticator_ = ChromeDeviceAuthenticatorFactory::GetForProfile(
++      &profile_.get(), web_ui()->GetWebContents()->GetTopLevelNativeWindow(),
++      device_reauth::DeviceAuthParams(
++          base::TimeDelta(),
++          device_reauth::DeviceAuthSource::kPasswordManager));
++  authenticator_->AuthenticateWithMessage(
++      l10n_util::GetStringUTF16(IDS_SETTINGS_SYNC_CODE_AUTHENTICATE),
++      base::BindOnce(&SyncCodeHandler::OnAuthenticated,
++                     weak_factory_.GetWeakPtr(), callback_id));
++}
++
++void SyncCodeHandler::OnAuthenticated(const std::string& callback_id,
++                                      bool success) {
++  authenticator_.reset();
++  if (!success) {
++    ResolveJavascriptCallback(base::Value(callback_id),
++                              base::Value(std::string()));
++    return;
++  }
++  g_browser_process->os_crypt_async()->GetInstance(
++      base::BindOnce(&SyncCodeHandler::ShowWithEncryptor,
++                     weak_factory_.GetWeakPtr(), callback_id));
++}
++
++void SyncCodeHandler::ShowWithEncryptor(
++    const std::string& callback_id,
++    scoped_refptr<os_crypt_async::Encryptor> encryptor) {
++  const std::optional<std::string> code =
++      syncer::SyncPrefs::GetSyncCode(profile_->GetPrefs(), *encryptor);
++  ResolveJavascriptCallback(
++      base::Value(callback_id),
++      base::Value(code ? syncer::FormatSyncCode(*code) : std::string()));
++}
++
++}  // namespace settings
+diff --git a/chrome/browser/ui/webui/settings/sync_code_handler.h b/chrome/browser/ui/webui/settings/sync_code_handler.h
+new file mode 100644
+index 0000000000..1ef3b0c205
+--- /dev/null
++++ b/chrome/browser/ui/webui/settings/sync_code_handler.h
+@@ -0,0 +1,79 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_WEBUI_SETTINGS_SYNC_CODE_HANDLER_H_
++#define CHROME_BROWSER_UI_WEBUI_SETTINGS_SYNC_CODE_HANDLER_H_
++
++#include <memory>
++#include <string>
++
++#include "base/memory/raw_ref.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/scoped_observation.h"
++#include "base/values.h"
++#include "chrome/browser/ui/webui/settings/settings_page_ui_handler.h"
++#include "components/sync/service/sync_service.h"
++#include "components/sync/service/sync_service_observer.h"
++
++class Profile;
++
++namespace device_reauth {
++class DeviceAuthenticator;
++}
++
++namespace os_crypt_async {
++class Encryptor;
++}
++
++namespace settings {
++
++// Turns sync with a sync code (see components/sync/base/sync_code.h) on and
++// off. Both take effect when the browser restarts, which this does at once.
++class SyncCodeHandler : public SettingsPageUIHandler,
++                        public syncer::SyncServiceObserver {
++ public:
++  explicit SyncCodeHandler(Profile* profile);
++  SyncCodeHandler(const SyncCodeHandler&) = delete;
++  SyncCodeHandler& operator=(const SyncCodeHandler&) = delete;
++  ~SyncCodeHandler() override;
++
++  // SettingsPageUIHandler:
++  void RegisterMessages() override;
++  void OnJavascriptAllowed() override;
++  void OnJavascriptDisallowed() override;
++
++  // syncer::SyncServiceObserver:
++  void OnStateChanged(syncer::SyncService* sync) override;
++  void OnSyncShutdown(syncer::SyncService* sync) override;
++
++ private:
++  // One of the values of SyncCodeStatus in sync_code_browser_proxy.ts.
++  std::string GetStatus() const;
++
++  void HandleGetStatus(const base::ListValue& args);
++  void HandleCreate(const base::ListValue& args);
++  void HandleTurnOn(const base::ListValue& args);
++  void HandleTurnOff(const base::ListValue& args);
++  void HandleShow(const base::ListValue& args);
++
++  void TurnOnWithEncryptor(const std::string& callback_id,
++                           const std::string& code,
++                           scoped_refptr<os_crypt_async::Encryptor> encryptor);
++  void OnAuthenticated(const std::string& callback_id, bool success);
++  void ShowWithEncryptor(const std::string& callback_id,
++                         scoped_refptr<os_crypt_async::Encryptor> encryptor);
++
++  const raw_ref<Profile> profile_;
++  std::string last_status_;
++  std::unique_ptr<device_reauth::DeviceAuthenticator> authenticator_;
++  base::ScopedObservation<syncer::SyncService, syncer::SyncServiceObserver>
++      sync_observation_{this};
++  // For answers to the page, which may be gone by the time they are ready.
++  base::WeakPtrFactory<SyncCodeHandler> weak_factory_{this};
++};
++
++}  // namespace settings
++
++#endif  // CHROME_BROWSER_UI_WEBUI_SETTINGS_SYNC_CODE_HANDLER_H_
+diff --git a/components/sync/BUILD.gn b/components/sync/BUILD.gn
+index 8428f720fe..537dfbef67 100644
+--- a/components/sync/BUILD.gn
++++ b/components/sync/BUILD.gn
+@@ -193,6 +193,7 @@ source_set("unit_tests") {
+     "base/page_transition_conversion_unittest.cc",
+     "base/protobuf_unittest.cc",
+     "base/sync_util_unittest.cc",
++    "base/sync_code_unittest.cc",
+     "base/unique_position_unittest.cc",
+     "base/user_selectable_type_unittest.cc",
+     "base/weak_handle_unittest.cc",
+diff --git a/components/sync/base/BUILD.gn b/components/sync/base/BUILD.gn
+index 3dcc8f723e..5ddb5bf2ef 100644
+--- a/components/sync/base/BUILD.gn
++++ b/components/sync/base/BUILD.gn
+@@ -50,6 +50,8 @@ static_library("base") {
+     "server_defined_unique_tags.h",
+     "stop_source.h",
+     "storage_type.h",
++    "sync_code.cc",
++    "sync_code.h",
+     "sync_invalidation.cc",
+     "sync_invalidation.h",
+     "sync_invalidation_adapter.cc",
+@@ -72,18 +74,19 @@ static_library("base") {
+     ":features",
+     "//base",
+     "//components/sync/protocol",
++    "//crypto",
+     "//url",
+   ]
+   deps = [
+     "//base",
+     "//base:i18n",
++    "//components/base32",
+     "//components/os_crypt/common",
+     "//components/pref_registry",
+     "//components/prefs",
+     "//components/signin/public/base",
+     "//components/version_info",
+     "//components/version_info:generate_version_info",
+-    "//crypto",
+     "//net",
+     "//third_party/zlib",
+     "//ui/base",
+diff --git a/components/sync/base/DEPS b/components/sync/base/DEPS
+index ab4ae8e996..39240d82f7 100644
+--- a/components/sync/base/DEPS
++++ b/components/sync/base/DEPS
+@@ -1,4 +1,5 @@
+ include_rules = [
++  "+components/base32",
+   "+components/os_crypt/async/browser",
+   "+components/os_crypt/async/common",
+   "+components/pref_registry",
+diff --git a/components/sync/base/pref_names.h b/components/sync/base/pref_names.h
+index ea1737ee83..0b04886773 100644
+--- a/components/sync/base/pref_names.h
++++ b/components/sync/base/pref_names.h
+@@ -18,6 +18,10 @@ inline constexpr char kEnableLocalSyncBackend[] =
+ // flag is present.
+ inline constexpr char kLocalSyncBackendDir[] = "sync.local_sync_backend_dir";
+ 
++// The sync code of this profile (see sync_code.h), encrypted by os_crypt and in
++// base64. Empty if sync is off. Read when the browser starts.
++inline constexpr char kSyncCode[] = "sync.quickweb_code";
++
+ // This is set during the Sync-to-Signin migration  and indicates that the stats
+ // table should be cleared from the account password store. This pref is
+ // consumed by the password manager code.
+diff --git a/components/sync/base/sync_code.cc b/components/sync/base/sync_code.cc
+new file mode 100644
+index 0000000000..8a154e73aa
+--- /dev/null
++++ b/components/sync/base/sync_code.cc
+@@ -0,0 +1,116 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/sync/base/sync_code.h"
++
++#include <array>
++#include <vector>
++
++#include "base/base64url.h"
++#include "base/check.h"
++#include "base/containers/extend.h"
++#include "base/containers/span.h"
++#include "base/containers/to_vector.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "components/base32/base32.h"
++#include "crypto/hash.h"
++#include "crypto/kdf.h"
++#include "crypto/random.h"
++#include "crypto/sign.h"
++
++namespace syncer {
++
++namespace {
++
++constexpr size_t kSecretSize = 16;
++constexpr size_t kChecksumSize = 4;
++constexpr size_t kCodeLength = 32;
++constexpr size_t kGroupLength = 4;
++
++std::vector<uint8_t> Checksum(base::span<const uint8_t> secret) {
++  std::vector<uint8_t> input;
++  base::Extend(input, base::as_byte_span(
++                          std::string_view("quickweb sync code checksum")));
++  base::Extend(input, secret);
++  const auto hash = crypto::hash::Sha256(input);
++  return base::ToVector(base::span(hash).first<kChecksumSize>());
++}
++
++std::array<uint8_t, 32> Derive(const std::string& code,
++                               std::string_view purpose) {
++  const std::vector<uint8_t> bytes = base32::Base32Decode(code);
++  CHECK_EQ(bytes.size(), kSecretSize + kChecksumSize);
++  std::array<uint8_t, 32> result;
++  crypto::kdf::Hkdf(crypto::hash::kSha256, base::span(bytes).first<kSecretSize>(),
++                    base::as_byte_span(std::string_view("quickweb sync v1")),
++                    base::as_byte_span(purpose), result);
++  return result;
++}
++
++}  // namespace
++
++std::string GenerateSyncCode() {
++  std::vector<uint8_t> bytes = crypto::RandBytesAsVector(kSecretSize);
++  const std::vector<uint8_t> checksum = Checksum(bytes);
++  base::Extend(bytes, checksum);
++  return base32::Base32Encode(bytes, base32::Base32EncodePolicy::OMIT_PADDING);
++}
++
++std::optional<std::string> ParseSyncCode(std::string_view input) {
++  std::string code;
++  for (char c : input) {
++    if (c == '-' || base::IsAsciiWhitespace(c)) {
++      continue;
++    }
++    code.push_back(base::ToUpperASCII(c));
++  }
++  if (code.size() != kCodeLength) {
++    return std::nullopt;
++  }
++  const std::vector<uint8_t> bytes = base32::Base32Decode(code);
++  if (bytes.size() != kSecretSize + kChecksumSize) {
++    return std::nullopt;
++  }
++  const auto [secret, checksum] = base::span(bytes).split_at<kSecretSize>();
++  if (base::span(Checksum(secret)) != checksum) {
++    return std::nullopt;
++  }
++  return code;
++}
++
++std::string FormatSyncCode(const std::string& code) {
++  std::string result;
++  for (size_t i = 0; i < code.size(); i += kGroupLength) {
++    base::StrAppend(&result, {i ? "-" : "", code.substr(i, kGroupLength)});
++  }
++  return result;
++}
++
++std::string GetSyncCodePassphrase(const std::string& code) {
++  return base::HexEncodeLower(Derive(code, "passphrase"));
++}
++
++SyncCodeSigner::SyncCodeSigner(const std::string& code)
++    : key_(crypto::keypair::PrivateKey::FromEd25519PrivateKey(
++          Derive(code, "account key"))) {}
++
++SyncCodeSigner::~SyncCodeSigner() = default;
++
++std::string SyncCodeSigner::MakeAccessToken(base::Time now) const {
++  const std::string time =
++      base::NumberToString(now.InMillisecondsSinceUnixEpoch());
++  const std::vector<uint8_t> signature =
++      crypto::sign::Sign(crypto::sign::ED25519, key_, base::as_byte_span(time));
++  std::string token;
++  base::Base64UrlEncode(
++      base::StrCat({base::HexEncodeLower(time), "|",
++                    base::HexEncodeLower(signature), "|",
++                    base::HexEncodeLower(key_.ToEd25519PublicKey())}),
++      base::Base64UrlEncodePolicy::OMIT_PADDING, &token);
++  return token;
++}
++
++}  // namespace syncer
+diff --git a/components/sync/base/sync_code.h b/components/sync/base/sync_code.h
+new file mode 100644
+index 0000000000..49f87761fa
+--- /dev/null
++++ b/components/sync/base/sync_code.h
+@@ -0,0 +1,56 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_SYNC_BASE_SYNC_CODE_H_
++#define COMPONENTS_SYNC_BASE_SYNC_CODE_H_
++
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/time/time.h"
++#include "crypto/keypair.h"
++
++namespace syncer {
++
++// QuickWeb syncs without an account at Google. A random sync code takes its
++// place: the key that identifies the account to the server and the passphrase
++// that encrypts the data are both derived from it. The code itself, and the
++// passphrase, never leave the browser.
++//
++// A code is 16 random bytes and a 4 byte checksum, as 32 base32 characters.
++
++// Where the sync server of QuickWeb is.
++inline constexpr char kSyncCodeServerUrl[] = "https://quickweb.zetalon.com/sync";
++
++std::string GenerateSyncCode();
++
++// Returns the code in the form used by the functions below, or nullopt if
++// `input` isn't a valid code. Ignores case, spaces and dashes.
++std::optional<std::string> ParseSyncCode(std::string_view input);
++
++// Puts dashes in the code to make it easier to read and type.
++std::string FormatSyncCode(const std::string& code);
++
++// The passphrase to encrypt the synced data with.
++std::string GetSyncCodePassphrase(const std::string& code);
++
++// Makes the tokens that the server recognises an account by.
++class SyncCodeSigner {
++ public:
++  explicit SyncCodeSigner(const std::string& code);
++  SyncCodeSigner(const SyncCodeSigner&) = delete;
++  SyncCodeSigner& operator=(const SyncCodeSigner&) = delete;
++  ~SyncCodeSigner();
++
++  // Returns a token that the server accepts for a day around `now`.
++  std::string MakeAccessToken(base::Time now) const;
++
++ private:
++  const crypto::keypair::PrivateKey key_;
++};
++
++}  // namespace syncer
++
++#endif  // COMPONENTS_SYNC_BASE_SYNC_CODE_H_
+diff --git a/components/sync/base/sync_code_unittest.cc b/components/sync/base/sync_code_unittest.cc
+new file mode 100644
+index 0000000000..9a1b2aa44e
+--- /dev/null
++++ b/components/sync/base/sync_code_unittest.cc
+@@ -0,0 +1,79 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/sync/base/sync_code.h"
++
++#include <string>
++#include <vector>
++
++#include "base/base64url.h"
++#include "base/containers/span.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "crypto/keypair.h"
++#include "crypto/sign.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace syncer {
++namespace {
++
++TEST(SyncCodeTest, FormattedCodeIsReadBack) {
++  const std::string code = GenerateSyncCode();
++  EXPECT_EQ(code.size(), 32u);
++  EXPECT_NE(code, GenerateSyncCode());
++  const std::string shown = FormatSyncCode(code);
++  EXPECT_EQ(shown.size(), 39u);
++  EXPECT_EQ(ParseSyncCode(shown), code);
++  EXPECT_EQ(ParseSyncCode("  " + base::ToLowerASCII(shown) + "\n"), code);
++}
++
++TEST(SyncCodeTest, MistypedCodeIsRefused) {
++  const std::string code = GenerateSyncCode();
++  for (size_t i = 0; i < code.size(); ++i) {
++    std::string wrong = code;
++    wrong[i] = wrong[i] == 'A' ? 'B' : 'A';
++    EXPECT_FALSE(ParseSyncCode(wrong)) << i;
++  }
++  EXPECT_FALSE(ParseSyncCode(""));
++  EXPECT_FALSE(ParseSyncCode(code.substr(1)));
++  EXPECT_FALSE(ParseSyncCode(code + "A"));
++  EXPECT_FALSE(ParseSyncCode(std::string(32, '!')));
++}
++
++TEST(SyncCodeTest, TokenIsSignedByTheAccountKey) {
++  const std::string code = GenerateSyncCode();
++  const base::Time now = base::Time::FromMillisecondsSinceUnixEpoch(1234567);
++  std::string token;
++  ASSERT_TRUE(base::Base64UrlDecode(SyncCodeSigner(code).MakeAccessToken(now),
++                                    base::Base64UrlDecodePolicy::DISALLOW_PADDING,
++                                    &token));
++  const std::vector<std::string> parts = base::SplitString(
++      token, "|", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
++  ASSERT_EQ(parts.size(), 3u);
++  std::vector<uint8_t> time, signature, key;
++  ASSERT_TRUE(base::HexStringToBytes(parts[0], &time));
++  ASSERT_TRUE(base::HexStringToBytes(parts[1], &signature));
++  ASSERT_TRUE(base::HexStringToBytes(parts[2], &key));
++  EXPECT_EQ(std::string(time.begin(), time.end()), "1234567");
++  ASSERT_EQ(key.size(), 32u);
++  EXPECT_TRUE(crypto::sign::Verify(
++      crypto::sign::ED25519,
++      crypto::keypair::PublicKey::FromEd25519PublicKey(
++          base::span(key).first<32>()),
++      time, signature));
++}
++
++TEST(SyncCodeTest, DerivedValuesDependOnTheCodeOnly) {
++  const std::string code = GenerateSyncCode();
++  const base::Time now = base::Time::Now();
++  EXPECT_EQ(GetSyncCodePassphrase(code), GetSyncCodePassphrase(code));
++  EXPECT_NE(GetSyncCodePassphrase(code),
++            GetSyncCodePassphrase(GenerateSyncCode()));
++  EXPECT_EQ(SyncCodeSigner(code).MakeAccessToken(now),
++            SyncCodeSigner(code).MakeAccessToken(now));
++}
++
++}  // namespace
++}  // namespace syncer
+diff --git a/components/sync/engine/engine_components_factory_impl.cc b/components/sync/engine/engine_components_factory_impl.cc
+index 5d5f661406..eb3155306c 100644
+--- a/components/sync/engine/engine_components_factory_impl.cc
++++ b/components/sync/engine/engine_components_factory_impl.cc
+@@ -10,6 +10,7 @@
+ #include "base/check.h"
+ #include "base/check_op.h"
+ #include "base/memory/ptr_util.h"
++#include "components/sync/base/sync_code.h"
+ #include "components/sync/engine/backoff_delay_provider.h"
+ #include "components/sync/engine/cycle/sync_cycle_context.h"
+ #include "components/sync/engine/loopback_server/loopback_connection_manager.h"
+@@ -69,6 +70,20 @@ EngineComponentsFactoryImpl::CreateForLocalSync(
+       local_sync_backend_folder));
+ }
+ 
++// static
++std::unique_ptr<EngineComponentsFactoryImpl>
++EngineComponentsFactoryImpl::CreateForSyncCode(
++    const Switches& switches,
++    const GURL& service_url,
++    HttpPostProviderFactoryGetter http_factory_getter,
++    const std::string& sync_code) {
++  CHECK(!sync_code.empty());
++  auto factory =
++      CreateForServerSync(switches, service_url, std::move(http_factory_getter));
++  factory->sync_code_ = sync_code;
++  return factory;
++}
++
+ EngineComponentsFactoryImpl::EngineComponentsFactoryImpl(
+     const Switches& switches,
+     const GURL& service_url,
+@@ -97,7 +112,8 @@ std::unique_ptr<SyncScheduler> EngineComponentsFactoryImpl::BuildScheduler(
+       std::make_unique<SyncSchedulerImpl>(
+           name, std::move(delay), context,
+           std::make_unique<Syncer>(cancelation_signal),
+-          /*ignore_auth_credentials=*/local_sync_backend_folder_.has_value());
++          /*ignore_auth_credentials=*/local_sync_backend_folder_.has_value() ||
++              !sync_code_.empty());
+   if (switches_.force_short_nudge_delay_for_test) {
+     scheduler->ForceShortNudgeDelayForTest();
+   }
+@@ -135,7 +151,9 @@ EngineComponentsFactoryImpl::BuildConnectionManager(
+   CHECK(http_factory_getter_);
+   return std::make_unique<SyncServerConnectionManager>(
+       MakeConnectionURL(service_url_, cache_guid),
+-      std::move(http_factory_getter_).Run(), cancelation_signal);
++      std::move(http_factory_getter_).Run(), cancelation_signal,
++      sync_code_.empty() ? nullptr
++                         : std::make_unique<SyncCodeSigner>(sync_code_));
+ }
+ 
+ }  // namespace syncer
+diff --git a/components/sync/engine/engine_components_factory_impl.h b/components/sync/engine/engine_components_factory_impl.h
+index cc593828fb..e927ae41dc 100644
+--- a/components/sync/engine/engine_components_factory_impl.h
++++ b/components/sync/engine/engine_components_factory_impl.h
+@@ -37,6 +37,13 @@ class EngineComponentsFactoryImpl : public EngineComponentsFactory {
+       const Switches& switches,
+       const base::FilePath& local_sync_backend_folder);
+ 
++  // Factory method for the server of QuickWeb, see sync_code.h.
++  static std::unique_ptr<EngineComponentsFactoryImpl> CreateForSyncCode(
++      const Switches& switches,
++      const GURL& service_url,
++      HttpPostProviderFactoryGetter http_factory_getter,
++      const std::string& sync_code);
++
+   EngineComponentsFactoryImpl(const EngineComponentsFactoryImpl&) = delete;
+   EngineComponentsFactoryImpl& operator=(const EngineComponentsFactoryImpl&) =
+       delete;
+@@ -75,6 +82,7 @@ class EngineComponentsFactoryImpl : public EngineComponentsFactory {
+   const GURL service_url_;
+   HttpPostProviderFactoryGetter http_factory_getter_;
+   const std::optional<base::FilePath> local_sync_backend_folder_;
++  std::string sync_code_;
+ };
+ 
+ }  // namespace syncer
+diff --git a/components/sync/engine/net/sync_server_connection_manager.cc b/components/sync/engine/net/sync_server_connection_manager.cc
+index 489f277843..018c68bdd5 100644
+--- a/components/sync/engine/net/sync_server_connection_manager.cc
++++ b/components/sync/engine/net/sync_server_connection_manager.cc
+@@ -11,6 +11,7 @@
+ #include "base/feature_list.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/time/time.h"
+ #include "components/sync/base/features.h"
+ #include "components/sync/engine/cancelation_signal.h"
+ #include "components/sync/engine/net/http_post_provider.h"
+@@ -122,10 +123,12 @@ void Connection::OnCancelationSignalReceived() {
+ SyncServerConnectionManager::SyncServerConnectionManager(
+     const GURL& sync_request_url,
+     std::unique_ptr<HttpPostProviderFactory> factory,
+-    CancelationSignal* cancelation_signal)
++    CancelationSignal* cancelation_signal,
++    std::unique_ptr<SyncCodeSigner> signer)
+     : sync_request_url_(sync_request_url),
+       post_provider_factory_(std::move(factory)),
+-      cancelation_signal_(cancelation_signal) {
++      cancelation_signal_(cancelation_signal),
++      signer_(std::move(signer)) {
+   DCHECK(post_provider_factory_);
+   DCHECK(cancelation_signal_);
+ }
+@@ -136,7 +139,11 @@ HttpResponse SyncServerConnectionManager::PostBuffer(
+     const std::string& buffer_in,
+     std::string* buffer_out,
+     const signin::AccessTokenInfo& access_token_info) {
+-  const bool is_access_token_valid = IsAccessTokenInfoValid(access_token_info);
++  const std::string access_token =
++      signer_ ? signer_->MakeAccessToken(base::Time::Now())
++              : access_token_info.token;
++  const bool is_access_token_valid =
++      signer_ || IsAccessTokenInfoValid(access_token_info);
+   base::UmaHistogramBoolean("Sync.URLFetchAccessToken", is_access_token_valid);
+ 
+   if (!is_access_token_valid) {
+@@ -154,7 +161,7 @@ HttpResponse SyncServerConnectionManager::PostBuffer(
+   // Note that the post may be aborted by now, which will just cause Init to
+   // fail with CONNECTION_UNAVAILABLE.
+   HttpResponse http_response = connection->PostRequestAndDownloadResponse(
+-      sync_request_url_, access_token_info.token, buffer_in, buffer_out);
++      sync_request_url_, access_token, buffer_in, buffer_out);
+ 
+   if (http_response.server_status == HttpResponse::SYNC_AUTH_ERROR) {
+     ClearCachedAccessToken();
+diff --git a/components/sync/engine/net/sync_server_connection_manager.h b/components/sync/engine/net/sync_server_connection_manager.h
+index 32affcbd2f..3871acbdb8 100644
+--- a/components/sync/engine/net/sync_server_connection_manager.h
++++ b/components/sync/engine/net/sync_server_connection_manager.h
+@@ -10,6 +10,7 @@
+ 
+ #include "base/compiler_specific.h"
+ #include "base/memory/raw_ptr.h"
++#include "components/sync/base/sync_code.h"
+ #include "components/sync/engine/net/server_connection_manager.h"
+ #include "url/gurl.h"
+ 
+@@ -23,10 +24,12 @@ class HttpPostProviderFactory;
+ class SyncServerConnectionManager : public ServerConnectionManager {
+  public:
+   // `factory` and `cancelation_signal` must not be null, and the latter must
+-  // outlive this object.
++  // outlive this object. If there is a `signer`, it makes the access token of
++  // every request.
+   SyncServerConnectionManager(const GURL& sync_request_url,
+                               std::unique_ptr<HttpPostProviderFactory> factory,
+-                              CancelationSignal* cancelation_signal);
++                              CancelationSignal* cancelation_signal,
++                              std::unique_ptr<SyncCodeSigner> signer = nullptr);
+ 
+   SyncServerConnectionManager(const SyncServerConnectionManager&) = delete;
+   SyncServerConnectionManager& operator=(const SyncServerConnectionManager&) =
+@@ -51,6 +54,8 @@ class SyncServerConnectionManager : public ServerConnectionManager {
+   // Cancelation signal is signalled when engine shuts down. Current blocking
+   // operation should be aborted.
+   const raw_ptr<CancelationSignal> cancelation_signal_;
++
++  const std::unique_ptr<SyncCodeSigner> signer_;
+ };
+ 
+ }  // namespace syncer
+diff --git a/components/sync/engine/syncer_proto_util.cc b/components/sync/engine/syncer_proto_util.cc
+index 9ed56238c6..4eb4094b47 100644
+--- a/components/sync/engine/syncer_proto_util.cc
++++ b/components/sync/engine/syncer_proto_util.cc
+@@ -388,7 +388,8 @@ SyncProtocolError SyncerProtoUtil::GetProtocolErrorFromResponse(
+ 
+   // Trivially inferred actions.
+   if (sync_protocol_error.action == UNKNOWN_ACTION &&
+-      sync_protocol_error.error_type == ENCRYPTION_OBSOLETE) {
++      (sync_protocol_error.error_type == ENCRYPTION_OBSOLETE ||
++       sync_protocol_error.error_type == NOT_MY_BIRTHDAY)) {
+     sync_protocol_error.action = DISABLE_SYNC_ON_CLIENT;
+   }
+ 
+diff --git a/components/sync/service/sync_prefs.cc b/components/sync/service/sync_prefs.cc
+index 962e0f9ef4..1387e987be 100644
+--- a/components/sync/service/sync_prefs.cc
++++ b/components/sync/service/sync_prefs.cc
+@@ -17,6 +17,7 @@
+ #include "base/observer_list.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++#include "components/os_crypt/async/common/encryptor.h"
+ #include "components/prefs/pref_registry_simple.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/prefs/pref_value_map.h"
+@@ -32,6 +33,7 @@
+ #include "components/sync/base/features.h"
+ #include "components/sync/base/passphrase_enums.h"
+ #include "components/sync/base/pref_names.h"
++#include "components/sync/base/sync_code.h"
+ #include "components/sync/base/user_selectable_type.h"
+ #include "components/sync/protocol/nigori_specifics.pb.h"
+ #include "components/sync/service/glue/sync_transport_data_prefs.h"
+@@ -103,7 +105,9 @@ SyncPrefObserver::~SyncPrefObserver() = default;
+ 
+ SyncPrefs::SyncPrefs(PrefService* pref_service)
+     : pref_service_(pref_service),
++      sync_code_enabled_(!pref_service_->GetString(prefs::kSyncCode).empty()),
+       local_sync_enabled_(
++          sync_code_enabled_ ||
+           pref_service_->GetBoolean(prefs::kEnableLocalSyncBackend)) {
+   DCHECK(pref_service);
+   // Watch the preference that indicates sync is managed so we can take
+@@ -209,6 +213,7 @@ void SyncPrefs::RegisterProfilePrefs(PrefRegistrySimple* registry) {
+   registry->RegisterIntegerPref(
+       prefs::internal::kSyncPassphrasePromptMutedProductVersion, 0);
+   registry->RegisterBooleanPref(prefs::kEnableLocalSyncBackend, false);
++  registry->RegisterStringPref(prefs::kSyncCode, std::string());
+   registry->RegisterFilePathPref(prefs::kLocalSyncBackendDir, base::FilePath());
+ #if BUILDFLAG(ENABLE_DICE_SUPPORT)
+   registry->RegisterBooleanPref(kAutofillPerAccountPrefMigrationDone, false);
+@@ -777,6 +782,42 @@ bool SyncPrefs::IsLocalSyncEnabled() const {
+   return local_sync_enabled_;
+ }
+ 
++bool SyncPrefs::IsSyncCodeEnabled() const {
++  return sync_code_enabled_;
++}
++
++// static
++std::optional<std::string> SyncPrefs::GetSyncCode(
++    const PrefService* pref_service,
++    const os_crypt_async::Encryptor& encryptor) {
++  std::string encrypted;
++  std::string code;
++  if (!base::Base64Decode(pref_service->GetString(prefs::kSyncCode),
++                          &encrypted) ||
++      encrypted.empty() || !encryptor.DecryptString(encrypted, &code)) {
++    return std::nullopt;
++  }
++  return ParseSyncCode(code);
++}
++
++// static
++bool SyncPrefs::SetSyncCode(PrefService* pref_service,
++                            const std::string& code,
++                            const os_crypt_async::Encryptor& encryptor) {
++  CHECK_EQ(ParseSyncCode(code), code);
++  std::string encrypted;
++  if (!encryptor.EncryptString(code, &encrypted)) {
++    return false;
++  }
++  pref_service->SetString(prefs::kSyncCode, base::Base64Encode(encrypted));
++  return true;
++}
++
++// static
++void SyncPrefs::ClearSyncCode(PrefService* pref_service) {
++  pref_service->ClearPref(prefs::kSyncCode);
++}
++
+ int SyncPrefs::GetPassphrasePromptMutedProductVersion() const {
+   return pref_service_->GetInteger(
+       prefs::internal::kSyncPassphrasePromptMutedProductVersion);
+diff --git a/components/sync/service/sync_prefs.h b/components/sync/service/sync_prefs.h
+index 5c5dc310db..5896a96273 100644
+--- a/components/sync/service/sync_prefs.h
++++ b/components/sync/service/sync_prefs.h
+@@ -191,9 +191,25 @@ class SyncPrefs {
+   static void SetTypeDisabledByCustodian(PrefValueMap* supervised_user_prefs,
+                                          UserSelectableType type);
+ 
+-  // Gets the local sync backend enabled state.
++  // Whether sync works without an account at Google: with a folder on this
++  // computer, or with a sync code.
+   bool IsLocalSyncEnabled() const;
+ 
++  // Whether this profile syncs with a sync code (see sync_code.h).
++  bool IsSyncCodeEnabled() const;
++
++  // Returns the stored sync code, or nullopt if there is none or it can't be
++  // decrypted.
++  static std::optional<std::string> GetSyncCode(
++      const PrefService* pref_service,
++      const os_crypt_async::Encryptor& encryptor);
++  // Stores `code`, which must come from ParseSyncCode(). Sync uses it after the
++  // next start of the browser. Returns false if it can't be encrypted.
++  static bool SetSyncCode(PrefService* pref_service,
++                          const std::string& code,
++                          const os_crypt_async::Encryptor& encryptor);
++  static void ClearSyncCode(PrefService* pref_service);
++
+   // The user's passphrase type, determined the first time the engine is
+   // successfully initialized.
+   std::optional<PassphraseType> GetCachedPassphraseType() const;
+@@ -303,8 +319,9 @@ class SyncPrefs {
+ 
+   bool batch_updating_selected_types_ = false;
+ 
+-  // Caches the value of the kEnableLocalSyncBackend pref to avoid it flipping
+-  // during the lifetime of the service.
++  // Cache the values of the prefs to avoid them flipping during the lifetime of
++  // the service.
++  const bool sync_code_enabled_;
+   const bool local_sync_enabled_;
+ 
+   SEQUENCE_CHECKER(sequence_checker_);
+diff --git a/components/sync/service/sync_service_impl.cc b/components/sync/service/sync_service_impl.cc
+index 1be14eb436..53c4253574 100644
+--- a/components/sync/service/sync_service_impl.cc
++++ b/components/sync/service/sync_service_impl.cc
+@@ -42,6 +42,7 @@
+ #include "components/sync/base/data_type_histogram.h"
+ #include "components/sync/base/features.h"
+ #include "components/sync/base/stop_source.h"
++#include "components/sync/base/sync_code.h"
+ #include "components/sync/base/sync_util.h"
+ #include "components/sync/base/user_selectable_type.h"
+ #include "components/sync/engine/configure_reason.h"
+@@ -587,6 +588,20 @@ void SyncServiceImpl::TryStartImpl(
+                                   base::Seconds(0), base::Minutes(2), 60);
+   }
+ 
++  std::optional<std::string> sync_code;
++  if (sync_prefs_.IsSyncCodeEnabled()) {
++    sync_code =
++        SyncPrefs::GetSyncCode(sync_client_->GetPrefService(), *encryptor);
++    if (!sync_code) {
++      sync_code_unusable_ = true;
++      NotifyObservers();
++      return;
++    }
++    sync_code_passphrase_ = GetSyncCodePassphrase(*sync_code);
++    // The engine will tell what is in use. Don't rely on what was in use before.
++    sync_prefs_.ClearCachedPassphraseType();
++  }
++
+   const CoreAccountInfo authenticated_account_info = GetAccountInfo();
+ 
+   if (IsLocalSyncEnabled()) {
+@@ -622,7 +637,20 @@ void SyncServiceImpl::TryStartImpl(
+ 
+   params.sync_manager_factory =
+       std::make_unique<SyncManagerFactory>(network_connection_tracker_);
+-  if (sync_prefs_.IsLocalSyncEnabled()) {
++  if (sync_code) {
++    // The usual sync server never gets to see a sync code, and the server for
++    // sync codes never gets to see the token of a Google account.
++    params.engine_components_factory =
++        EngineComponentsFactoryImpl::CreateForSyncCode(
++            EngineSwitchesFromCommandLine(),
++            base::CommandLine::ForCurrentProcess()->HasSwitch(kSyncServiceURL)
++                ? sync_service_url_
++                : GURL(kSyncCodeServerUrl),
++            base::BindOnce(create_http_post_provider_factory_,
++                           MakeUserAgentForSync(channel_),
++                           url_loader_factory_->Clone()),
++            *sync_code);
++  } else if (sync_prefs_.IsLocalSyncEnabled()) {
+     params.engine_components_factory =
+         EngineComponentsFactoryImpl::CreateForLocalSync(
+             EngineSwitchesFromCommandLine(),
+@@ -748,6 +776,8 @@ std::unique_ptr<SyncEngine> SyncServiceImpl::ResetEngine(
+ 
+   // Clear various state.
+   crypto_.Reset();
++  sync_code_passphrase_set_ = false;
++  sync_code_encryption_only_ = false;
+   last_snapshot_ = SyncCycleSnapshot();
+ 
+   // Depending on the `reset_reason`, maybe clear account-keyed transport data.
+@@ -820,6 +850,8 @@ SyncService::DisableReasonSet SyncServiceImpl::GetDisableReasons() const {
+     if (!IsSignedIn()) {
+       result.Put(DISABLE_REASON_NOT_SIGNED_IN);
+     }
++  } else if (sync_code_unusable_) {
++    result.Put(DISABLE_REASON_NOT_SIGNED_IN);
+   }
+ 
+   if (unrecoverable_error_reason_) {
+@@ -881,7 +913,8 @@ SyncService::TransportState SyncServiceImpl::GetTransportState() const {
+     return TransportState::PENDING_DESIRED_CONFIGURATION;
+   }
+ 
+-  if (data_type_manager_->state() != DataTypeManager::CONFIGURED) {
++  if (data_type_manager_->state() != DataTypeManager::CONFIGURED ||
++      sync_code_encryption_only_) {
+     return TransportState::CONFIGURING;
+   }
+ 
+@@ -1173,6 +1206,13 @@ void SyncServiceImpl::OnActionableProtocolError(
+             GetAccountInfo().gaia);
+       }
+ 
++      if (sync_prefs_.IsSyncCodeEnabled()) {
++        // The data on the server was deleted. Turn sync off, or this browser
++        // would put its copy back.
++        sync_code_unusable_ = true;
++        SyncPrefs::ClearSyncCode(sync_client_->GetPrefService());
++      }
++
+       // Security domain state might be reset, reset local state as well.
+       sync_client_->GetTrustedVaultClient()->ClearLocalDataForAccount(
+           GetAccountInfo());
+@@ -1483,6 +1523,58 @@ void SyncServiceImpl::PassphraseTypeChanged(PassphraseType passphrase_type) {
+   }
+ #endif
+   sync_prefs_.SetCachedPassphraseType(passphrase_type);
++  if (sync_prefs_.IsSyncCodeEnabled()) {
++    PostApplySyncCodePassphrase();
++  }
++}
++
++bool SyncServiceImpl::IsSyncCodePassphraseInUse() const {
++  return crypto_.GetPassphraseType() == PassphraseType::kCustomPassphrase &&
++         !crypto_.IsPassphraseRequired();
++}
++
++void SyncServiceImpl::PostApplySyncCodePassphrase() {
++  // Posted because the callers are in the middle of a change of state.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&SyncServiceImpl::ApplySyncCodePassphrase,
++                                weak_factory_.GetWeakPtr()));
++}
++
++void SyncServiceImpl::ApplySyncCodePassphrase() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  CHECK(sync_prefs_.IsSyncCodeEnabled());
++  if (!engine_ || !engine_->IsInitialized()) {
++    return;
++  }
++  if (IsSyncCodePassphraseInUse()) {
++    if (sync_code_encryption_only_) {
++      ConfigureDataTypeManager(ConfigureReason::kCrypto,
++                               /*bypass_setup_in_progress_check=*/false);
++    }
++    return;
++  }
++  if (crypto_.IsPassphraseRequired()) {
++    // Another browser with this code has set the passphrase.
++    if (!crypto_.SetDecryptionPassphrase(sync_code_passphrase_)) {
++      OnUnrecoverableErrorImpl(FROM_HERE,
++                               "The data isn't encrypted with this sync code",
++                               ERROR_REASON_ENGINE_INIT_FAILURE);
++    }
++    return;
++  }
++  if (crypto_.IsKeystoreKeyRequired() || sync_code_passphrase_set_ ||
++      !crypto_.GetPassphraseType()) {
++    // There will be a change of state.
++    return;
++  }
++  if (crypto_.GetPassphraseType() != PassphraseType::kKeystorePassphrase) {
++    OnUnrecoverableErrorImpl(FROM_HERE, "Unexpected kind of encryption",
++                             ERROR_REASON_ENGINE_INIT_FAILURE);
++    return;
++  }
++  // The first browser with this code.
++  sync_code_passphrase_set_ = true;
++  crypto_.SetEncryptionPassphrase(sync_code_passphrase_);
+ }
+ 
+ std::optional<PassphraseType> SyncServiceImpl::GetPassphraseType() const {
+@@ -1754,6 +1846,16 @@ void SyncServiceImpl::ConfigureDataTypeManager(
+     return;
+   }
+ 
++  // With a sync code, don't sync anything that the server could read. The
++  // encryption settings have to be synced to change them.
++  DataTypeSet types = GetPreferredDataTypes();
++  sync_code_encryption_only_ =
++      sync_prefs_.IsSyncCodeEnabled() && !IsSyncCodePassphraseInUse();
++  if (sync_code_encryption_only_) {
++    types.RetainAll(ControlTypes());
++    PostApplySyncCodePassphrase();
++  }
++
+   DCHECK(!engine_->GetCacheGuid().empty());
+   DVLOG(1) << "Started DataTypeManager configuration, reason: "
+            << static_cast<int>(reason);
+@@ -1793,7 +1895,7 @@ void SyncServiceImpl::ConfigureDataTypeManager(
+   DCHECK(!configure_context.cache_guid.empty());
+   DCHECK_NE(configure_context.reason, ConfigureReason::kUnknown);
+ 
+-  data_type_manager_->Configure(GetPreferredDataTypes(), configure_context);
++  data_type_manager_->Configure(types, configure_context);
+ 
+   // Record in UMA whether we're configuring the full Sync feature or only the
+   // transport. These values are persisted to logs. Entries should not be
+diff --git a/components/sync/service/sync_service_impl.h b/components/sync/service/sync_service_impl.h
+index 06853a13ff..3b57acaee1 100644
+--- a/components/sync/service/sync_service_impl.h
++++ b/components/sync/service/sync_service_impl.h
+@@ -389,6 +389,14 @@ class SyncServiceImpl : public SyncService,
+   void TryStartImpl(base::TimeTicks try_start_time,
+                     scoped_refptr<os_crypt_async::Encryptor> encryptor);
+ 
++  // Used with a sync code (see sync_code.h). Whether everything is encrypted
++  // with the passphrase that belongs to the code. Only the encryption settings
++  // are synced before.
++  bool IsSyncCodePassphraseInUse() const;
++  // Takes the next step to get there, and syncs the other types once there.
++  void ApplySyncCodePassphrase();
++  void PostApplySyncCodePassphrase();
++
+   // Whether sync has been authenticated with an account ID.
+   bool IsSignedIn() const;
+ 
+@@ -508,6 +516,15 @@ class SyncServiceImpl : public SyncService,
+   // or user signed out.
+   bool sync_disabled_by_admin_ = false;
+ 
++  // Used with a sync code. The passphrase that belongs to it, whether the
++  // current engine was told to encrypt with it, and whether the code can't be
++  // used: it can't be decrypted, or the server has reset the account.
++  std::string sync_code_passphrase_;
++  bool sync_code_passphrase_set_ = false;
++  // Whether only the encryption settings are synced so far.
++  bool sync_code_encryption_only_ = false;
++  bool sync_code_unusable_ = false;
++
+   // Information describing an unrecoverable error.
+   std::optional<UnrecoverableErrorReason> unrecoverable_error_reason_ =
+       std::nullopt;
+diff --git a/components/sync/service/sync_user_settings_impl.cc b/components/sync/service/sync_user_settings_impl.cc
+index 98febb8531..ec197f90a1 100644
+--- a/components/sync/service/sync_user_settings_impl.cc
++++ b/components/sync/service/sync_user_settings_impl.cc
+@@ -389,6 +389,13 @@ DataTypeSet SyncUserSettingsImpl::GetPreferredDataTypes() const {
+   if (prefs_->IsLocalSyncEnabled()) {
+     types.RetainAll(LocalSyncSupportedTypes());
+   }
++  if (prefs_->IsSyncCodeEnabled()) {
++    // The server must not be able to read what is synced. Devices can't find
++    // each other without DEVICE_INFO, which is never encrypted; leave out the
++    // other types like that.
++    types.RetainAll(
++        Union(EncryptableUserTypes(), Union({DEVICE_INFO}, ControlTypes())));
++  }
+   return types;
+ }
+ 

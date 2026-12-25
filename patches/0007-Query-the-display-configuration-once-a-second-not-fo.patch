@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 22:22:52 +1030
+Subject: [PATCH] Query the display configuration once a second, not for every
+ frame
+
+QueryDisplayConfig() is slow and its answer almost never changes. The
+refresh rate is now reused for up to a second.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ui/gl/vsync_thread_win_dxgi.cc | 19 +++++++++++++++++++
+ ui/gl/vsync_thread_win_dxgi.h  | 18 +++++++++++++++++-
+ 2 files changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/ui/gl/vsync_thread_win_dxgi.cc b/ui/gl/vsync_thread_win_dxgi.cc
+index 0d74055ac5..84ef414eec 100644
+--- a/ui/gl/vsync_thread_win_dxgi.cc
++++ b/ui/gl/vsync_thread_win_dxgi.cc
+@@ -104,6 +104,25 @@ gfx::VSyncProvider* VSyncThreadWinDXGI::vsync_provider() {
+ }
+ 
+ base::TimeDelta VSyncThreadWinDXGI::GetVsyncInterval() {
++  const base::TimeTicks now = base::TimeTicks::Now();
++  {
++    base::AutoLock auto_lock(interval_lock_);
++    if (!cached_interval_.is_zero() &&
++        now - cached_interval_time_ < kVsyncIntervalLifetime) {
++      return cached_interval_;
++    }
++  }
++
++  // Don't hold the lock during the slow query. If two threads get here, both
++  // store a current value.
++  const base::TimeDelta interval = QueryVsyncInterval();
++  base::AutoLock auto_lock(interval_lock_);
++  cached_interval_ = interval;
++  cached_interval_time_ = now;
++  return interval;
++}
++
++base::TimeDelta VSyncThreadWinDXGI::QueryVsyncInterval() {
+   base::TimeTicks vsync_timebase;
+   base::TimeDelta vsync_interval;
+ 
+diff --git a/ui/gl/vsync_thread_win_dxgi.h b/ui/gl/vsync_thread_win_dxgi.h
+index 961bc3dea1..5744caaa8c 100644
+--- a/ui/gl/vsync_thread_win_dxgi.h
++++ b/ui/gl/vsync_thread_win_dxgi.h
+@@ -5,6 +5,9 @@
+ #ifndef UI_GL_VSYNC_THREAD_WIN_DXGI_H_
+ #define UI_GL_VSYNC_THREAD_WIN_DXGI_H_
+ 
++#include "base/synchronization/lock.h"
++#include "base/thread_annotations.h"
++#include "base/time/time.h"
+ #include "ui/gl/vsync_provider_win.h"
+ #include "ui/gl/vsync_thread_win.h"
+ 
+@@ -16,9 +19,15 @@ class GL_EXPORT VSyncThreadWinDXGI final : public VSyncThreadWin {
+   VSyncThreadWinDXGI(const VSyncThreadWinDXGI&) = delete;
+   VSyncThreadWinDXGI& operator=(const VSyncThreadWinDXGI&) = delete;
+ 
+-  // Returns the vsync interval via the Vsync provider.
++  // Returns the vsync interval via the Vsync provider. This is called for every
++  // frame, but asking Windows for the display configuration is slow, so the
++  // result is reused for up to `kVsyncIntervalLifetime`. Can be called from any
++  // thread.
+   base::TimeDelta GetVsyncInterval() final;
+ 
++  // How long a change of the refresh rate can go unnoticed.
++  static constexpr base::TimeDelta kVsyncIntervalLifetime = base::Seconds(1);
++
+   gfx::VSyncProvider* vsync_provider() final;
+ 
+  protected:
+@@ -27,6 +36,13 @@ class GL_EXPORT VSyncThreadWinDXGI final : public VSyncThreadWin {
+  private:
+   ~VSyncThreadWinDXGI() final;
+ 
++  // Asks Windows for the vsync interval.
++  base::TimeDelta QueryVsyncInterval();
++
++  base::Lock interval_lock_;
++  base::TimeDelta cached_interval_ GUARDED_BY(interval_lock_);
++  base::TimeTicks cached_interval_time_ GUARDED_BY(interval_lock_);
++
+   // Used on vsync thread only after initialization.
+   VSyncProviderWin vsync_provider_;
+ 

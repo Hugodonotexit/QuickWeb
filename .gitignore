@@ -7,3 +7,4 @@ quick_targets.txt
 check.cmd
 bench/diag*.mjs
 bench/results/
+QuickWebSetup.exe

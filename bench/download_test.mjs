@@ -3,6 +3,7 @@
 //   local: test servers on this PC that limit each connection to 4 MB/s, so only extra connections help.
 //   web:   real downloads, one at a time. Set URLS='{"name":"https://..."}'.
 // FLAGS="..." adds browser flags, NAME labels the output, CASES="HTTP/2,pause" runs only those cases.
+import {exe} from './browser.mjs';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import http from 'node:http';
@@ -12,7 +13,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 const build = process.argv[2] ?? 'Baseline', where = process.argv[3] ?? 'local';
-const EXE = `${join(import.meta.dirname, '..')}\\chromium\\src\\out\\${build}\\chrome.exe`;
+const EXE = exe(build);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const SIZE = 48e6, RATE = 4e6;
 const data = Buffer.alloc(SIZE); for (let i = 0, x = 1; i < SIZE; i += 4) { x = (Math.imul(x, 1103515245) + 12345) >>> 0; data.writeUInt32LE(x, i); }

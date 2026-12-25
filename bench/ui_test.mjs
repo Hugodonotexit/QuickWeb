@@ -1,13 +1,14 @@
 // Tests the tab menu (opens a small window) and the Settings page. Usage: node ui_test.mjs [outdir] [screenshot dir]
 // Uses a local web server and a throwaway profile. Never attaches to the tabs themselves,
 // because tabs with DevTools attached are protected from being unloaded.
+import {exe} from './browser.mjs';
 import {spawn, execFile} from 'node:child_process';
 import {createServer} from 'node:http';
 import {mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, mkdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 const build = process.argv[2] ?? 'Baseline';
-const EXE = `${join(import.meta.dirname, "..")}\\chromium\\src\\out\\${build}\\chrome.exe`;
+const EXE = exe(build);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const srv = createServer((q, r) => { r.setHeader('content-type', 'text/html'); r.end(`<title>${q.url}</title><h1>${q.url}</h1>`); });
 await new Promise(r => srv.listen(0, '127.0.0.1', r));

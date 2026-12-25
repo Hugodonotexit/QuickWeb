@@ -1,5 +1,6 @@
 // Checks that video encoding, recording and call setup work, and how long the first use takes.
 // Usage: node encode_test.mjs [outdir...]   With two builds, their answers must match.
+import {exe} from './browser.mjs';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
@@ -13,12 +14,14 @@ const steps = {
   webcodecs: `const out={};for(const codec of ['avc1.42001f','hev1.1.6.L93.B0','vp09.00.10.08','av01.0.04M.08'])for(const hardwareAcceleration of ['prefer-hardware','prefer-software'])
     out[codec+' '+hardwareAcceleration]=(await VideoEncoder.isConfigSupported({codec,hardwareAcceleration,width:640,height:360,bitrate:1e6,framerate:30})).supported;return out;`,
   webrtc: `const pc=new RTCPeerConnection();pc.addTransceiver('video');const o=await pc.createOffer();pc.close();return [...o.sdp.matchAll(/a=rtpmap:\\d+ (.*)/g)].map(m=>m[1]).concat([...o.sdp.matchAll(/a=fmtp:\\d+ (.*profile.*)/g)].map(m=>m[1])).sort();`,
-  recorder: `const c=document.querySelector('canvas'),x=c.getContext('2d');const rec=new MediaRecorder(c.captureStream(30),{mimeType:'video/webm;codecs=vp9'});let n=0;rec.ondataavailable=e=>n+=e.data.size;
-    rec.start(100);for(let i=0;i<30;i++){x.fillStyle='hsl('+i*12+',90%,50%)';x.fillRect(0,0,640,360);await new Promise(r=>setTimeout(r,33));}rec.stop();await new Promise(r=>rec.onstop=r);return n>500;`,
+  // The first recording has to wait for the encoder lookup. Nothing may be missing from the recording because of that.
+  recorder: `const c=document.querySelector('canvas'),x=c.getContext('2d');const rec=new MediaRecorder(c.captureStream(30),{mimeType:'video/webm;codecs=vp9'});const parts=[];rec.ondataavailable=e=>parts.push(e.data);
+    rec.start(100);const t0=performance.now();for(let i=0;performance.now()-t0<2500;i++){x.fillStyle='hsl('+i*12+',90%,50%)';x.fillRect(0,0,640,360);await new Promise(r=>setTimeout(r,33));}rec.stop();await new Promise(r=>rec.onstop=r);
+    const v=document.createElement('video');v.muted=true;v.src=URL.createObjectURL(new Blob(parts));await new Promise((r,j)=>{v.onloadeddata=r;v.onerror=()=>j(new Error('cannot play'))});v.currentTime=1e6;await new Promise(r=>v.onseeked=r);return v.duration>2.2`,
 };
 async function run(build, step) { // A new browser each time, so that every step is the first to need the encoders.
   const dir = mkdtempSync(join(tmpdir(), 'qwenc-'));
-  const proc = spawn(`${join(import.meta.dirname, '..')}\\chromium\\src\\out\\${build}\\chrome.exe`, ['--headless=new', `--user-data-dir=${dir}`, '--remote-debugging-port=0', '--no-first-run', '--disable-component-update', 'about:blank'], {stdio: 'ignore'});
+  const proc = spawn(exe(build), ['--headless=new', `--user-data-dir=${dir}`, '--remote-debugging-port=0', '--no-first-run', '--disable-component-update', 'about:blank'], {stdio: 'ignore'});
   const pf = join(dir, 'DevToolsActivePort'); let l;
   for (let i = 0; i < 150; i++) { await sleep(100); if (existsSync(pf)) { l = readFileSync(pf, 'utf8').trim().split('\n'); if (l.length === 2) break; } }
   const ws = new WebSocket(`ws://127.0.0.1:${l[0].trim()}${l[1].trim()}`); await new Promise(r => ws.onopen = r);

@@ -1,11 +1,12 @@
 // Shows where CPU time goes while loading a page. Usage: node trace_cpu.mjs [outdir] url...
 // STARTS=2 loads each page again after restarting the browser with the same profile, when its caches are warm.
+import {exe} from './browser.mjs';
 import {spawn} from 'node:child_process';
 import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const [build = 'Baseline', ...urls] = process.argv.slice(2);
-const EXE = `${join(import.meta.dirname, '..')}\\chromium\\src\\out\\${build}\\chrome.exe`;
+const EXE = exe(build);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 for (const url of urls) { const dir = mkdtempSync(join(tmpdir(), 'qwtr-'));
 for (let start = 1; start <= +(process.env.STARTS ?? 1); start++) {

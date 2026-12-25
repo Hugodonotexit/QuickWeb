@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 22:22:53 +1030
+Subject: [PATCH] Skip measurements that only branded builds upload
+
+Unbranded builds don't upload metrics, but still collected memory, power
+and default browser statistics, started a utility process to look at the
+processor, and benchmarked the TPM after 45 seconds.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/browser/chrome_browser_main_win.cc     | 15 +++++++-----
+ ...chrome_browser_main_extra_parts_metrics.cc | 24 +++++++++++++------
+ 2 files changed, 26 insertions(+), 13 deletions(-)
+
+diff --git a/chrome/browser/chrome_browser_main_win.cc b/chrome/browser/chrome_browser_main_win.cc
+index 04619a6fdc..b2624fb1f1 100644
+--- a/chrome/browser/chrome_browser_main_win.cc
++++ b/chrome/browser/chrome_browser_main_win.cc
+@@ -792,12 +792,15 @@ void ChromeBrowserMainPartsWin::PostBrowserStart() {
+ #endif
+ 
+   // Record Processor Metrics. This is very low priority, hence posting as
+-  // BEST_EFFORT to start after Chrome startup has completed.
+-  scoped_refptr<base::SequencedTaskRunner> task_runner =
+-      base::ThreadPool::CreateSequencedTaskRunner(
+-          {base::MayBlock(), base::TaskPriority::BEST_EFFORT});
+-  task_runner->PostTask(FROM_HERE,
+-                        base::BindOnce(&DelayedRecordProcessorMetrics));
++  // BEST_EFFORT to start after Chrome startup has completed. It starts a
++  // utility process, so skip it in builds which don't upload metrics.
++  if constexpr (BUILDFLAG(GOOGLE_CHROME_BRANDING)) {
++    scoped_refptr<base::SequencedTaskRunner> task_runner =
++        base::ThreadPool::CreateSequencedTaskRunner(
++            {base::MayBlock(), base::TaskPriority::BEST_EFFORT});
++    task_runner->PostTask(FROM_HERE,
++                          base::BindOnce(&DelayedRecordProcessorMetrics));
++  }
+ 
+   // Write current executable path to the User Data directory to inform
+   // Progressive Web App launchers, which run from within the User Data
+diff --git a/chrome/browser/metrics/chrome_browser_main_extra_parts_metrics.cc b/chrome/browser/metrics/chrome_browser_main_extra_parts_metrics.cc
+index a9d6044078..768e0cb117 100644
+--- a/chrome/browser/metrics/chrome_browser_main_extra_parts_metrics.cc
++++ b/chrome/browser/metrics/chrome_browser_main_extra_parts_metrics.cc
+@@ -34,6 +34,7 @@
+ #include "base/time/time.h"
+ #include "base/trace_event/trace_session_observer.h"
+ #include "base/version.h"
++#include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+ #include "build/config/compiler/compiler_buildflags.h"
+ #include "chrome/browser/about_flags.h"
+@@ -142,6 +143,10 @@ namespace {
+ 
+ // The number of restarts to wait until removing the enable-benchmarking flag.
+ constexpr int kEnableBenchmarkingCountdownDefault = 3;
++// Only builds with Chrome branding upload metrics. Without it, don't spend CPU
++// time on measurements that exist only to be uploaded.
++constexpr bool kCollectExpensiveMetrics = BUILDFLAG(GOOGLE_CHROME_BRANDING);
++
+ constexpr char kEnableBenchmarkingPrefId[] = "enable_benchmarking_countdown";
+ 
+ void RecordMemoryMetrics();
+@@ -1141,7 +1146,9 @@ void ChromeBrowserMainExtraPartsMetrics::PreBrowserStart() {
+ }
+ 
+ void ChromeBrowserMainExtraPartsMetrics::PostBrowserStart() {
+-  RecordMemoryMetricsAfterDelay();
++  if constexpr (kCollectExpensiveMetrics) {
++    RecordMemoryMetricsAfterDelay();
++  }
+   RecordLinuxGlibcVersion();
+   RecordLinuxKernelVersion();
+ 
+@@ -1156,8 +1163,10 @@ void ChromeBrowserMainExtraPartsMetrics::PostBrowserStart() {
+ #if BUILDFLAG(IS_WIN)
+   // RecordStartupMetrics calls into shell_integration::GetDefaultBrowser(),
+   // which requires a COM thread on Windows.
+-  base::ThreadPool::CreateCOMSTATaskRunner(kBestEffortTaskTraits)
+-      ->PostTask(FROM_HERE, base::BindOnce(&RecordStartupMetrics));
++  if constexpr (kCollectExpensiveMetrics) {
++    base::ThreadPool::CreateCOMSTATaskRunner(kBestEffortTaskTraits)
++        ->PostTask(FROM_HERE, base::BindOnce(&RecordStartupMetrics));
++  }
+ #else
+   base::ThreadPool::PostTask(FROM_HERE, kBestEffortTaskTraits,
+                              base::BindOnce(&RecordStartupMetrics));
+@@ -1173,7 +1182,7 @@ void ChromeBrowserMainExtraPartsMetrics::PostBrowserStart() {
+   // The PinnedToTaskbar histogram is CPU intensive and can trigger a crashing
+   // bug in Windows or in shell extensions so just sample the data to reduce the
+   // cost.
+-  if (base::RandGenerator(100) == 0) {
++  if (kCollectExpensiveMetrics && base::RandGenerator(100) == 0) {
+     background_task_runner->PostDelayedTask(
+         FROM_HERE, base::BindOnce(&RecordIsPinnedToTaskbarHistogram),
+         base::Seconds(45));
+@@ -1195,7 +1204,8 @@ void ChromeBrowserMainExtraPartsMetrics::PostBrowserStart() {
+   // Deliberately delayed and sampled to avoid contending with early crypto and
+   // DBSC operations right after startup. The measurement runs slow TPM
+   // operations, which must not block shutdown.
+-  if (base::ShouldRecordSubsampledMetric(
++  if (kCollectExpensiveMetrics &&
++      base::ShouldRecordSubsampledMetric(
+           GetTpmMetricsSamplingProbability(chrome::GetChannel()))) {
+     base::ThreadPool::PostDelayedTask(
+         FROM_HERE,
+@@ -1244,7 +1254,7 @@ void ChromeBrowserMainExtraPartsMetrics::PostBrowserStart() {
+   // The TabStatsTracker always exists (except during unit tests), while the
+   // BatteryStateSampler only exists on platform where a BatteryLevelProvider
+   // implementation exists.
+-  if (metrics::TabStatsTracker::HasInstance() &&
++  if (kCollectExpensiveMetrics && metrics::TabStatsTracker::HasInstance() &&
+       base::BatteryStateSampler::Get()) {
+     battery_discharge_reporter_ = std::make_unique<BatteryDischargeReporter>(
+         base::BatteryStateSampler::Get());
+@@ -1253,7 +1263,7 @@ void ChromeBrowserMainExtraPartsMetrics::PostBrowserStart() {
+   // PowerMetricsReporter focus solely on Chrome-specific metrics that affect
+   // power (CPU time, wake ups, etc.). Only instantiate it if |process_monitor_|
+   // exists. This is always the case for Chrome but not for the unit tests.
+-  if (process_monitor_) {
++  if (kCollectExpensiveMetrics && process_monitor_) {
+     power_metrics_reporter_ =
+         std::make_unique<PowerMetricsReporter>(process_monitor_.get());
+   }

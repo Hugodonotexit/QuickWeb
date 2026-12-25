@@ -1,6 +1,11 @@
+<p align="center"><img src="branding/logo.svg" width="128" alt="QuickWeb logo"></p>
+<p align="center"><a href="https://github.com/sponsors/Hugodonotexit"><img src="https://img.shields.io/badge/Donate-GitHub%20Sponsors-0A2268?logo=githubsponsors&logoColor=white" alt="Donate through GitHub Sponsors"></a></p>
+
 # QuickWeb
 
-A Chromium fork for Windows that aims to use less memory and CPU. Based on Chromium 159.0.8154.113.
+A web browser for Windows that aims to use less memory and CPU. Version 0.0.1. Based on Chromium 159.0.8154.113.
+
+QuickWeb started from Chromium and now goes its own way: it doesn't follow every Chromium release. Security fixes are brought in, and now and then it moves to a newer base when security needs it.
 
 This repository holds the patches, build scripts and tests. Chromium itself is too large for GitHub, so `setup.cmd` downloads it.
 
@@ -13,6 +18,10 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 - **Interrupted parallel downloads resume correctly.** Chromium's own version, which is off by default on desktop, can damage the file.
 - **Less work at startup.** The browser no longer loads Windows' performance counters at every start (about 0.2 s of CPU time), or runs a profiler whose results only Google Chrome uploads.
 - **Video encoders are looked up only when a page needs one.** This saved about 0.4 s of CPU time on the news and video sites tested.
+- **Less repeated work.** Windows is asked for the monitor setup at most once a second instead of for every frame, and measurements that only Google Chrome uploads are skipped.
+- **Its own identity.** Name, version, logo, dark blue look, profile folder and settings are separate from Chrome and Chromium.
+- **Sync without an account.** Settings > You and Google creates a sync code; enter it on your other computers to share bookmarks, passwords, settings, extensions and open tabs. Everything except the list of your computers is encrypted before it is sent. Whoever has the code can read the data, and nobody can recover a lost code. Browsing history isn't synced. The server is quickweb.zetalon.com.
+- **Common video formats and protected video.** H.264 and AAC are on, and so is PlayReady, the copy protection in Windows 11, if the graphics hardware supports it. Widevine isn't included. Handing out builds with H.264 and AAC may need patent licences.
 - **No test experiments.** Chromium's field trial testing configuration is off.
 
 Measured against an unmodified build with the same compiler settings (one run, 8 sites repeated):
@@ -22,6 +31,8 @@ Measured against an unmodified build with the same compiler settings (one run, 8
 | 1 | 293 MB | 205 MB |
 | 10 | 988 MB | 501 MB |
 | 30 | 2,429 MB | 546 MB |
+
+![Memory with 1, 10 and 30 tabs](docs/memory.png)
 
 Starting with a blank page (median of 6 starts, first 4 seconds):
 
@@ -41,6 +52,8 @@ Downloading a 48 MB file from test servers that limit each connection to 4 MB/s 
 | HTTP/1.1, one connection 10 times slower | 17.7 s | 7.5 s |
 | No range support | 17.7 s | 18.0 s |
 
+![Download times on four kinds of server](docs/downloads.png)
+
 This only helps when the server limits each connection. If one connection already fills your line, downloads take about as long as before, or slightly longer.
 
 ## Build
@@ -52,7 +65,9 @@ setup.cmd
 build.cmd
 ```
 
-The path to this folder must not contain spaces. Set `vs2026_install` first if Visual Studio isn't in its default location. The browser is `chromium\src\out\Baseline\chrome.exe`. `progress.cmd` shows how far a build is.
+The path to this folder must not contain spaces. Set `vs2026_install` first if Visual Studio isn't in its default location. The browser is `chromium\src\out\Baseline\quickweb.exe`. `progress.cmd` shows how far a build is.
+
+`installer.cmd` then makes `QuickWebSetup.exe`, which installs QuickWeb for the current Windows user. It isn't signed, so Windows may warn about an unknown publisher. To update, run a newer one; to remove QuickWeb, use Windows Settings.
 
 `build.cmd Baseline 8` limits the build to 8 parallel jobs. Allow about 1 GB of memory for each.
 
@@ -65,6 +80,9 @@ node tabs_test.mjs
 node ui_test.mjs
 node download_test.mjs
 node encode_test.mjs
+node drm_test.mjs
+node sync_test.mjs
+node install_test.mjs
 node trace_cpu.mjs Baseline https://example.com
 node startup_cpu.mjs
 node idle_cpu.mjs
@@ -73,9 +91,11 @@ node bench.mjs load
 node bench.mjs speedometer
 ```
 
+`python charts.py` redraws the graphs from the tables above.
+
 ## Security
 
-QuickWeb doesn't update itself, so it doesn't get Chromium's security fixes until it is rebuilt on a newer version. Don't rely on it for sensitive accounts.
+QuickWeb doesn't update itself. `update.cmd` brings in Google's security fixes for Chromium 159, then rebuilds and tests the browser; `update.cmd check` only looks for them. Google stops fixing version 159 once version 160 replaces it. From then on, each fix has to be brought over by hand until QuickWeb moves to a newer base, so don't rely on QuickWeb for sensitive accounts.
 
 ## License
 
