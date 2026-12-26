@@ -1,6 +1,6 @@
 // Compares the speed of installed browsers. They take turns, one at a time, in a different order each round, with new profiles and default settings.
 // Usage: node compare.mjs <startup|load|download|speedometer|jetstream> <rounds> name=path...     Example: QuickWeb=Baseline "Chrome=C:\Program Files\Google\Chrome\Application\chrome.exe"
-// startup opens windows, which may be covered by others; the other tests run without one. AFFINITY=hex keeps every browser on the same processor cores.
+// startup opens windows, which may be covered by others; the other tests run without one. Flags for one of them go after its path, each after an @. AFFINITY=hex keeps every browser on the same processor cores.
 import {exe} from './browser.mjs';
 import {spawn, execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -8,7 +8,7 @@ import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const [mode, rounds, ...list] = process.argv.slice(2);
-const browsers = list.map(a => { const i = a.indexOf('='); return {name: a.slice(0, i), path: exe(a.slice(i + 1)), dir: mkdtempSync(join(tmpdir(), 'qwcmp-'))}; });
+const browsers = list.map(a => { const i = a.indexOf('='); return {name: a.slice(0, i), path: exe(a.slice(i + 1).split('@')[0]), flags: a.split('@').slice(1), dir: mkdtempSync(join(tmpdir(), 'qwcmp-'))}; });
 const SITES = ['https://en.wikipedia.org/wiki/Web_browser', 'https://www.theguardian.com/international', 'https://www.bbc.com/news', 'https://edition.cnn.com/',
   'https://github.com/chromium/chromium', 'https://developer.mozilla.org/en-US/docs/Web/CSS', 'https://www.theverge.com/', 'https://www.independent.co.uk/'];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -16,9 +16,9 @@ const UA = '--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/5
 
 async function launch(b, {headless = true, url = 'about:blank'} = {}) {
   const pf = join(b.dir, 'DevToolsActivePort'); rmSync(pf, {force: true});
-  const args = [...(headless ? ['--headless=new', UA] : ['--window-position=60,60', '--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows']), '--window-size=1366,900', `--user-data-dir=${b.dir}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-component-update', url];
+  const args = [...(headless ? ['--headless=new', UA] : ['--window-position=60,60', '--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows']), '--window-size=1366,900', `--user-data-dir=${b.dir}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-component-update', ...b.flags, url];
   const started = performance.now(), proc = spawn(b.path, args, {stdio: 'ignore'}); let lines;
-  if (process.env.AFFINITY) execFileSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Process -Id ${proc.pid}).ProcessorAffinity=0x${process.env.AFFINITY}`]);
+  if (process.env.AFFINITY) execFileSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Process -Id ${proc.pid}).ProcessorAffinity=[IntPtr]${parseInt(process.env.AFFINITY, 16)}`]);
   for (let i = 0; i < 300 && lines?.length !== 2; i++) { await sleep(50); if (existsSync(pf)) lines = readFileSync(pf, 'utf8').trim().split('\n'); }
   if (lines?.length !== 2) { proc.kill(); throw new Error('did not start'); }
   const ws = new WebSocket(`ws://127.0.0.1:${lines[0].trim()}${lines[1].trim()}`); await new Promise((r, j) => { ws.onopen = r; ws.onerror = () => j(new Error('no connection')); });

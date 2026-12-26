@@ -3,7 +3,7 @@
 
 # QuickWeb
 
-A web browser for Windows that aims to use less memory and CPU. Version 0.0.2. Based on Chromium 159.0.8154.113.
+A web browser for Windows that aims to use less memory and CPU. Version 0.1.0. Based on Chromium 159.0.8154.113.
 
 QuickWeb started from Chromium and now goes its own way: it doesn't follow every Chromium release. Security fixes are brought in, and now and then it moves to a newer base when security needs it.
 
@@ -19,6 +19,7 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 - **Tab islands.** A page and the tabs opened from its links are grouped automatically, and a click on the line in front of the group folds it up. A folded group shows how many tabs it has. Closing all but one of the tabs ends the group; giving it a name keeps it, even after you close it. Settings > Appearance can turn this off. Incognito windows don't do it.
 - **Tab menu.** Right-click a tab to keep it always active, or to make it inactive now.
 - **Memory is really freed.** The processes of closed and inactive tabs end instead of being kept for reuse.
+- **The right cores on AMD X3D processors.** On those with two groups of cores, such as the 9950X3D, Windows prefers the group with higher clock speeds, but web pages run faster on the one with the larger cache. QuickWeb runs the page you are looking at there, which gave about 15% more in Speedometer. Pages with 8 or more workers still get all cores. Other processors aren't affected.
 - **Downloads use up to 6 connections,** also on sites with HTTP/2 or HTTP/3. When one finishes early, it takes over half of the largest part left.
 - **Interrupted parallel downloads resume correctly.** Chromium's own version, which is off by default on desktop, can damage the file.
 - **Less work at startup.** The browser no longer loads Windows' performance counters at every start (about 0.2 s of CPU time), or runs a profiler whose results only Google Chrome uploads.
@@ -70,42 +71,42 @@ This only helps when the server limits each connection. If one connection alread
 
 ## Speed compared with Chrome and Opera
 
-In these tests, QuickWeb is about as fast as Chrome: both run the same engine. It downloads faster when a server limits each connection. Opera scores about 7% lower in Speedometer and takes slightly longer to start.
+On this PC, QuickWeb scores 9% higher than Chrome in Speedometer and 3% higher in JetStream. **That lead comes from its AMD X3D processor** (see "The right cores" above). On other processors, expect about the same speed as Chrome, because both run the same engine: without this feature, the two scored the same. Downloads are faster when a server limits each connection. Starting takes slightly longer than Chrome.
 
 | Test | Chrome | Opera | QuickWeb |
 |---|---|---|---|
-| Speedometer 3.1 (score, more is better) | 42.3 | 39.5 | 42.2 |
-| JetStream 3 (score, more is better) | 355 | 352 | 353 |
-| Starting (seconds, less is better) | 0.43 | 0.51 | 0.43 |
+| Speedometer 3.1 (score, more is better) | 51.9 | 49.0 | 56.7 |
+| JetStream 3 (score, more is better) | 408 | 409 | 420 |
+| Starting (seconds, less is better) | 0.37 | 0.42 | 0.40 |
 | Download at 4 MB/s per connection (seconds, less is better) | 12.0 | 12.0 | 2.1 |
 
 ![Speed of Chrome, Opera and QuickWeb in four tests](docs/speed.png)
 
-The differences in JetStream are under 1%, too small to notice. The download is a 48 MB file from a test server that allows 4 MB/s per connection; Chrome and Opera used one connection and QuickWeb six. Without such a limit, expect no advantage. Going back to a tab that QuickWeb has made inactive means loading it again, which these tests don't cover.
+The download is a 48 MB file from a test server that allows 4 MB/s per connection; Chrome and Opera used one connection and QuickWeb six. Without such a limit, expect no advantage. Going back to a tab that QuickWeb has made inactive means loading it again, which these tests don't cover.
 
 Time to load the front page or an article of 8 websites, in seconds. QuickWeb blocked ads, as it does by default; Chrome and Opera didn't:
 
 | Website | Chrome | Opera | QuickWeb |
 |---|---|---|---|
-| Wikipedia | 0.91 | 0.89 | 0.89 |
-| The Guardian | 0.68 | 0.74 | 0.48 |
-| BBC News | 0.47 | 0.51 | 0.63 |
-| CNN | 1.32 | 1.29 | 1.36 |
-| GitHub | 0.47 | 0.45 | 0.48 |
-| MDN | 0.17 | 0.17 | 0.18 |
-| The Verge | 1.74 | 1.66 | 1.62 |
-| The Independent | 0.76 | 0.76 | 0.77 |
+| Wikipedia | 0.90 | 0.88 | 0.90 |
+| The Guardian | 0.35 | 0.49 | 0.33 |
+| BBC News | 0.62 | 0.54 | 0.48 |
+| CNN | 1.33 | 1.28 | 1.34 |
+| GitHub | 0.45 | 0.43 | 0.45 |
+| MDN | 0.16 | 0.15 | 0.14 |
+| The Verge | 1.67 | 1.56 | 1.51 |
+| The Independent | 0.89 | 0.79 | 0.41 |
 
 ![Time to load 8 websites](docs/pages.png)
 
-Overall this is a tie: the eight times add up to 6.5 s for Chrome, 6.5 s for Opera and 6.4 s for QuickWeb. Live websites vary a lot from one load to the next, often by more than the differences shown here.
+The eight times add up to 6.4 s for Chrome, 6.1 s for Opera and 5.6 s for QuickWeb. Don't read much into that: live websites vary a lot from one load to the next, often by more than the differences shown here. About half of the lead over Chrome comes from The Independent, whose times jump between about 0.4 and 1.5 s in every browser. An earlier comparison with version 0.0.2 was a tie.
 
 <details><summary>How this was measured</summary>
 
-- QuickWeb 0.0.2 and Chrome 159.0.8154.113 have the same Chromium version. Opera 142.0.6098.45 uses 159.0.8154.59.
+- QuickWeb 0.1.0 and Chrome 159.0.8154.113 have the same Chromium version. Opera 142.0.6098.45 uses 159.0.8154.59.
 - One PC: Ryzen 9 9950X3D, GeForce RTX 5070 Ti, Windows 11, on 26 December 2026. Slower PCs may show other differences.
 - Each browser had its default settings and a new profile for each test, reused between the runs of that test. The browsers took turns, one at a time. Updates of browser components were off.
-- The numbers are medians: 5 runs of Speedometer, 3 of JetStream, 12 starts, 2 downloads, and 10 loads of each page after clearing the cache and cookies. Two more rounds of page loads were left out because another test had started by then.
+- The numbers are medians: 5 runs of Speedometer, 3 of JetStream, 12 starts, 2 downloads, and 10 loads of each page after clearing the cache and cookies.
 - Starting is the time until a small local page is drawn, with the browser's files already in memory. A first start after a reboot takes longer.
 - Everything except starting ran without a visible window. There, all three told websites that they were Chrome 159.
 - `bench/compare.mjs` runs these tests.
@@ -164,6 +165,7 @@ node idle_cpu.mjs
 node bench.mjs memory
 node bench.mjs load
 node bench.mjs speedometer
+node worker_speed.mjs
 node compare.mjs speedometer 5 QuickWeb=Baseline "Chrome=C:\Program Files\Google\Chrome\Application\chrome.exe"
 ```
 

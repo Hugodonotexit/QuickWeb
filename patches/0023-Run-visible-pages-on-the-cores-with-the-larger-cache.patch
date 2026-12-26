@@ -1,0 +1,381 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:11:05 +1030
+Subject: [PATCH] Run visible pages on the cores with the larger cache
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ content/renderer/BUILD.gn                     |  18 ++
+ content/renderer/large_cache_cores_win.cc     | 154 ++++++++++++++++++
+ content/renderer/large_cache_cores_win.h      |  40 +++++
+ .../large_cache_cores_win_unittest.cc         |  46 ++++++
+ content/renderer/render_thread_impl.cc        |  11 ++
+ .../renderer/renderer_blink_platform_impl.cc  |   7 +
+ 6 files changed, 276 insertions(+)
+ create mode 100644 content/renderer/large_cache_cores_win.cc
+ create mode 100644 content/renderer/large_cache_cores_win.h
+ create mode 100644 content/renderer/large_cache_cores_win_unittest.cc
+
+diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
+index 69ad6ea1e9..e54c4ebd35 100644
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -2,6 +2,7 @@
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+ 
++import("//testing/test.gni")
+ import("//build/config/cast.gni")
+ import("//build/config/ui.gni")
+ import("//components/vrp_flags/features.gni")
+@@ -387,6 +388,8 @@ target(link_target_type, "renderer") {
+ 
+   if (is_win) {
+     sources += [
++      "large_cache_cores_win.cc",
++      "large_cache_cores_win.h",
+       "media/win/dcomp_texture_factory.cc",
+       "media/win/dcomp_texture_factory.h",
+       "media/win/dcomp_texture_host.cc",
+@@ -498,3 +501,18 @@ fuzzer_test("content_security_policy_util_fuzzer") {
+   dict = "//testing/libfuzzer/fuzzers/dicts/content_security_policy.dict"
+   seed_corpus = "//testing/libfuzzer/fuzzers/content_security_policy_corpus"
+ }
++
++if (is_win) {
++  test("large_cache_cores_unittests") {
++    sources = [
++      "large_cache_cores_win.cc",
++      "large_cache_cores_win.h",
++      "large_cache_cores_win_unittest.cc",
++    ]
++    deps = [
++      "//base",
++      "//base/test:run_all_unittests",
++      "//testing/gtest",
++    ]
++  }
++}
+diff --git a/content/renderer/large_cache_cores_win.cc b/content/renderer/large_cache_cores_win.cc
+new file mode 100644
+index 0000000000..46b98b3fee
+--- /dev/null
++++ b/content/renderer/large_cache_cores_win.cc
+@@ -0,0 +1,154 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "content/renderer/large_cache_cores_win.h"
++
++#include <windows.h>
++
++#include <algorithm>
++#include <bit>
++#include <vector>
++
++#include "base/compiler_specific.h"
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
++
++namespace content {
++
++BASE_FEATURE(kLargeCacheCores, base::FEATURE_ENABLED_BY_DEFAULT);
++
++namespace {
++
++// Fewer cores than this could get crowded by several busy pages. It also leaves
++// out laptop processors with a few large and many small cores, which this
++// wasn't tested on.
++constexpr int kMinLogicalProcessors = 12;
++
++// Calls `callback` for each of the records of different sizes in `buffer`.
++template <typename Record, typename Callback>
++void ForEachRecord(base::span<const uint8_t> buffer, Callback callback) {
++  while (buffer.size() >= sizeof(DWORD) * 2) {
++    // SAFETY: Windows wrote these records, and their size is checked below.
++    const auto* record =
++        UNSAFE_BUFFERS(reinterpret_cast<const Record*>(buffer.data()));
++    if (!record->Size || record->Size > buffer.size()) {
++      return;
++    }
++    callback(*record);
++    buffer = buffer.subspan(record->Size);
++  }
++}
++
++std::vector<CacheGroup> GetLevel3Caches() {
++  DWORD size = 0;
++  ::GetLogicalProcessorInformationEx(RelationCache, nullptr, &size);
++  std::vector<uint8_t> buffer(size);
++  // SAFETY: Windows gets the size of the buffer.
++  if (!size ||
++      !::GetLogicalProcessorInformationEx(
++          RelationCache,
++          UNSAFE_BUFFERS(
++              reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(
++                  buffer.data())),
++          &size)) {
++    return {};
++  }
++  std::vector<CacheGroup> groups;
++  ForEachRecord<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(
++      base::span(buffer).first(size), [&](const auto& record) {
++        if (record.Relationship == RelationCache && record.Cache.Level == 3) {
++          groups.push_back(
++              {record.Cache.CacheSize, record.Cache.GroupMask.Mask});
++        }
++      });
++  return groups;
++}
++
++std::vector<ULONG> FindCpuSets() {
++  if (::GetActiveProcessorGroupCount() != 1) {
++    return {};
++  }
++  const uint64_t cores = PickLargeCacheCores(GetLevel3Caches());
++  if (!cores) {
++    return {};
++  }
++  ULONG size = 0;
++  ::GetSystemCpuSetInformation(nullptr, 0, &size, nullptr, 0);
++  std::vector<uint8_t> buffer(size);
++  // SAFETY: Windows gets the size of the buffer.
++  if (!size || !::GetSystemCpuSetInformation(
++                   UNSAFE_BUFFERS(reinterpret_cast<SYSTEM_CPU_SET_INFORMATION*>(
++                       buffer.data())),
++                   size, &size, nullptr, 0)) {
++    return {};
++  }
++  std::vector<ULONG> ids;
++  ForEachRecord<SYSTEM_CPU_SET_INFORMATION>(
++      base::span(buffer).first(size), [&](const auto& record) {
++        if (record.Type == CpuSetInformation &&
++            (cores >> record.CpuSet.LogicalProcessorIndex) & 1) {
++          ids.push_back(record.CpuSet.Id);
++        }
++      });
++  return ids;
++}
++
++struct State {
++  bool visible = false;
++  int workers = 0;
++  bool preferring = false;
++};
++
++template <typename Change>
++void Update(Change change) {
++  static base::NoDestructor<base::Lock> lock;
++  static State state;
++  base::AutoLock hold(*lock);
++  change(state);
++  // With this many workers, all cores are worth more than the cache.
++  constexpr int kManyWorkers = 8;
++  const bool prefer = state.visible && state.workers < kManyWorkers;
++  if (prefer == state.preferring ||
++      !base::FeatureList::IsEnabled(kLargeCacheCores)) {
++    return;
++  }
++  state.preferring = prefer;
++  static const base::NoDestructor<std::vector<ULONG>> ids(FindCpuSets());
++  if (!ids->empty()) {
++    ::SetProcessDefaultCpuSets(::GetCurrentProcess(),
++                               prefer ? ids->data() : nullptr,
++                               prefer ? static_cast<ULONG>(ids->size()) : 0);
++  }
++}
++
++}  // namespace
++
++uint64_t PickLargeCacheCores(base::span<const CacheGroup> groups) {
++  uint32_t largest = 0;
++  uint32_t smallest = UINT32_MAX;
++  for (const CacheGroup& group : groups) {
++    largest = std::max(largest, group.bytes);
++    smallest = std::min(smallest, group.bytes);
++  }
++  if (groups.size() < 2 || largest / 2 < smallest) {
++    return 0;
++  }
++  uint64_t cores = 0;
++  for (const CacheGroup& group : groups) {
++    if (group.bytes == largest) {
++      cores |= group.cores;
++    }
++  }
++  return std::popcount(cores) < kMinLogicalProcessors ? 0 : cores;
++}
++
++void OnVisibilityChangedForLargeCacheCores(bool visible) {
++  Update([&](State& state) { state.visible = visible; });
++}
++
++void OnWorkerCountChangedForLargeCacheCores(int change) {
++  Update([&](State& state) { state.workers += change; });
++}
++
++}  // namespace content
+diff --git a/content/renderer/large_cache_cores_win.h b/content/renderer/large_cache_cores_win.h
+new file mode 100644
+index 0000000000..b7a9d5e5d3
+--- /dev/null
++++ b/content/renderer/large_cache_cores_win.h
+@@ -0,0 +1,40 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CONTENT_RENDERER_LARGE_CACHE_CORES_WIN_H_
++#define CONTENT_RENDERER_LARGE_CACHE_CORES_WIN_H_
++
++#include <stdint.h>
++
++#include "base/containers/span.h"
++#include "base/feature_list.h"
++#include "content/common/content_export.h"
++
++namespace content {
++
++// Some processors have groups of cores with level 3 caches of different sizes,
++// such as AMD's 9950X3D: 96 MB for one half and 32 MB for the other, which
++// reaches higher clock speeds. Windows prefers the latter, but running web
++// pages is faster with the larger cache.
++CONTENT_EXPORT BASE_DECLARE_FEATURE(kLargeCacheCores);
++
++struct CacheGroup {
++  uint32_t bytes = 0;
++  uint64_t cores = 0;  // A bit for each logical processor.
++};
++
++// Returns the logical processors that share a clearly larger cache than the
++// others, or 0 if there are none or too few of them.
++CONTENT_EXPORT uint64_t
++PickLargeCacheCores(base::span<const CacheGroup> groups);
++
++// Makes this renderer prefer those cores while it has a visible page, unless
++// the page runs so many workers that it benefits from all cores. Do nothing on
++// other processors. Can be called from any thread.
++void OnVisibilityChangedForLargeCacheCores(bool visible);
++void OnWorkerCountChangedForLargeCacheCores(int change);
++
++}  // namespace content
++
++#endif  // CONTENT_RENDERER_LARGE_CACHE_CORES_WIN_H_
+diff --git a/content/renderer/large_cache_cores_win_unittest.cc b/content/renderer/large_cache_cores_win_unittest.cc
+new file mode 100644
+index 0000000000..1e45d7a511
+--- /dev/null
++++ b/content/renderer/large_cache_cores_win_unittest.cc
+@@ -0,0 +1,46 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "content/renderer/large_cache_cores_win.h"
++
++#include <vector>
++
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace content {
++
++namespace {
++constexpr uint32_t kMB = 1024 * 1024;
++}
++
++TEST(LargeCacheCoresTest, PicksTheLargerCache) {
++  // Like a 9950X3D, in either order.
++  EXPECT_EQ(PickLargeCacheCores(std::vector<CacheGroup>{
++                {96 * kMB, 0xffff}, {32 * kMB, 0xffff0000}}),
++            0xffffu);
++  EXPECT_EQ(PickLargeCacheCores(std::vector<CacheGroup>{
++                {32 * kMB, 0xffff}, {96 * kMB, 0xffff0000}}),
++            0xffff0000u);
++}
++
++TEST(LargeCacheCoresTest, LeavesOtherProcessorsAlone) {
++  EXPECT_EQ(PickLargeCacheCores({}), 0u);
++  // One cache.
++  EXPECT_EQ(PickLargeCacheCores(std::vector<CacheGroup>{{96 * kMB, 0xffff}}),
++            0u);
++  // Equal ones.
++  EXPECT_EQ(PickLargeCacheCores(std::vector<CacheGroup>{
++                {32 * kMB, 0xffff}, {32 * kMB, 0xffff0000}}),
++            0u);
++  // Nearly equal ones.
++  EXPECT_EQ(PickLargeCacheCores(std::vector<CacheGroup>{
++                {36 * kMB, 0xffff}, {32 * kMB, 0xffff0000}}),
++            0u);
++  // Too few cores.
++  EXPECT_EQ(PickLargeCacheCores(
++                std::vector<CacheGroup>{{16 * kMB, 0xff}, {8 * kMB, 0xffff00}}),
++            0u);
++}
++
++}  // namespace content
+diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_thread_impl.cc
+index 591c2d4e01..e8d865b51f 100644
+--- a/content/renderer/render_thread_impl.cc
++++ b/content/renderer/render_thread_impl.cc
+@@ -192,6 +192,7 @@
+ 
+ #include <windows.h>
+ 
++#include "content/renderer/large_cache_cores_win.h"
+ #include "content/renderer/media/win/dcomp_texture_factory.h"
+ #endif
+ 
+@@ -1689,6 +1690,11 @@ void RenderThreadImpl::OnRendererHidden() {
+   }
+ 
+   blink_isolates_pressure_listener_.OnRendererHidden();
++#if BUILDFLAG(IS_WIN)
++  if (!IsInBrowserProcess()) {
++    OnVisibilityChangedForLargeCacheCores(false);
++  }
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   blink::WebMemoryFeatures::SetRendererVisible(false);
+ #endif
+@@ -1701,6 +1707,11 @@ void RenderThreadImpl::OnRendererVisible() {
+         base::Process::Priority::kUserBlocking);
+   }
+   blink_isolates_pressure_listener_.OnRendererVisible();
++#if BUILDFLAG(IS_WIN)
++  if (!IsInBrowserProcess()) {
++    OnVisibilityChangedForLargeCacheCores(true);
++  }
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   blink::WebMemoryFeatures::SetRendererVisible(true);
+ #endif
+diff --git a/content/renderer/renderer_blink_platform_impl.cc b/content/renderer/renderer_blink_platform_impl.cc
+index a5041175f1..086b201206 100644
+--- a/content/renderer/renderer_blink_platform_impl.cc
++++ b/content/renderer/renderer_blink_platform_impl.cc
+@@ -121,6 +121,7 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include "content/child/child_process_sandbox_support_impl_win.h"
++#include "content/renderer/large_cache_cores_win.h"
+ #include "third_party/blink/public/web/win/web_font_rendering.h"
+ #endif
+ 
+@@ -949,10 +950,16 @@ RendererBlinkPlatformImpl::CreateDedicatedWorkerHostFactoryClient(
+ 
+ void RendererBlinkPlatformImpl::DidStartWorkerThread() {
+   WorkerThreadRegistry::Instance()->DidStartCurrentWorkerThread();
++#if BUILDFLAG(IS_WIN)
++  OnWorkerCountChangedForLargeCacheCores(1);
++#endif
+ }
+ 
+ void RendererBlinkPlatformImpl::WillStopWorkerThread() {
+   WorkerThreadRegistry::Instance()->WillStopCurrentWorkerThread();
++#if BUILDFLAG(IS_WIN)
++  OnWorkerCountChangedForLargeCacheCores(-1);
++#endif
+ }
+ 
+ void RendererBlinkPlatformImpl::WorkerContextCreated(

@@ -95,7 +95,7 @@ def panels(file, heading, title, subtitle):
     print(f"docs/{file}")
 
 
-panels("speed.png", "Test", "Speed compared with Chrome and Opera", "QuickWeb 0.0.2, Chrome 159 and Opera 142 on the same PC, default settings")
+panels("speed.png", "Test", "Speed compared with Chrome and Opera", "QuickWeb 0.1.0, Chrome 159 and Opera 142 on a PC with a Ryzen 9 9950X3D, default settings")
 draw("pages.png", "Website", "Time to load a page", "Seconds, less is better. Median of 10 loads with the cache cleared",
      lambda n: n, lambda v: f"{v:.2f}")
 draw("memory.png", "Tabs open", "Memory with many tabs", "MB, less is better",

@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:11:06 +1030
+Subject: [PATCH] QuickWeb 0.1.0
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/theme/chromium/BRANDING | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/chrome/app/theme/chromium/BRANDING b/chrome/app/theme/chromium/BRANDING
+index eba0aebb60..6fe1606efc 100644
+--- a/chrome/app/theme/chromium/BRANDING
++++ b/chrome/app/theme/chromium/BRANDING
+@@ -8,4 +8,4 @@ COPYRIGHT=Copyright @LASTCHANGE_YEAR@ QuickWeb and The Chromium Authors. All rig
+ MAC_BUNDLE_ID=org.quickweb.QuickWeb
+ MAC_CREATOR_CODE=Cr24
+ MAC_TEAM_ID=
+-QUICKWEB_VERSION=0.0.2
++QUICKWEB_VERSION=0.1.0
