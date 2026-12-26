@@ -28,8 +28,8 @@ try {
   const version = readdirSync(APP).find(f => /^\d+(\.\d+){3}$/.test(f)), files = readdirSync(join(APP, version), {recursive: true}).map(f => f.toLowerCase());
   const programs = readdirSync(OUT).filter(f => /^(.*\.pak|icudtl\.dat|v8_context_snapshot\.bin|chrome.*\.dll|lib(egl|glesv2)\.dll|vk_swiftshader.*|vulkan-1\.dll|dx(il|compiler)\.dll|d3dcompiler_47\.dll|optimization_guide_internal\.dll)$/i.test(f) && !/\.(lib|pdb)$/.test(f));
   const missing = programs.filter(f => !files.includes(f.toLowerCase())); console.log(`      in the build folder but not installed: ${missing.join(', ') || 'none'}`);
-  check('the needed files are there', ['chrome.dll', 'chrome_elf.dll', 'resources.pak', 'icudtl.dat', 'locales\\en-us.pak'].every(f => files.includes(f)), `${files.length} files`);
-  const e = entry(); check('Windows lists it as QuickWeb 0.0.1', e?.DisplayVersion === '0.0.1', JSON.stringify(e));
+  check('the needed files are there', ['chrome.dll', 'chrome_elf.dll', 'resources.pak', 'icudtl.dat', 'locales\\en-us.pak', 'quickwebfilterlist\\rules', 'quickwebfilterlist\\license'].every(f => files.includes(f)), `${files.length} files`);
+  const e = entry(); check('Windows lists it as QuickWeb 0.0.2', e?.DisplayVersion === '0.0.2', JSON.stringify(e));
   const s = shortcuts(); check('its publisher is QuickWeb', e?.Publisher === 'QuickWeb', e?.Publisher); check('it is in the Start menu', s.some(x => /Programs\\/.test(x) && x.toLowerCase().endsWith('\\application\\quickweb.exe')), s.join(' | '));
   check('Windows can offer it as a browser', /QuickWeb/.test(browsers()), browsers());
   check("Windows never shows it as Chromium", !names(), names());

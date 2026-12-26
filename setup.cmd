@@ -16,5 +16,6 @@ for %%p in (patches\*.patch) do git -C chromium\src am "%%~fp" || exit /b 1
 call hooks.cmd || exit /b 1
 if not exist chromium\src\out\Baseline mkdir chromium\src\out\Baseline
 copy /y args.gn chromium\src\out\Baseline\args.gn >nul || exit /b 1
+node filterlist.mjs || exit /b 1
 call gen.cmd || exit /b 1
 echo Ready. Now run: build.cmd

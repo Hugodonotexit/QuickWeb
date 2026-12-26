@@ -1,0 +1,217 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 13:23:16 +1030
+Subject: [PATCH] Use several HTTP/3 connections for downloads
+
+Servers that offer nothing but HTTP/3 got a single connection until now.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../download/internal/common/download_utils.cc    |  3 +++
+ .../internal/common/parallel_download_job.cc      |  5 +++++
+ .../internal/common/parallel_download_job.h       |  4 ++++
+ .../common/parallel_download_job_unittest.cc      |  5 +++++
+ .../public/common/download_url_parameters.h       |  9 +++++++++
+ net/base/load_flags_list.h                        |  5 +++++
+ net/http/http_stream_factory_job.cc               | 15 ++++++++++++++-
+ net/http/http_stream_factory_job_controller.cc    |  4 +++-
+ 8 files changed, 48 insertions(+), 2 deletions(-)
+
+diff --git a/components/download/internal/common/download_utils.cc b/components/download/internal/common/download_utils.cc
+index 6c5f8b9255..1a507289ef 100644
+--- a/components/download/internal/common/download_utils.cc
++++ b/components/download/internal/common/download_utils.cc
+@@ -549,6 +549,9 @@ int GetLoadFlags(DownloadUrlParameters* params, bool has_upload_data) {
+   }
+   if (params->use_separate_connection()) {
+     load_flags |= net::LOAD_SEPARATE_HTTP11_CONNECTION;
++    if (params->allow_separate_quic_session()) {
++      load_flags |= net::LOAD_ALLOW_SEPARATE_QUIC_SESSION;
++    }
+   }
+   return load_flags;
+ }
+diff --git a/components/download/internal/common/parallel_download_job.cc b/components/download/internal/common/parallel_download_job.cc
+index d664446874..98d7d8b4f1 100644
+--- a/components/download/internal/common/parallel_download_job.cc
++++ b/components/download/internal/common/parallel_download_job.cc
+@@ -16,6 +16,7 @@
+ #include "components/download/public/common/download_stats.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "net/base/isolation_info.h"
++#include "net/http/http_connection_info.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "net/url_request/referrer_policy.h"
+ 
+@@ -36,6 +37,9 @@ ParallelDownloadJob::ParallelDownloadJob(
+     DownloadJobFactory::WakeLockProviderBinder wake_lock_provider_binder)
+     : DownloadJobImpl(download_item, std::move(cancel_request_callback), true),
+       initial_request_offset_(create_info.offset),
++      initial_request_used_quic_(
++          net::HttpConnectionInfoToCoarse(create_info.connection_info) ==
++          net::HttpConnectionInfoCoarse::kQUIC),
+       initial_received_slices_(download_item->GetReceivedSlices()),
+       content_length_(create_info.total_bytes),
+       requests_sent_(false),
+@@ -348,6 +352,7 @@ void ParallelDownloadJob::CreateRequest(int64_t offset) {
+   // Requests that share a connection also share its speed.
+   download_params->set_use_separate_connection(base::FeatureList::IsEnabled(
+       features::kParallelDownloadSeparateConnections));
++  download_params->set_allow_separate_quic_session(initial_request_used_quic_);
+ 
+   // Subsequent range requests have the same referrer URL as the original
+   // download request.
+diff --git a/components/download/internal/common/parallel_download_job.h b/components/download/internal/common/parallel_download_job.h
+index c5dd1dae90..5beb43f8b8 100644
+--- a/components/download/internal/common/parallel_download_job.h
++++ b/components/download/internal/common/parallel_download_job.h
+@@ -102,6 +102,10 @@ class COMPONENTS_DOWNLOAD_EXPORT ParallelDownloadJob
+   // Information about the initial request when download is started.
+   int64_t initial_request_offset_;
+ 
++  // Whether the initial request used HTTP/3. The server may not be reachable
++  // over TCP then, so the other requests may use HTTP/3 too.
++  const bool initial_request_used_quic_;
++
+   // A snapshot of received slices when creating the parallel download job.
+   // Download item's received slices may be different from this snapshot when
+   // |BuildParallelRequests| is called.
+diff --git a/components/download/internal/common/parallel_download_job_unittest.cc b/components/download/internal/common/parallel_download_job_unittest.cc
+index a3d2c1ca48..4688a39981 100644
+--- a/components/download/internal/common/parallel_download_job_unittest.cc
++++ b/components/download/internal/common/parallel_download_job_unittest.cc
+@@ -27,6 +27,7 @@
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "net/base/isolation_info.h"
++#include "net/base/load_flags.h"
+ #include "net/cookies/site_for_cookies.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "services/network/public/cpp/resource_request.h"
+@@ -675,6 +676,7 @@ TEST_F(ParallelDownloadJobTest, CreateRequestPreservesRequestSecurityContext) {
+   DownloadCreateInfo info;
+   info.offset = 0;
+   info.total_bytes = 200;
++  info.connection_info = net::HttpConnectionInfo::kQUIC_RFC_V1;
+ 
+   {
+     ParallelDownloadJob job(
+@@ -696,6 +698,9 @@ TEST_F(ParallelDownloadJobTest, CreateRequestPreservesRequestSecurityContext) {
+       *kIsolationInfo));
+   EXPECT_TRUE(request.site_for_cookies.IsEquivalent(
+       kIsolationInfo->site_for_cookies()));
++  // The initial request used HTTP/3, so this one may too.
++  EXPECT_TRUE(request.load_flags & net::LOAD_SEPARATE_HTTP11_CONNECTION);
++  EXPECT_TRUE(request.load_flags & net::LOAD_ALLOW_SEPARATE_QUIC_SESSION);
+ }
+ 
+ }  // namespace download
+diff --git a/components/download/public/common/download_url_parameters.h b/components/download/public/common/download_url_parameters.h
+index 2747e4bfd8..28c93af439 100644
+--- a/components/download/public/common/download_url_parameters.h
++++ b/components/download/public/common/download_url_parameters.h
+@@ -154,6 +154,11 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
+     use_separate_connection_ = use_separate_connection;
+   }
+ 
++  // Lets a request with its own connection use HTTP/3 for it.
++  void set_allow_separate_quic_session(bool allow_separate_quic_session) {
++    allow_separate_quic_session_ = allow_separate_quic_session;
++  }
++
+   // HTTP method to use.
+   void set_method(const std::string& method) { method_ = method; }
+ 
+@@ -335,6 +340,9 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
+   const std::string& etag() const { return etag_; }
+   bool use_if_range() const { return use_if_range_; }
+   bool use_separate_connection() const { return use_separate_connection_; }
++  bool allow_separate_quic_session() const {
++    return allow_separate_quic_session_;
++  }
+   const std::string& method() const { return method_; }
+   ::network::mojom::CredentialsMode credentials_mode() const {
+     return credentials_mode_;
+@@ -430,6 +438,7 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
+   std::string etag_;
+   bool use_if_range_;
+   bool use_separate_connection_ = false;
++  bool allow_separate_quic_session_ = false;
+   std::string method_;
+   ::network::mojom::CredentialsMode credentials_mode_;
+   ::network::mojom::RequestMode fetch_request_mode_;
+diff --git a/net/base/load_flags_list.h b/net/base/load_flags_list.h
+index 70031038d7..672251fe08 100644
+--- a/net/base/load_flags_list.h
++++ b/net/base/load_flags_list.h
+@@ -131,4 +131,9 @@ LOAD_FLAG(IS_MAIN_FRAME_ORIGIN_RECENTLY_ACCESSED, 1 << 19)
+ // window and wouldn't be any faster.
+ LOAD_FLAG(SEPARATE_HTTP11_CONNECTION, 1 << 20)
+ 
++// Only has an effect together with SEPARATE_HTTP11_CONNECTION. Also allows a
++// new HTTP/3 session that no other request uses, for servers that can't be
++// reached, or not as fast, over TCP.
++LOAD_FLAG(ALLOW_SEPARATE_QUIC_SESSION, 1 << 21)
++
+ // See note at top of file about why adding LoadFlags is often a bad idea.
+diff --git a/net/http/http_stream_factory_job.cc b/net/http/http_stream_factory_job.cc
+index cbb4e17543..a7f43ef600 100644
+--- a/net/http/http_stream_factory_job.cc
++++ b/net/http/http_stream_factory_job.cc
+@@ -21,6 +21,7 @@
+ #include "base/values.h"
+ #include "net/base/host_port_pair.h"
+ #include "net/base/load_flags.h"
++#include "net/base/network_anonymization_key.h"
+ #include "net/base/port_util.h"
+ #include "net/base/proxy_chain.h"
+ #include "net/base/proxy_delegate.h"
+@@ -336,6 +337,11 @@ bool HttpStreamFactory::Job::HasAvailableQuicSession() const {
+   if (!using_quic_) {
+     return false;
+   }
++  // This request gets its own session, see DoInitConnectionImplQuic(). Another
++  // one being available doesn't mean that it can do without the TCP job.
++  if (request_info_.load_flags & LOAD_SEPARATE_HTTP11_CONNECTION) {
++    return false;
++  }
+   bool require_dns_https_alpn =
+       (job_type_ == DNS_ALPN_H3) || (job_type_ == PRECONNECT_DNS_ALPN_H3);
+ 
+@@ -906,13 +912,20 @@ int HttpStreamFactory::Job::DoInitConnectionImplQuic() {
+     return ERR_CONNECTION_CLOSED;
+   }
+ 
++  // Sessions are only shared by requests with the same key, so a key that
++  // nothing else uses gives this request its own session.
++  const NetworkAnonymizationKey network_anonymization_key =
++      request_info_.load_flags & LOAD_SEPARATE_HTTP11_CONNECTION
++          ? NetworkAnonymizationKey::CreateTransient()
++          : request_info_.network_anonymization_key;
++
+   // The QuicSessionRequest will take care of connecting to any proxies in the
+   // proxy chain.
+   int rv = quic_request_.Request(
+       destination_, quic_version_, proxy_chain, std::move(traffic_annotation),
+       session_->context().http_user_agent_settings.get(),
+       SessionUsage::kDestination, request_info_.privacy_mode, priority_,
+-      request_info_.socket_tag, request_info_.network_anonymization_key,
++      request_info_.socket_tag, network_anonymization_key,
+       request_info_.secure_dns_policy, require_dns_https_alpn,
+       server_cert_verifier_flags, request_info_.url,
+       request_info_.target_network, net_log_, &net_error_details_, initiator,
+diff --git a/net/http/http_stream_factory_job_controller.cc b/net/http/http_stream_factory_job_controller.cc
+index de3e5c894b..184a46fa52 100644
+--- a/net/http/http_stream_factory_job_controller.cc
++++ b/net/http/http_stream_factory_job_controller.cc
+@@ -161,7 +161,9 @@ HttpStreamFactory::JobController::JobController(
+       enable_ip_based_pooling_for_h2_(enable_ip_based_pooling_for_h2),
+       enable_alternative_services_(
+           enable_alternative_services &&
+-          !(http_request_info.load_flags & LOAD_SEPARATE_HTTP11_CONNECTION)),
++          (!(http_request_info.load_flags & LOAD_SEPARATE_HTTP11_CONNECTION) ||
++           (http_request_info.load_flags &
++            LOAD_ALLOW_SEPARATE_QUIC_SESSION))),
+       delay_main_job_with_available_spdy_session_(
+           delay_main_job_with_available_spdy_session),
+       management_config_(http_request_info.connection_management_config),

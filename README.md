@@ -3,7 +3,7 @@
 
 # QuickWeb
 
-A web browser for Windows that aims to use less memory and CPU. Version 0.0.1. Based on Chromium 159.0.8154.113.
+A web browser for Windows that aims to use less memory and CPU. Version 0.0.2. Based on Chromium 159.0.8154.113.
 
 QuickWeb started from Chromium and now goes its own way: it doesn't follow every Chromium release. Security fixes are brought in, and now and then it moves to a newer base when security needs it.
 
@@ -11,7 +11,12 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 
 ## What's different
 
-- **Active tab limit.** At most 5 tabs stay loaded; the least recently used ones become inactive and reload when you return to them. Change it in Settings > Performance > Memory.
+- **Active tab limit.** At most 5 tabs stay loaded; the least recently used ones become inactive and reload when you return to them. Change it in Settings > Performance > Memory. A dotted ring around the icon marks a tab that is inactive, and a small lightning bolt marks one that you chose to keep always active.
+- **Minimized windows use less memory.** After 30 seconds, only the current tab and tabs playing music or video stay active, besides those that are pinned, kept always active or have unsaved input. The graphics process also releases its caches when no page can be seen. Settings > Performance > Memory can turn off the first part.
+- **Hidden tabs keep fewer pages.** The back button shows recent pages at once because they stay in memory. A minute after you leave a tab, it keeps only the last one; the others load again when you go back to them. In a test with 5 large pages, that took the memory from 406 to 172 MB.
+- **Inactive tabs come back faster.** A tab starts to load when the mouse rests on it. This follows Settings > Performance > Speed > Preload pages, and stops in Energy Saver.
+- **Ads and trackers are blocked,** using [EasyList and EasyPrivacy](https://easylist.to/). An icon in the address bar shows when something was blocked and can allow it on that site; Settings > Privacy and security > Site settings has the general switch. The lists come with each QuickWeb version. Ads inside a video stream, such as YouTube's, aren't blocked, and some pages show an empty space where an ad was.
+- **Tab islands.** A page and the tabs opened from its links are grouped automatically, and a click on the group folds it up. Closing all but one of the tabs ends the group; giving it a name keeps it, even after you close it. Settings > Appearance can turn this off. Incognito windows don't do it.
 - **Tab menu.** Right-click a tab to keep it always active, or to make it inactive now.
 - **Memory is really freed.** The processes of closed and inactive tabs end instead of being kept for reuse.
 - **Downloads use up to 6 connections,** also on sites with HTTP/2 or HTTP/3. When one finishes early, it takes over half of the largest part left.
@@ -21,17 +26,19 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 - **Less repeated work.** Windows is asked for the monitor setup at most once a second instead of for every frame, and measurements that only Google Chrome uploads are skipped.
 - **Its own identity.** Name, version, logo, dark blue look, profile folder and settings are separate from Chrome and Chromium.
 - **Sync without an account.** Settings > You and Google creates a sync code; enter it on your other computers to share bookmarks, passwords, settings, extensions and open tabs. Everything except the list of your computers is encrypted before it is sent. Whoever has the code can read the data, and nobody can recover a lost code. Browsing history isn't synced. The server is quickweb.zetalon.com.
+- **Import from Chrome, Edge and Opera.** QuickWeb offers this the first time it opens. Later, Settings > You and Google > Import bookmarks and settings copies the bookmarks and history of Google Chrome, Microsoft Edge, Opera or Opera GX, once. Open tabs aren't copied. For passwords, export a CSV file there and import it in QuickWeb's password manager.
+- **Start with Windows.** Settings > On startup can open QuickWeb when Windows starts. It is off by default.
 - **H.264 and AAC come from Windows.** Most video sites need these formats. QuickWeb contains no decoder or encoder for them: it uses the graphics card, or Windows' own decoder if the card can't play a video. 10-bit H.264, which few sites use, doesn't play. Windows "N" editions need Microsoft's free Media Feature Pack for this.
 - **Protected video.** PlayReady, the copy protection in Windows 11, is on if the graphics hardware supports it. Widevine isn't included.
 - **No test experiments.** Chromium's field trial testing configuration is off.
 
-Measured against an unmodified build with the same compiler settings (one run, 8 sites repeated):
+Measured against an unmodified build with the same compiler settings (one run, 8 sites repeated). QuickWeb's tab limit and ad blocking are on, as they are by default:
 
 | Tabs open | Chromium | QuickWeb |
 |---|---|---|
-| 1 | 293 MB | 205 MB |
-| 10 | 988 MB | 501 MB |
-| 30 | 2,429 MB | 546 MB |
+| 1 | 269 MB | 212 MB |
+| 10 | 1,068 MB | 475 MB |
+| 30 | 2,460 MB | 579 MB |
 
 ![Memory with 1, 10 and 30 tabs](docs/memory.png)
 
@@ -39,8 +46,8 @@ Starting with a blank page (median of 6 starts, first 4 seconds):
 
 | | Chromium | QuickWeb |
 |---|---|---|
-| CPU time | 1.72 s | 1.49 s |
-| Memory | 303 MB | 234 MB |
+| CPU time | 2.11 s | 1.62 s |
+| Memory | 303 MB | 216 MB |
 
 The unmodified build runs Chromium's test experiments, so the difference from the Chrome you download may be smaller.
 
@@ -51,11 +58,11 @@ Downloading a 48 MB file from test servers that limit each connection to 4 MB/s 
 | HTTP/1.1 | 12.0 s | 2.1 s |
 | HTTP/2 | 12.0 s | 2.1 s |
 | HTTP/3 | 12.0 s | 2.1 s |
-| HTTP/3 only | 12.0 s | 12.0 s |
+| HTTP/3 only | 12.0 s | 2.1 s |
 | HTTP/1.1, one connection 10 times slower | 12.0 s | 6.6 s |
 | No range support | 12.0 s | 12.0 s |
 
-The extra connections use HTTP/1.1, even if the page and the first connection use HTTP/2 or HTTP/3. That isn't possible with a server that only offers HTTP/3.
+The extra connections use HTTP/1.1, even if the page and the first connection use HTTP/2. If the first connection used HTTP/3, the others can use it too, which is the only way with a server that offers nothing else.
 
 ![Download times on six kinds of server](docs/downloads.png)
 
@@ -92,6 +99,13 @@ node codec_test.mjs
 node encode_test.mjs
 node drm_test.mjs
 node sync_test.mjs
+node import_test.mjs
+node ads_test.mjs
+node islands_test.mjs
+node minimize_test.mjs
+node hover_test.mjs
+node background_memory.mjs
+node gpu_memory.mjs
 node install_test.mjs
 node trace_cpu.mjs Baseline https://example.com
 node startup_cpu.mjs
@@ -103,6 +117,8 @@ node bench.mjs speedometer
 
 The HTTP/3 downloads need Python with `aioquic`, given as `PYTHON=path\to\python.exe`. Without it, they are left out.
 
+`node filterlist.mjs new`, from the main folder, downloads the newest lists of ads and trackers for the next build.
+
 `python charts.py` redraws the graphs from the tables above.
 
 ## Security
@@ -111,4 +127,4 @@ QuickWeb doesn't update itself. `update.cmd` brings in Google's security fixes f
 
 ## License
 
-Chromium's [BSD-style license](https://chromium.googlesource.com/chromium/src/+/main/LICENSE) applies to the patches.
+Chromium's [BSD-style license](https://chromium.googlesource.com/chromium/src/+/main/LICENSE) applies to the patches. The lists of ads and trackers are made by the EasyList authors (https://easylist.to/) and are used under the [Creative Commons Attribution-ShareAlike 3.0](https://creativecommons.org/licenses/by-sa/3.0/) licence; `setup.cmd` downloads them, and the build converts them to Chromium's format without the element hiding rules.

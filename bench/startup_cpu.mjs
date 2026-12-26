@@ -1,12 +1,13 @@
 // CPU time and memory that starting the browser with a blank page takes, measured from outside, without tracing.
 // Usage: node startup_cpu.mjs [rounds] [outdir...]   Builds alternate, one at a time, each with a new profile that has been started once.
+// Flags for one of them go after an @, for example: Baseline "Baseline@--disable-features=A,B". HEADED=1 shows the windows, WAIT is the time in ms before measuring.
 import {exe} from './browser.mjs';
 import {spawn, execFileSync} from 'node:child_process';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
-const rounds = +(process.argv[2] ?? 6), builds = process.argv.length > 3 ? process.argv.slice(3) : ['BaselineApp', 'Baseline'], WAIT = 4000;
+const rounds = +(process.argv[2] ?? 6), builds = process.argv.length > 3 ? process.argv.slice(3) : ['BaselineApp', 'Baseline'], WAIT = +(process.env.WAIT ?? 4000);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // One PowerShell process answers every query, because starting it is slow.
 const ps = spawn('powershell.exe', ['-NoProfile', '-Command', '-'], {stdio: ['pipe', 'pipe', 'ignore']});
@@ -16,7 +17,7 @@ const sample = async pid => { // the browser process, then all its processes: CP
   return JSON.parse((await lines.next()).value);
 };
 const kill = p => { try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], {stdio: 'ignore'}); } catch {} };
-const start = (b, dir) => spawn(exe(b), ['--headless=new', `--user-data-dir=${dir}`, '--remote-debugging-port=0', '--no-first-run', '--disable-component-update', 'about:blank'], {stdio: 'ignore'});
+const start = (b, dir) => spawn(exe(b.split('@')[0]), [...(process.env.HEADED ? [] : ['--headless=new']), `--user-data-dir=${dir}`, '--remote-debugging-port=0', '--no-first-run', '--disable-component-update', ...b.split('@').slice(1).flatMap(f => f.split(' ')), 'about:blank'], {stdio: 'ignore'});
 const dirs = Object.fromEntries(builds.map(b => [b, mkdtempSync(join(tmpdir(), 'qwstart-'))])), res = Object.fromEntries(builds.map(b => [b, []]));
 for (let i = -1; i < rounds; i++) for (const b of i % 2 ? builds : builds.toReversed()) {
   const p = start(b, dirs[b]); await sleep(WAIT); const s = await sample(p.pid); kill(p); await sleep(400);

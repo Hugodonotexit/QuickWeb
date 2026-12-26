@@ -1,0 +1,2226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 13:23:21 +1030
+Subject: [PATCH] Add tab islands, tab marks and rules for minimized windows
+
+Also loads an inactive tab when the mouse rests on it, and contains the
+strings and settings of the previous changes. Version 0.0.2.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/generated_resources.grd            |  49 +++++-
+ chrome/app/settings_strings.grdp              |  26 ++-
+ chrome/app/theme/chromium/BRANDING            |   2 +-
+ .../api/settings_private/prefs_util.cc        |   6 +
+ chrome/browser/performance_manager/BUILD.gn   |   6 +
+ ...er_main_extra_parts_performance_manager.cc |   6 +
+ .../policies/active_tab_limit_policy.cc       |   7 +
+ .../policies/active_tab_limit_policy.h        |   9 ++
+ .../active_tab_limit_policy_unittest.cc       |  14 ++
+ .../policies/background_gpu_policy.cc         |  83 ++++++++++
+ .../policies/background_gpu_policy.h          |  53 +++++++
+ .../background_gpu_policy_unittest.cc         |  94 +++++++++++
+ .../policies/minimized_window_policy.cc       | 150 ++++++++++++++++++
+ .../policies/minimized_window_policy.h        |  59 +++++++
+ .../minimized_window_policy_unittest.cc       |  83 ++++++++++
+ .../user_performance_tuning_manager.h         |   1 +
+ .../user_performance_tuning_manager.cc        |  16 ++
+ chrome/browser/resource_coordinator/BUILD.gn  |   1 +
+ .../tab_lifecycle_unit.cc                     |   9 ++
+ .../appearance_page/appearance_page.html.ts   |   5 +
+ .../performance_page/memory_page.html.ts      |   5 +
+ chrome/browser/ui/BUILD.gn                    |   2 +
+ chrome/browser/ui/browser_live_tab_context.cc |  12 ++
+ chrome/browser/ui/browser_tabstrip.cc         |  19 +++
+ chrome/browser/ui/browser_tabstrip.h          |   5 +-
+ .../browser_web_contents_delegate.cc          |   2 +
+ chrome/browser/ui/tab_ui_helper.cc            |  33 ++--
+ chrome/browser/ui/tab_ui_helper.h             |   6 +
+ .../browser/ui/tabs/saved_tab_groups/BUILD.gn |   2 +
+ .../saved_tab_group_model_listener.cc         |  50 +++++-
+ .../saved_tab_group_model_listener.h          |   6 +
+ .../saved_tab_group_pref_names.cc             |   4 +
+ .../saved_tab_group_pref_names.h              |   7 +
+ .../ui/tabs/saved_tab_groups/tab_islands.cc   | 131 +++++++++++++++
+ .../ui/tabs/saved_tab_groups/tab_islands.h    |  48 ++++++
+ chrome/browser/ui/tabs/tab_data.cc            |   2 +
+ chrome/browser/ui/tabs/tab_data.h             |   1 +
+ .../browser/ui/views/tabs/common/tab_view.cc  |   4 +
+ .../browser/ui/views/tabs/common/tab_view.h   |   1 +
+ .../browser/ui/views/tabs/hovercard/BUILD.gn  |   4 +
+ .../views/tabs/hovercard/fade_footer_view.cc  |   8 +
+ .../views/tabs/hovercard/fade_footer_view.h   |   1 +
+ .../hovercard/hover_card_anchor_target.cc     |   8 +-
+ .../tabs/hovercard/hover_card_anchor_target.h |   4 +
+ .../hovercard/tab_hover_card_bubble_view.cc   |   1 +
+ .../hovercard/tab_hover_card_controller.cc    |  56 +++++++
+ .../hovercard/tab_hover_card_controller.h     |  12 ++
+ chrome/browser/ui/views/tabs/tab.cc           |   4 +
+ chrome/browser/ui/views/tabs/tab.h            |   1 +
+ .../ui/views/tabs/tab/tab_accessibility.cc    |   5 +
+ chrome/browser/ui/views/tabs/tab/tab_icon.cc  |  56 ++++++-
+ chrome/browser/ui/views/tabs/tab/tab_icon.h   |   7 +
+ .../settings_localized_strings_provider.cc    |   6 +
+ .../public/user_tuning/prefs.h                |   5 +
+ .../performance_manager/user_tuning/prefs.cc  |   1 +
+ 55 files changed, 1168 insertions(+), 30 deletions(-)
+ create mode 100644 chrome/browser/performance_manager/policies/background_gpu_policy.cc
+ create mode 100644 chrome/browser/performance_manager/policies/background_gpu_policy.h
+ create mode 100644 chrome/browser/performance_manager/policies/background_gpu_policy_unittest.cc
+ create mode 100644 chrome/browser/performance_manager/policies/minimized_window_policy.cc
+ create mode 100644 chrome/browser/performance_manager/policies/minimized_window_policy.h
+ create mode 100644 chrome/browser/performance_manager/policies/minimized_window_policy_unittest.cc
+ create mode 100644 chrome/browser/ui/tabs/saved_tab_groups/tab_islands.cc
+ create mode 100644 chrome/browser/ui/tabs/saved_tab_groups/tab_islands.h
+
+diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
+index d222f3b0e5..79f68a7992 100644
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -11103,6 +11103,15 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Google
+           <message name="IDS_IMPORT_FROM_EDGE" desc="browser combo box: Microsoft Edge">
+             Microsoft Edge
+           </message>
++          <message name="IDS_IMPORT_FROM_CHROME" desc="browser combo box: Google Chrome" translateable="false">
++            Google Chrome
++          </message>
++          <message name="IDS_IMPORT_FROM_OPERA" desc="browser combo box: Opera" translateable="false">
++            Opera
++          </message>
++          <message name="IDS_IMPORT_FROM_OPERA_GX" desc="browser combo box: Opera GX" translateable="false">
++            Opera GX
++          </message>
+         </if>
+         <message name="IDS_IMPORT_FROM_FIREFOX" desc="browser combo box: Mozilla Firefox">
+           Mozilla Firefox
+@@ -11139,6 +11148,38 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Google
+         </message>
+       </if>
+ 
++      <!-- First run import dialog -->
++      <message name="IDS_FIRST_RUN_IMPORT_TITLE" desc="Title of the dialog that is shown the first time the browser is opened, and offers to import data from another browser">
++        Bring your bookmarks and history
++      </message>
++      <message name="IDS_FIRST_RUN_IMPORT_TEXT" desc="Text of the first run import dialog">
++        QuickWeb can copy them from another browser on this computer. Passwords aren't copied. You can also do this later in Settings.
++      </message>
++      <message name="IDS_FIRST_RUN_IMPORT_FROM" desc="Label of the list of browsers to import from in the first run import dialog">
++        Import from
++      </message>
++      <message name="IDS_FIRST_RUN_IMPORT_BOOKMARKS" desc="Checkbox in the first run import dialog">
++        Bookmarks
++      </message>
++      <message name="IDS_FIRST_RUN_IMPORT_HISTORY" desc="Checkbox in the first run import dialog">
++        Browsing history
++      </message>
++      <message name="IDS_FIRST_RUN_IMPORT_BUTTON" desc="Button that starts importing in the first run import dialog">
++        Import
++      </message>
++      <message name="IDS_FIRST_RUN_IMPORT_DONE_TITLE" desc="Title of the dialog shown after data was imported from another browser">
++        Import finished
++      </message>
++      <message name="IDS_FIRST_RUN_IMPORT_DONE_TEXT" desc="Text of the dialog shown after data was imported from another browser">
++        What you chose is now in QuickWeb. Your other browser wasn't changed.
++      </message>
++      <message name="IDS_FIRST_RUN_IMPORT_FAILED_TITLE" desc="Title of the dialog shown when importing from another browser failed">
++        Couldn't import
++      </message>
++      <message name="IDS_FIRST_RUN_IMPORT_FAILED_TEXT" desc="Text of the dialog shown when importing from another browser failed">
++        Close the other browser, then try again from Settings.
++      </message>
++
+       <!-- Importer Lock Dialog -->
+       <message name="IDS_IMPORTER_LOCK_TITLE" desc="Dialog title for importer lock dialog">
+         Close Firefox
+@@ -16011,6 +16052,9 @@ Please help our engineers fix this problem. Tell us what happened right before y
+       <message name="IDS_PAGE_LOADING_AX_TITLE_FORMAT" is_accessibility_with_no_ui="true" desc="Screen reader announcement when the back/forward button is focused and has been pressed. If the title of the page can be obtained, it will be included. Example: 'Loading Google News'.">
+           Loading <ph name="WINDOW_TITLE">$1<ex>Google News</ex></ph>
+       </message>
++      <message name="IDS_TAB_AX_KEPT_ACTIVE_TAB" desc="Accessibility label text of a tab that the user chose to always keep active.">
++        <ph name="WINDOW_TITLE">$1<ex>Google Hangouts</ex></ph> - Always active
++      </message>
+       <message name="IDS_TAB_AX_INACTIVE_TAB" desc="Accessibility label text when the tab becomes inactive to save memory.'">
+         <ph name="WINDOW_TITLE">$1<ex>Google Hangouts</ex></ph> - Inactive tab
+       </message>
+@@ -16476,7 +16520,7 @@ Please help our engineers fix this problem. Tell us what happened right before y
+ 
+     <!-- Ad Blocking UI strings. -->
+     <message name="IDS_BLOCKED_ADS_PROMPT_TOOLTIP" desc="Explanation that Chrome blocked ads on this site. To be shown as a tooltip on the Ads blocked desktop bubble">
+-      Ads blocked on this site
++      Ads and trackers blocked on this page
+     </message>
+ 
+     <if expr="is_win">
+@@ -18093,6 +18137,9 @@ Please help our engineers fix this problem. Tell us what happened right before y
+       <message name="IDS_HOVERCARD_INACTIVE_TAB_MEMORY_SAVINGS" desc="Text at the bottom of a hovercard indicating how much memory has been saved when a tab was made inactive.">
+         Inactive tab: <ph name="MEMORY_SAVINGS">$1<ex>300 MB</ex></ph> freed up
+       </message>
++      <message name="IDS_HOVERCARD_KEPT_ACTIVE_TAB" desc="Text at the bottom of a hovercard indicating that the user chose to always keep the tab active.">
++        Always active
++      </message>
+       <message name="IDS_HOVERCARD_INACTIVE_TAB" desc="Text at the bottom of a hovercard indicating that a tab is inactive.">
+         Inactive tab
+       </message>
+diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
+index 8cbbc8472f..7d5b768cda 100644
+--- a/chrome/app/settings_strings.grdp
++++ b/chrome/app/settings_strings.grdp
+@@ -351,6 +351,12 @@
+     <message name="IDS_SETTINGS_VERTICAL_TABS_EXPAND_ON_HOVER" desc="Title for the side panel section. Allows the user to toggle whether or not the vertical tab strip expands on hover.">
+       Auto expand tabs on hover
+     </message>
++    <message name="IDS_SETTINGS_TAB_ISLANDS" desc="Label for the toggle that groups a page with the tabs opened from its links.">
++      Group tabs opened from the same page
++    </message>
++    <message name="IDS_SETTINGS_TAB_ISLANDS_DESCRIPTION" desc="Description of the toggle that groups a page with the tabs opened from its links.">
++      Click a group to fold it up. Give it a name to keep it after you close it.
++    </message>
+     <message name="IDS_SETTINGS_ALLOW_SPLIT_VIEW_DRAG_AND_DROP" desc="Label for the checkbox which enables or disables drag and drop for split view.">
+       Allow split view drag-and-drop on left, right, or bottom edge of window
+     </message>
+@@ -1161,6 +1167,12 @@
+     <message name="IDS_SETTINGS_PERFORMANCE_ACTIVE_TAB_LIMIT_NONE" desc="Option for not limiting how many tabs can be active (loaded) at the same time">
+       No limit
+     </message>
++    <message name="IDS_SETTINGS_PERFORMANCE_DISCARD_WHEN_MINIMIZED_LABEL" desc="Label for the setting that makes tabs inactive while their window is minimized">
++      Make tabs inactive in minimized windows
++    </message>
++    <message name="IDS_SETTINGS_PERFORMANCE_DISCARD_WHEN_MINIMIZED_DESCRIPTION" desc="Description for the setting that makes tabs inactive while their window is minimized">
++      Only the current tab and tabs playing music or video stay active. Tabs that are pinned, kept always active, or have unsaved input stay active too.
++    </message>
+     <message name="IDS_SETTINGS_PERFORMANCE_MEMORY_SAVER_MODE_SETTING" desc="Memory saver mode setting label. This mode allows the browser to save memory from background tabs">
+       Memory Saver
+     </message>
+@@ -2329,19 +2341,19 @@
+       Sites listed below follow a custom setting
+     </message>
+     <message name="IDS_SETTINGS_SITE_SETTINGS_ADS_DESCRIPTION" desc="Description of the ads content setting. In order to comply with the ND4C regulations the translations for this message should use one of the legally approved terms as an alternative to 'free'.">
+-      Sites usually show ads so they can provide content or services free of charge. But, some sites are known to show intrusive or misleading ads.
++      Blocking ads and trackers makes pages load faster and use less memory. Many sites depend on ads to provide their content free of charge, so you can allow them on the sites you want to support. The lists of ads and trackers are made by the EasyList authors (easylist.to).
+     </message>
+     <message name="IDS_SETTINGS_SITE_SETTINGS_ADS_ALLOWED" desc="1 of 2 states for the 'Intrusive ads' setting.">
+-      Any site you visit can show any ad to you
++      Sites can show ads and use trackers
+     </message>
+     <message name="IDS_SETTINGS_SITE_SETTINGS_ADS_BLOCKED" desc="2 of 2 states for the 'intrusive ads' setting.">
+-      Ads are blocked on sites known to show intrusive or misleading ads
++      Block ads and trackers
+     </message>
+     <message name="IDS_SETTINGS_SITE_SETTINGS_ADS_ALLOWED_EXCEPTIONS" desc="Label for the allowed exceptions site list of the ads content setting.">
+-      Allowed to show any ads
++      Allowed to show ads and use trackers
+     </message>
+     <message name="IDS_SETTINGS_SITE_SETTINGS_ADS_BLOCKED_EXCEPTIONS" desc="Label for the blocked exceptions site list of the ads content setting.">
+-      Not allowed to show intrusive or misleading ads
++      Not allowed to show ads or use trackers
+     </message>
+     <message name="IDS_SETTINGS_SITE_SETTINGS_AR_DESCRIPTION" desc="Description of the augmented reality content setting.">
+       Sites usually track your camera position for AR features, like games or heads-up directions
+@@ -3190,10 +3202,10 @@
+       Allowlisted internally
+     </message>
+     <message name="IDS_SETTINGS_SITE_SETTINGS_ADS_BLOCK_BLOCKLISTED_SINGULAR" desc="A subtitle for the ‘Ads’ setting, shown if a website is known to show ads that have a poor user experience (intrusive, misleading) and is blocked from showing ads by Chrome.">
+-      Site shows intrusive or misleading ads
++      Ads and trackers are blocked
+     </message>
+     <message name="IDS_SETTINGS_SITE_SETTINGS_ADS_BLOCK_NOT_BLOCKLISTED_SINGULAR" desc="A subtitle for the ‘Ads’ setting, shown if user chooses to Block ads. ‘Block’ refers to the blocking of ads.">
+-      Block if site shows intrusive or misleading ads
++      Ads and trackers are blocked
+     </message>
+     <message name="IDS_SETTINGS_SITE_SETTINGS_SOURCE_KILL_SWITCH" desc="A label shown when a permission on the Site Details page is temporarily blocked for the user's safety.">
+       Temporarily blocked to protect your security
+diff --git a/chrome/app/theme/chromium/BRANDING b/chrome/app/theme/chromium/BRANDING
+index 0a2681f218..eba0aebb60 100644
+--- a/chrome/app/theme/chromium/BRANDING
++++ b/chrome/app/theme/chromium/BRANDING
+@@ -8,4 +8,4 @@ COPYRIGHT=Copyright @LASTCHANGE_YEAR@ QuickWeb and The Chromium Authors. All rig
+ MAC_BUNDLE_ID=org.quickweb.QuickWeb
+ MAC_CREATOR_CODE=Cr24
+ MAC_TEAM_ID=
+-QUICKWEB_VERSION=0.0.1
++QUICKWEB_VERSION=0.0.2
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index 7491a15f2f..bdccb2c831 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -118,6 +118,7 @@
+ #endif
+ 
+ #if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_pref_names.h"  // nogncheck
+ #include "chrome/browser/ui/toasts/toast_features.h"  // nogncheck
+ #endif
+ 
+@@ -287,6 +288,8 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+       settings_api::PrefType::kDictionary;
+   (*s_allowlist)[::prefs::kVerticalTabsEnabled] =
+       settings_api::PrefType::kBoolean;
++  (*s_allowlist)[tab_groups::saved_tab_groups::prefs::kTabIslandsEnabled] =
++      settings_api::PrefType::kBoolean;
+   (*s_allowlist)[::prefs::kVerticalTabsExpandOnHoverEnabled] =
+       settings_api::PrefType::kBoolean;
+   (*s_allowlist)[::prefs::kTabSearchPinnedToTabstrip] =
+@@ -1329,6 +1332,9 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   // Performance settings.
+   (*s_allowlist)[performance_manager::user_tuning::prefs::kActiveTabLimit] =
+       settings_api::PrefType::kNumber;
++  (*s_allowlist)
++      [performance_manager::user_tuning::prefs::kDiscardWhenMinimized] =
++          settings_api::PrefType::kBoolean;
+   (*s_allowlist)
+       [performance_manager::user_tuning::prefs::kMemorySaverModeState] =
+           settings_api::PrefType::kNumber;
+diff --git a/chrome/browser/performance_manager/BUILD.gn b/chrome/browser/performance_manager/BUILD.gn
+index 8301ed46c9..fe8674d26d 100644
+--- a/chrome/browser/performance_manager/BUILD.gn
++++ b/chrome/browser/performance_manager/BUILD.gn
+@@ -74,9 +74,11 @@ source_set("performance_manager") {
+     public += [
+       "metrics/metrics_provider_desktop.h",
+       "policies/active_tab_limit_policy.h",
++      "policies/background_gpu_policy.h",
+       "policies/freezing_opt_out_checker.h",
+       "policies/memory_saver_memory_coordinator_policy.h",
+       "policies/memory_saver_mode_policy.h",
++      "policies/minimized_window_policy.h",
+       "policies/sustained_memory_pressure_evaluator.h",
+       "policies/urgent_page_discarding_policy.h",
+       "priority/side_panel_loading_voter.h",
+@@ -214,9 +216,11 @@ source_set("impl") {
+     sources += [
+       "metrics/metrics_provider_desktop.cc",
+       "policies/active_tab_limit_policy.cc",
++      "policies/background_gpu_policy.cc",
+       "policies/freezing_opt_out_checker.cc",
+       "policies/memory_saver_memory_coordinator_policy.cc",
+       "policies/memory_saver_mode_policy.cc",
++      "policies/minimized_window_policy.cc",
+       "policies/sustained_memory_pressure_evaluator.cc",
+       "policies/urgent_page_discarding_policy.cc",
+       "priority/side_panel_loading_voter.cc",
+@@ -401,7 +405,9 @@ source_set("unit_tests") {
+       "persistence/site_data/unittest_utils.cc",
+       "persistence/site_data/unittest_utils.h",
+       "policies/active_tab_limit_policy_unittest.cc",
++      "policies/background_gpu_policy_unittest.cc",
+       "policies/memory_saver_mode_policy_unittest.cc",
++      "policies/minimized_window_policy_unittest.cc",
+       "policies/page_discarding_helper_unittest.cc",
+       "policies/transient_keep_alive_policy_unittest.cc",
+       "policies/urgent_page_discarding_policy_unittest.cc",
+diff --git a/chrome/browser/performance_manager/chrome_browser_main_extra_parts_performance_manager.cc b/chrome/browser/performance_manager/chrome_browser_main_extra_parts_performance_manager.cc
+index df5f4b3da7..e60381763f 100644
+--- a/chrome/browser/performance_manager/chrome_browser_main_extra_parts_performance_manager.cc
++++ b/chrome/browser/performance_manager/chrome_browser_main_extra_parts_performance_manager.cc
+@@ -86,6 +86,8 @@
+ #include "chrome/browser/performance_manager/policies/swap_pressure_discarding_policy_android.h"
+ #else
+ #include "chrome/browser/performance_manager/policies/active_tab_limit_policy.h"
++#include "chrome/browser/performance_manager/policies/background_gpu_policy.h"
++#include "chrome/browser/performance_manager/policies/minimized_window_policy.h"
+ #include "chrome/browser/performance_manager/policies/memory_saver_mode_policy.h"
+ #include "chrome/browser/performance_manager/policies/urgent_page_discarding_policy.h"
+ #include "chrome/browser/performance_manager/public/user_tuning/battery_saver_mode_manager.h"
+@@ -240,6 +242,10 @@ void ChromeBrowserMainExtraPartsPerformanceManager::CreatePoliciesAndDecorators(
+       std::make_unique<performance_manager::policies::MemorySaverModePolicy>());
+   graph->PassToGraph(
+       std::make_unique<performance_manager::policies::ActiveTabLimitPolicy>());
++  graph->PassToGraph(
++      std::make_unique<performance_manager::policies::MinimizedWindowPolicy>());
++  graph->PassToGraph(
++      std::make_unique<performance_manager::policies::BackgroundGpuPolicy>());
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+diff --git a/chrome/browser/performance_manager/policies/active_tab_limit_policy.cc b/chrome/browser/performance_manager/policies/active_tab_limit_policy.cc
+index 2da9f41898..4a6714167f 100644
+--- a/chrome/browser/performance_manager/policies/active_tab_limit_policy.cc
++++ b/chrome/browser/performance_manager/policies/active_tab_limit_policy.cc
+@@ -67,6 +67,12 @@ bool ActiveTabLimitPolicy::IsAtLimit() const {
+   return num_active >= limit_;
+ }
+ 
++void ActiveTabLimitPolicy::WillPreloadTab() {
++  postponed_until_ = base::TimeTicks::Now() + kPreloadTime;
++  timer_.Stop();
++  ScheduleEnforce(kPreloadTime);
++}
++
+ void ActiveTabLimitPolicy::OnIsVisibleChanged(const PageNode* page_node) {
+   ScheduleEnforce(kEnforceDelay);
+ }
+@@ -100,6 +106,7 @@ void ActiveTabLimitPolicy::ScheduleEnforce(base::TimeDelta delay) {
+   if (limit_ == 0) {
+     return;
+   }
++  delay = std::max(delay, postponed_until_ - base::TimeTicks::Now());
+   // Don't push back a timer that fires soon enough, otherwise a steady stream
+   // of changes could postpone enforcement forever.
+   if (timer_.IsRunning() && timer_.GetCurrentDelay() <= delay) {
+diff --git a/chrome/browser/performance_manager/policies/active_tab_limit_policy.h b/chrome/browser/performance_manager/policies/active_tab_limit_policy.h
+index 79dc42cee9..defdc0cad8 100644
+--- a/chrome/browser/performance_manager/policies/active_tab_limit_policy.h
++++ b/chrome/browser/performance_manager/policies/active_tab_limit_policy.h
+@@ -31,6 +31,8 @@ class ActiveTabLimitPolicy : public GraphOwned,
+   // Delay before trying again when protected tabs kept the count above the
+   // limit. Protection may end at any time, e.g. when audio stops.
+   static constexpr base::TimeDelta kRetryDelay = base::Seconds(30);
++  // How long a tab that was loaded ahead of time may exceed the limit.
++  static constexpr base::TimeDelta kPreloadTime = base::Seconds(10);
+ 
+   ActiveTabLimitPolicy();
+   ~ActiveTabLimitPolicy() override;
+@@ -44,6 +46,11 @@ class ActiveTabLimitPolicy : public GraphOwned,
+   // Returns true if loading one more tab would exceed the limit.
+   bool IsAtLimit() const;
+ 
++  // Must be called before loading an inactive tab which the user may be about
++  // to open. Postpones enforcing the limit, which would discard it right away,
++  // since it's the least recently used tab.
++  void WillPreloadTab();
++
+   // PageNodeObserver:
+   void OnIsVisibleChanged(const PageNode* page_node) override;
+   void OnMainFrameDocumentChanged(const PageNode* page_node) override;
+@@ -62,6 +69,8 @@ class ActiveTabLimitPolicy : public GraphOwned,
+ 
+   int limit_ = 0;
+   base::OneShotTimer timer_;
++  // The limit isn't enforced before this time.
++  base::TimeTicks postponed_until_;
+ };
+ 
+ }  // namespace performance_manager::policies
+diff --git a/chrome/browser/performance_manager/policies/active_tab_limit_policy_unittest.cc b/chrome/browser/performance_manager/policies/active_tab_limit_policy_unittest.cc
+index 342241f230..0da4a940c5 100644
+--- a/chrome/browser/performance_manager/policies/active_tab_limit_policy_unittest.cc
++++ b/chrome/browser/performance_manager/policies/active_tab_limit_policy_unittest.cc
+@@ -95,6 +95,20 @@ TEST_F(ActiveTabLimitPolicyTest, DiscardsLeastRecentlyUsed) {
+   SetLimitAndWait(2);
+ }
+ 
++TEST_F(ActiveTabLimitPolicyTest, KeepsPreloadedTabForAWhile) {
++  AddTab();
++  AddTab();
++  policy_->SetLimit(2);
++  policy_->WillPreloadTab();
++  task_env().FastForwardBy(ActiveTabLimitPolicy::kPreloadTime -
++                           base::Seconds(1));
++  ::testing::Mock::VerifyAndClearExpectations(discarder());
++
++  ExpectDiscard(page_node());
++  task_env().FastForwardBy(base::Seconds(1));
++  ::testing::Mock::VerifyAndClearExpectations(discarder());
++}
++
+ TEST_F(ActiveTabLimitPolicyTest, SkipsTabKeptActive) {
+   PageNodeImpl* const second = AddTab();
+   AddTab();
+diff --git a/chrome/browser/performance_manager/policies/background_gpu_policy.cc b/chrome/browser/performance_manager/policies/background_gpu_policy.cc
+new file mode 100644
+index 0000000000..89d77a893b
+--- /dev/null
++++ b/chrome/browser/performance_manager/policies/background_gpu_policy.cc
+@@ -0,0 +1,83 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/performance_manager/policies/background_gpu_policy.h"
++
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "content/public/browser/gpu_utils.h"
++
++namespace performance_manager::policies {
++
++BackgroundGpuPolicy::BackgroundGpuPolicy()
++    : BackgroundGpuPolicy(
++          base::BindRepeating(&content::SetGpuProcessBackgrounded)) {}
++
++BackgroundGpuPolicy::BackgroundGpuPolicy(
++    SetBackgroundedCallback set_backgrounded)
++    : set_backgrounded_(std::move(set_backgrounded)) {}
++
++BackgroundGpuPolicy::~BackgroundGpuPolicy() = default;
++
++void BackgroundGpuPolicy::OnPageNodeRemoved(const PageNode* page_node) {
++  Update();
++}
++
++void BackgroundGpuPolicy::OnTypeChanged(const PageNode* page_node,
++                                        PageType previous_type) {
++  // A tab in the foreground is visible from the start, before it's known to be
++  // a tab, so there is no OnIsVisibleChanged() for it.
++  Update();
++}
++
++void BackgroundGpuPolicy::OnIsVisibleChanged(const PageNode* page_node) {
++  Update();
++}
++
++void BackgroundGpuPolicy::OnHasPictureInPictureChanged(
++    const PageNode* page_node) {
++  Update();
++}
++
++void BackgroundGpuPolicy::OnPassedToGraph(Graph* graph) {
++  graph->AddPageNodeObserver(this);
++}
++
++void BackgroundGpuPolicy::OnTakenFromGraph(Graph* graph) {
++  timer_.Stop();
++  graph->RemovePageNodeObserver(this);
++}
++
++bool BackgroundGpuPolicy::IsAnyPageVisible() const {
++  for (const PageNode* page_node : GetOwningGraph()->GetAllPageNodes()) {
++    // Extensions' background pages can count as visible, so only look at tabs.
++    if (page_node->GetType() == PageType::kTab &&
++        (page_node->IsVisible() || page_node->HasPictureInPicture())) {
++      return true;
++    }
++  }
++  return false;
++}
++
++void BackgroundGpuPolicy::Update() {
++  if (IsAnyPageVisible()) {
++    timer_.Stop();
++    SetBackgrounded(false);
++  } else if (!backgrounded_ && !timer_.IsRunning()) {
++    timer_.Start(FROM_HERE, kDelay,
++                 base::BindOnce(&BackgroundGpuPolicy::SetBackgrounded,
++                                base::Unretained(this), true));
++  }
++}
++
++void BackgroundGpuPolicy::SetBackgrounded(bool backgrounded) {
++  if (backgrounded_ != backgrounded) {
++    backgrounded_ = backgrounded;
++    set_backgrounded_.Run(backgrounded);
++  }
++}
++
++}  // namespace performance_manager::policies
+diff --git a/chrome/browser/performance_manager/policies/background_gpu_policy.h b/chrome/browser/performance_manager/policies/background_gpu_policy.h
+new file mode 100644
+index 0000000000..f1e88baf23
+--- /dev/null
++++ b/chrome/browser/performance_manager/policies/background_gpu_policy.h
+@@ -0,0 +1,53 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_BACKGROUND_GPU_POLICY_H_
++#define CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_BACKGROUND_GPU_POLICY_H_
++
++#include "base/functional/callback.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "components/performance_manager/public/graph/graph.h"
++#include "components/performance_manager/public/graph/page_node.h"
++
++namespace performance_manager::policies {
++
++// Makes the graphics process release its caches while no page can be seen, such
++// as when all windows are minimized or covered. Chromium only does this on
++// Android.
++class BackgroundGpuPolicy : public GraphOwned, public PageNodeObserver {
++ public:
++  // How long all pages must be hidden. The caches are filled again afterwards,
++  // so releasing them for a short moment isn't worth it.
++  static constexpr base::TimeDelta kDelay = base::Seconds(10);
++
++  using SetBackgroundedCallback = base::RepeatingCallback<void(bool)>;
++
++  BackgroundGpuPolicy();
++  explicit BackgroundGpuPolicy(SetBackgroundedCallback set_backgrounded);
++  ~BackgroundGpuPolicy() override;
++
++  // PageNodeObserver:
++  void OnPageNodeRemoved(const PageNode* page_node) override;
++  void OnTypeChanged(const PageNode* page_node, PageType previous_type) override;
++  void OnIsVisibleChanged(const PageNode* page_node) override;
++  void OnHasPictureInPictureChanged(const PageNode* page_node) override;
++
++  // GraphOwned:
++  void OnPassedToGraph(Graph* graph) override;
++  void OnTakenFromGraph(Graph* graph) override;
++
++ private:
++  bool IsAnyPageVisible() const;
++  void Update();
++  void SetBackgrounded(bool backgrounded);
++
++  const SetBackgroundedCallback set_backgrounded_;
++  bool backgrounded_ = false;
++  base::OneShotTimer timer_;
++};
++
++}  // namespace performance_manager::policies
++
++#endif  // CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_BACKGROUND_GPU_POLICY_H_
+diff --git a/chrome/browser/performance_manager/policies/background_gpu_policy_unittest.cc b/chrome/browser/performance_manager/policies/background_gpu_policy_unittest.cc
+new file mode 100644
+index 0000000000..dbd46d93db
+--- /dev/null
++++ b/chrome/browser/performance_manager/policies/background_gpu_policy_unittest.cc
+@@ -0,0 +1,94 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/performance_manager/policies/background_gpu_policy.h"
++
++#include <memory>
++#include <vector>
++
++#include "base/test/bind.h"
++#include "components/performance_manager/graph/page_node_impl.h"
++#include "components/performance_manager/test_support/graph_test_harness.h"
++#include "testing/gmock/include/gmock/gmock.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace performance_manager::policies {
++
++using ::testing::ElementsAre;
++using ::testing::IsEmpty;
++
++class BackgroundGpuPolicyTest : public GraphTestHarness {
++ public:
++  void SetUp() override {
++    GraphTestHarness::SetUp();
++    graph()->PassToGraph(std::make_unique<BackgroundGpuPolicy>(
++        base::BindLambdaForTesting(
++            [this](bool backgrounded) { changes_.push_back(backgrounded); })));
++    page_ = CreateNode<PageNodeImpl>();
++    page_->SetType(PageType::kTab);
++    page_->SetIsVisible(true);
++  }
++
++  void TearDown() override {
++    page_.reset();
++    GraphTestHarness::TearDown();
++  }
++
++ protected:
++  TestNodeWrapper<PageNodeImpl> page_;
++  std::vector<bool> changes_;
++};
++
++TEST_F(BackgroundGpuPolicyTest, FollowsVisibility) {
++  page_->SetIsVisible(false);
++  task_env().FastForwardBy(BackgroundGpuPolicy::kDelay - base::Seconds(1));
++  EXPECT_THAT(changes_, IsEmpty());
++  task_env().FastForwardBy(base::Seconds(1));
++  EXPECT_THAT(changes_, ElementsAre(true));
++  page_->SetIsVisible(true);
++  EXPECT_THAT(changes_, ElementsAre(true, false));
++}
++
++TEST_F(BackgroundGpuPolicyTest, IgnoresShortMoments) {
++  page_->SetIsVisible(false);
++  task_env().FastForwardBy(BackgroundGpuPolicy::kDelay / 2);
++  page_->SetIsVisible(true);
++  task_env().FastForwardBy(2 * BackgroundGpuPolicy::kDelay);
++  EXPECT_THAT(changes_, IsEmpty());
++}
++
++TEST_F(BackgroundGpuPolicyTest, PictureInPictureIsVisible) {
++  page_->SetHasPictureInPicture(true);
++  page_->SetIsVisible(false);
++  task_env().FastForwardBy(2 * BackgroundGpuPolicy::kDelay);
++  EXPECT_THAT(changes_, IsEmpty());
++}
++
++// A tab in the foreground is created visible and becomes a tab afterwards.
++TEST_F(BackgroundGpuPolicyTest, NoticesNewVisibleTab) {
++  const auto create_visible_page = [this] {
++    return CreateNode<PageNodeImpl>(
++        /*web_contents=*/nullptr,
++        /*browser_context_id=*/base::UnguessableToken(), GURL(),
++        PagePropertyFlags{PagePropertyFlag::kIsVisible});
++  };
++
++  // While the timer is running.
++  page_->SetIsVisible(false);
++  task_env().FastForwardBy(BackgroundGpuPolicy::kDelay / 2);
++  auto second_page = create_visible_page();
++  second_page->SetType(PageType::kTab);
++  task_env().FastForwardBy(2 * BackgroundGpuPolicy::kDelay);
++  EXPECT_THAT(changes_, IsEmpty());
++
++  // After the caches were released.
++  second_page->SetIsVisible(false);
++  task_env().FastForwardBy(BackgroundGpuPolicy::kDelay);
++  EXPECT_THAT(changes_, ElementsAre(true));
++  auto third_page = create_visible_page();
++  third_page->SetType(PageType::kTab);
++  EXPECT_THAT(changes_, ElementsAre(true, false));
++}
++
++}  // namespace performance_manager::policies
+diff --git a/chrome/browser/performance_manager/policies/minimized_window_policy.cc b/chrome/browser/performance_manager/policies/minimized_window_policy.cc
+new file mode 100644
+index 0000000000..6a77108838
+--- /dev/null
++++ b/chrome/browser/performance_manager/policies/minimized_window_policy.cc
+@@ -0,0 +1,150 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/performance_manager/policies/minimized_window_policy.h"
++
++#include <utility>
++#include <vector>
++
++#include "base/check.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "chrome/browser/performance_manager/policies/cannot_discard_reason.h"
++#include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
++#include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"  // nogncheck crbug.com/40147906
++#include "components/performance_manager/public/decorators/page_live_state_decorator.h"
++#include "components/split_tabs/split_tab_id.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/base_window.h"
++
++namespace performance_manager::policies {
++
++namespace {
++
++MinimizedWindowPolicy* g_minimized_window_policy = nullptr;
++
++// Returns true for a tab in a minimized window that isn't the current tab, or
++// next to it in a split view, and doesn't play a video.
++bool IsUnusedTabInMinimizedWindow(const PageNode* page_node) {
++  content::WebContents* contents = page_node->GetWebContents().get();
++  tabs::TabInterface* tab =
++      contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
++  BrowserWindowInterface* browser =
++      tab ? tab->GetBrowserWindowInterface() : nullptr;
++  if (!browser || !browser->GetWindow() ||
++      !browser->GetWindow()->IsMinimized()) {
++    return false;
++  }
++  tabs::TabInterface* current = browser->GetActiveTabInterface();
++  if (!current || tab == current ||
++      (tab->IsSplit() && tab->GetSplit() == current->GetSplit())) {
++    return false;
++  }
++  return contents->GetCurrentlyPlayingVideoCount() == 0;
++}
++
++}  // namespace
++
++MinimizedWindowPolicy::MinimizedWindowPolicy()
++    : MinimizedWindowPolicy(
++          base::BindRepeating(&IsUnusedTabInMinimizedWindow)) {}
++
++MinimizedWindowPolicy::MinimizedWindowPolicy(IsCandidateCallback is_candidate)
++    : is_candidate_(std::move(is_candidate)) {
++  CHECK(!g_minimized_window_policy);
++  g_minimized_window_policy = this;
++}
++
++MinimizedWindowPolicy::~MinimizedWindowPolicy() {
++  CHECK_EQ(this, g_minimized_window_policy);
++  g_minimized_window_policy = nullptr;
++}
++
++// static
++MinimizedWindowPolicy* MinimizedWindowPolicy::GetInstance() {
++  return g_minimized_window_policy;
++}
++
++void MinimizedWindowPolicy::SetEnabled(bool enabled) {
++  enabled_ = enabled;
++  if (enabled_) {
++    Schedule(kDelay);
++  } else {
++    timer_.Stop();
++  }
++}
++
++void MinimizedWindowPolicy::OnIsVisibleChanged(const PageNode* page_node) {
++  // Minimizing a window hides its current tab.
++  if (!page_node->IsVisible()) {
++    Schedule(kDelay);
++  }
++}
++
++void MinimizedWindowPolicy::OnIsAudibleChanged(const PageNode* page_node) {
++  // A tab stays protected for a while after it went silent, for example between
++  // two songs.
++  if (!page_node->IsAudible()) {
++    Schedule(kTabAudioProtectionTime + kDelay);
++  }
++}
++
++void MinimizedWindowPolicy::OnHasPictureInPictureChanged(
++    const PageNode* page_node) {
++  if (!page_node->HasPictureInPicture()) {
++    Schedule(kDelay);
++  }
++}
++
++void MinimizedWindowPolicy::OnPassedToGraph(Graph* graph) {
++  graph->AddPageNodeObserver(this);
++}
++
++void MinimizedWindowPolicy::OnTakenFromGraph(Graph* graph) {
++  timer_.Stop();
++  graph->RemovePageNodeObserver(this);
++}
++
++void MinimizedWindowPolicy::Schedule(base::TimeDelta delay) {
++  if (enabled_) {
++    // Restarts the timer, so that a window minimized just now gets the whole
++    // delay.
++    timer_.Start(FROM_HERE, delay,
++                 base::BindOnce(&MinimizedWindowPolicy::DiscardTabs,
++                                base::Unretained(this)));
++  }
++}
++
++void MinimizedWindowPolicy::DiscardTabs() {
++  // See ActiveTabLimitPolicy::Enforce() for why this is URGENT.
++  constexpr auto kReason = DiscardEligibilityPolicy::DiscardReason::URGENT;
++
++  auto* eligibility_policy =
++      DiscardEligibilityPolicy::GetFromGraph(GetOwningGraph());
++  CHECK(eligibility_policy);
++
++  std::vector<const PageNode*> pages;
++  for (const PageNode* page_node : GetOwningGraph()->GetAllPageNodes()) {
++    const auto* live_state =
++        PageLiveStateDecorator::Data::FromPageNode(page_node);
++    if (page_node->IsVisible() || !page_node->GetPrimaryMainFrameNode() ||
++        (live_state && live_state->IsDiscarded()) ||
++        !is_candidate_.Run(page_node)) {
++      continue;
++    }
++    if (eligibility_policy->CanDiscard(page_node, kReason,
++                                       /*ignore_recent_visibility=*/true) ==
++        CanDiscardResult::kEligible) {
++      pages.push_back(page_node);
++    }
++  }
++  if (!pages.empty()) {
++    PageDiscardingHelper::GetFromGraph(GetOwningGraph())
++        ->ImmediatelyDiscardMultiplePages(pages, kReason);
++  }
++}
++
++}  // namespace performance_manager::policies
+diff --git a/chrome/browser/performance_manager/policies/minimized_window_policy.h b/chrome/browser/performance_manager/policies/minimized_window_policy.h
+new file mode 100644
+index 0000000000..974fc5d4d0
+--- /dev/null
++++ b/chrome/browser/performance_manager/policies/minimized_window_policy.h
+@@ -0,0 +1,59 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_MINIMIZED_WINDOW_POLICY_H_
++#define CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_MINIMIZED_WINDOW_POLICY_H_
++
++#include "base/functional/callback.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "components/performance_manager/public/graph/graph.h"
++#include "components/performance_manager/public/graph/page_node.h"
++
++namespace performance_manager::policies {
++
++// Discards the tabs of windows that stay minimized, except for the current tab
++// and the tabs that play something. Tabs which are never discarded otherwise
++// (pinned, in a call, holding unsaved form input, marked "keep always
++// active"...) are kept here too.
++class MinimizedWindowPolicy : public GraphOwned, public PageNodeObserver {
++ public:
++  // How long a window must be minimized, so that hiding it for a moment
++  // doesn't cost a reload of every tab.
++  static constexpr base::TimeDelta kDelay = base::Seconds(30);
++
++  // Returns true if the page may be discarded because of its window. Replaced
++  // in tests, where there are no windows.
++  using IsCandidateCallback = base::RepeatingCallback<bool(const PageNode*)>;
++
++  MinimizedWindowPolicy();
++  explicit MinimizedWindowPolicy(IsCandidateCallback is_candidate);
++  ~MinimizedWindowPolicy() override;
++
++  // Returns the instance, or nullptr if there is none.
++  static MinimizedWindowPolicy* GetInstance();
++
++  void SetEnabled(bool enabled);
++
++  // PageNodeObserver:
++  void OnIsVisibleChanged(const PageNode* page_node) override;
++  void OnIsAudibleChanged(const PageNode* page_node) override;
++  void OnHasPictureInPictureChanged(const PageNode* page_node) override;
++
++  // GraphOwned:
++  void OnPassedToGraph(Graph* graph) override;
++  void OnTakenFromGraph(Graph* graph) override;
++
++ private:
++  void Schedule(base::TimeDelta delay);
++  void DiscardTabs();
++
++  const IsCandidateCallback is_candidate_;
++  bool enabled_ = false;
++  base::OneShotTimer timer_;
++};
++
++}  // namespace performance_manager::policies
++
++#endif  // CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_MINIMIZED_WINDOW_POLICY_H_
+diff --git a/chrome/browser/performance_manager/policies/minimized_window_policy_unittest.cc b/chrome/browser/performance_manager/policies/minimized_window_policy_unittest.cc
+new file mode 100644
+index 0000000000..0bef40a098
+--- /dev/null
++++ b/chrome/browser/performance_manager/policies/minimized_window_policy_unittest.cc
+@@ -0,0 +1,83 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/performance_manager/policies/minimized_window_policy.h"
++
++#include <memory>
++#include <set>
++
++#include "base/memory/raw_ptr.h"
++#include "base/test/bind.h"
++#include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
++#include "chrome/browser/performance_manager/test_support/page_discarding_utils.h"
++
++namespace performance_manager::policies {
++
++class MinimizedWindowPolicyTest
++    : public testing::GraphTestHarnessWithMockDiscarder {
++ public:
++  void SetUp() override {
++    testing::GraphTestHarnessWithMockDiscarder::SetUp();
++    DiscardEligibilityPolicy::GetFromGraph(graph())
++        ->SetNoDiscardPatternsForProfile(
++            static_cast<PageNode*>(page_node())->GetBrowserContextID(), {});
++    auto policy = std::make_unique<MinimizedWindowPolicy>(
++        base::BindLambdaForTesting(
++            [this](const PageNode*) { return is_candidate_; }));
++    policy_ = policy.get();
++    graph()->PassToGraph(std::move(policy));
++  }
++
++  void TearDown() override {
++    policy_ = nullptr;
++    testing::GraphTestHarnessWithMockDiscarder::TearDown();
++  }
++
++ protected:
++  void ExpectDiscard() {
++    EXPECT_CALL(*discarder(), DiscardPageNodeImpl(page_node()))
++        .WillOnce(::testing::Return(true));
++  }
++
++  // The discarder is strict, so an unexpected discard fails the test.
++  void Wait(base::TimeDelta delay) {
++    task_env().FastForwardBy(delay);
++    ::testing::Mock::VerifyAndClearExpectations(discarder());
++  }
++
++  bool is_candidate_ = true;
++  raw_ptr<MinimizedWindowPolicy> policy_ = nullptr;
++};
++
++TEST_F(MinimizedWindowPolicyTest, DiscardsAfterDelay) {
++  policy_->SetEnabled(true);
++  Wait(MinimizedWindowPolicy::kDelay - base::Seconds(1));
++  ExpectDiscard();
++  Wait(base::Seconds(1));
++}
++
++TEST_F(MinimizedWindowPolicyTest, DoesNothingWhenDisabled) {
++  policy_->SetEnabled(true);
++  policy_->SetEnabled(false);
++  Wait(2 * MinimizedWindowPolicy::kDelay);
++}
++
++TEST_F(MinimizedWindowPolicyTest, KeepsOtherTabs) {
++  is_candidate_ = false;
++  policy_->SetEnabled(true);
++  Wait(2 * MinimizedWindowPolicy::kDelay);
++}
++
++TEST_F(MinimizedWindowPolicyTest, KeepsMusicUntilItStops) {
++  page_node()->SetIsAudible(true);
++  policy_->SetEnabled(true);
++  Wait(base::Minutes(10));
++
++  page_node()->SetIsAudible(false);
++  Wait(kTabAudioProtectionTime);
++  ExpectDiscard();
++  Wait(MinimizedWindowPolicy::kDelay);
++}
++
++}  // namespace performance_manager::policies
+diff --git a/chrome/browser/performance_manager/public/user_tuning/user_performance_tuning_manager.h b/chrome/browser/performance_manager/public/user_tuning/user_performance_tuning_manager.h
+index a7ed5f8f25..c1e08d3769 100644
+--- a/chrome/browser/performance_manager/public/user_tuning/user_performance_tuning_manager.h
++++ b/chrome/browser/performance_manager/public/user_tuning/user_performance_tuning_manager.h
+@@ -180,6 +180,7 @@ class UserPerformanceTuningManager {
+ 
+   void UpdateTabFreezingState();
+   void UpdateActiveTabLimit();
++  void UpdateDiscardWhenMinimized();
+   void OnTabFreezingPrefChanged();
+ 
+   void NotifyTabCountThresholdReached();
+diff --git a/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc b/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc
+index 250729d4fb..8a991dbbdc 100644
+--- a/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc
++++ b/chrome/browser/performance_manager/user_tuning/user_performance_tuning_manager.cc
+@@ -17,6 +17,7 @@
+ #include "base/values.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/performance_manager/policies/active_tab_limit_policy.h"
++#include "chrome/browser/performance_manager/policies/minimized_window_policy.h"
+ #include "chrome/browser/performance_manager/policies/memory_saver_mode_policy.h"
+ #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
+ #include "chrome/browser/performance_manager/user_tuning/user_performance_tuning_notifier.h"
+@@ -266,6 +267,21 @@ void UserPerformanceTuningManager::Start() {
+                           base::Unretained(this)));
+   // Make sure the initial state of the pref is passed on to the policy.
+   UpdateActiveTabLimit();
++
++  pref_change_registrar_.Add(
++      prefs::kDiscardWhenMinimized,
++      base::BindRepeating(
++          &UserPerformanceTuningManager::UpdateDiscardWhenMinimized,
++          base::Unretained(this)));
++  UpdateDiscardWhenMinimized();
++}
++
++void UserPerformanceTuningManager::UpdateDiscardWhenMinimized() {
++  // The policy doesn't exist in some tests.
++  if (auto* policy = policies::MinimizedWindowPolicy::GetInstance()) {
++    policy->SetEnabled(
++        pref_change_registrar_.prefs()->GetBoolean(prefs::kDiscardWhenMinimized));
++  }
+ }
+ 
+ void UserPerformanceTuningManager::UpdateActiveTabLimit() {
+diff --git a/chrome/browser/resource_coordinator/BUILD.gn b/chrome/browser/resource_coordinator/BUILD.gn
+index f324c915c4..f6544d0720 100644
+--- a/chrome/browser/resource_coordinator/BUILD.gn
++++ b/chrome/browser/resource_coordinator/BUILD.gn
+@@ -128,6 +128,7 @@ source_set("impl") {
+       "//chrome/browser/permissions",
+       "//chrome/browser/sessions",
+       "//chrome/browser/ui:browser_window_header",
++      "//chrome/browser/ui:tab_ui_helper",
+       "//chrome/browser/ui/browser_window",
+       "//chrome/browser/ui/tab_contents",
+       "//chrome/browser/ui/tabs:tab_strip",
+diff --git a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+index 3416296524..6a0d1770f7 100644
+--- a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
++++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+@@ -31,6 +31,7 @@
+ #include "chrome/browser/resource_coordinator/time.h"
+ #include "chrome/browser/resource_coordinator/utils.h"
+ #include "chrome/browser/ui/recently_audible_helper.h"
++#include "chrome/browser/ui/tab_ui_helper.h"
+ #include "chrome/browser/ui/tabs/tab_change_type.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/web_applications/web_app_tab_helper.h"
+@@ -39,6 +40,7 @@
+ #include "components/performance_manager/public/features.h"
+ #include "components/performance_manager/public/mojom/lifecycle.mojom.h"
+ #include "components/permissions/permission_manager.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/web_contents.h"
+@@ -265,6 +267,13 @@ void TabLifecycleUnitSource::TabLifecycleUnit::SetAutoDiscardable(
+ 
+   performance_manager::PageLiveStateDecorator::SetIsAutoDiscardable(
+       web_contents(), auto_discardable_);
++
++  // The tab shows whether it is always kept active.
++  tabs::TabInterface* const tab =
++      tabs::TabInterface::MaybeGetFromContents(web_contents());
++  if (TabUIHelper* const helper = tab ? TabUIHelper::From(tab) : nullptr) {
++    helper->OnKeepActiveChanged();
++  }
+ }
+ 
+ void TabLifecycleUnitSource::TabLifecycleUnit::FinishDiscard(
+diff --git a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
+index 8755288ddf..2f808750ea 100644
+--- a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
++++ b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
+@@ -213,6 +213,11 @@ export function getHtml(this: SettingsAppearancePageElement) {
+     `}
+ 
+ 
++    <settings-toggle-button class="hr" id="tabIslands"
++        pref-key="tab_islands.enabled" label="$i18n{tabIslands}"
++        sub-label="$i18n{tabIslandsDescription}">
++    </settings-toggle-button>
++
+     <settings-toggle-button class="hr" id="showSavedTabGroups"
+         pref-key="bookmark_bar.show_tab_groups"
+         label="$i18n{showTabGroupsInBookmarksBar}"
+diff --git a/chrome/browser/resources/settings/performance_page/memory_page.html.ts b/chrome/browser/resources/settings/performance_page/memory_page.html.ts
+index 4f1079f582..7b2311a238 100644
+--- a/chrome/browser/resources/settings/performance_page/memory_page.html.ts
++++ b/chrome/browser/resources/settings/performance_page/memory_page.html.ts
+@@ -24,6 +24,11 @@ export function getHtml(this: SettingsMemoryPageElement) {
+         .menuOptions="${this.activeTabLimitOptions_}">
+     </settings-dropdown-menu>
+   </div>
++  <settings-toggle-button id="discardWhenMinimized" class="hr"
++      pref-key="performance_tuning.discard_when_minimized"
++      label="$i18n{discardWhenMinimizedLabel}"
++      sub-label="$i18n{discardWhenMinimizedDescription}">
++  </settings-toggle-button>
+   <settings-toggle-button id="toggleButton" class="hr"
+       @change="${this.onMemorySaverModeChange_}"
+       pref-key="performance_tuning.high_efficiency_mode.state"
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+index 8efc130eb6..16857b96d7 100644
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -111,6 +111,7 @@ if (!is_android) {
+       "//chrome/browser/ui/navigator",
+       "//chrome/browser/ui/tabs:tab_enums",
+       "//chrome/browser/ui/tabs:tab_strip",
++      "//chrome/browser/ui/tabs/saved_tab_groups",
+       "//chrome/browser/ui/web_applications",
+       "//chrome/browser/ui/window_feature_controller",
+       "//chrome/common",
+@@ -241,6 +242,7 @@ if (!is_android) {
+       "//chrome/app:generated_resources",
+       "//chrome/browser/favicon",
+       "//chrome/browser/profiles:profile",
++      "//chrome/browser/resource_coordinator",
+       "//chrome/browser/resource_coordinator:mojo_bindings",
+       "//chrome/browser/search",
+       "//chrome/browser/sessions",
+diff --git a/chrome/browser/ui/browser_live_tab_context.cc b/chrome/browser/ui/browser_live_tab_context.cc
+index cfca5cf128..28ec9ec4cb 100644
+--- a/chrome/browser/ui/browser_live_tab_context.cc
++++ b/chrome/browser/ui/browser_live_tab_context.cc
+@@ -35,6 +35,7 @@
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+ #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
++#include "chrome/browser/ui/tabs/saved_tab_groups/tab_islands.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_selection_state.h"
+@@ -381,6 +382,14 @@ sessions::LiveTab* BrowserLiveTabContext::AddRestoredTab(
+     group_id = tab.ephemeral_group;
+   }
+   std::optional<base::Uuid> saved_group_id = tab.saved_group_id;
++  const bool was_in_removed_island =
++      saved_group_id.has_value() &&
++      tab_groups::WasTabIsland(&profile_.get(), saved_group_id.value()) &&
++      !tab_group_service->GetGroup(saved_group_id.value()).has_value();
++  if (was_in_removed_island && !is_restoring_group_or_window) {
++    // Don't bring an island back for a single tab.
++    group_id = std::nullopt;
++  }
+   content::WebContents* web_contents = nullptr;
+ 
+   BrowserWindowInterface* const browser = &*browser_;
+@@ -409,6 +418,9 @@ sessions::LiveTab* BrowserLiveTabContext::AddRestoredTab(
+       tab_group_service->SaveGroup(
+           tab_groups::SavedTabGroupUtils::CreateSavedTabGroupFromLocalId(
+               tab.group.value()));
++      if (was_in_removed_island) {
++        tab_groups::MarkAsTabIsland(&profile_.get(), group_id.value());
++      }
+     }
+   } else {
+     std::optional<tab_groups::SavedTabGroup> saved_group =
+diff --git a/chrome/browser/ui/browser_tabstrip.cc b/chrome/browser/ui/browser_tabstrip.cc
+index 351ef28f48..bc21b4b2ba 100644
+--- a/chrome/browser/ui/browser_tabstrip.cc
++++ b/chrome/browser/ui/browser_tabstrip.cc
+@@ -11,6 +11,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
++#include "chrome/browser/ui/tabs/saved_tab_groups/tab_islands.h"
+ #include "chrome/browser/ui/tabs/tab_close_types_data.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -127,6 +128,7 @@ content::WebContents* AddWebContents(
+   ConfigureTabGroupForNavigation(&params);
+ 
+   Navigate(&params);
++  MaybeCreateTabIslandForNavigation(params);
+   return params.navigated_or_inserted_contents;
+ }
+ 
+@@ -189,4 +191,21 @@ void ConfigureTabGroupForNavigation(NavigateParams* nav_params) {
+   }
+ }
+ 
++void MaybeCreateTabIslandForNavigation(const NavigateParams& nav_params) {
++  if (!nav_params.browser ||
++      nav_params.browser->GetType() !=
++          BrowserWindowInterface::Type::TYPE_NORMAL ||
++      ui::PageTransitionCoreTypeIs(nav_params.transition,
++                                   ui::PAGE_TRANSITION_AUTO_BOOKMARK) ||
++      (nav_params.disposition !=
++           ui::mojom::WindowOpenDisposition::kNewForegroundTab &&
++       nav_params.disposition !=
++           ui::mojom::WindowOpenDisposition::kNewBackgroundTab)) {
++    return;
++  }
++  tab_groups::MaybeCreateTabIsland(nav_params.browser->GetTabStripModel(),
++                                   nav_params.source_contents,
++                                   nav_params.navigated_or_inserted_contents);
++}
++
+ }  // namespace chrome
+diff --git a/chrome/browser/ui/browser_tabstrip.h b/chrome/browser/ui/browser_tabstrip.h
+index 3c339ec5dc..10932cb9b1 100644
+--- a/chrome/browser/ui/browser_tabstrip.h
++++ b/chrome/browser/ui/browser_tabstrip.h
+@@ -87,8 +87,9 @@ void CloseWebContents(BrowserWindowInterface* browser,
+ // applicable.
+ void ConfigureTabGroupForNavigation(NavigateParams* nav_params);
+ 
+-// Decides whether or not to create a new tab group.
+-bool ShouldAutoCreateGroupForNavigation(NavigateParams* nav_params);
++// Groups the tab that Navigate() opened for `nav_params` with the page it was
++// opened from, if tab islands are on. Call after Navigate().
++void MaybeCreateTabIslandForNavigation(const NavigateParams& nav_params);
+ 
+ // Returns the new tab URL for `browser`.
+ GURL GetNewTabURL(const BrowserWindowInterface* browser);
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+index f36f7bd328..1bb0c9e613 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -637,6 +637,8 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+   base::WeakPtr<content::NavigationHandle> navigation_handle =
+       Navigate(popup_delegate->nav_params());
+ 
++  chrome::MaybeCreateTabIslandForNavigation(*popup_delegate->nav_params());
++
+   if (navigation_handle_callback && navigation_handle) {
+     std::move(navigation_handle_callback).Run(*navigation_handle);
+   }
+diff --git a/chrome/browser/ui/tab_ui_helper.cc b/chrome/browser/ui/tab_ui_helper.cc
+index 4e41901444..11a4c2f87c 100644
+--- a/chrome/browser/ui/tab_ui_helper.cc
++++ b/chrome/browser/ui/tab_ui_helper.cc
+@@ -20,7 +20,7 @@
+ #include "chrome/browser/favicon/favicon_service_factory.h"
+ #include "chrome/browser/favicon/favicon_utils.h"
+ #include "chrome/browser/profiles/profile.h"
+-#include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
++#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+ #include "chrome/browser/search/search.h"
+ #include "chrome/browser/sessions/session_restore.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -41,6 +41,7 @@
+ #include "components/tabs/public/tab_network_state.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
+ #include "ui/base/l10n/l10n_util.h"
+@@ -411,20 +412,24 @@ bool TabUIHelper::IsDiscarded() {
+ }
+ 
+ bool TabUIHelper::ShouldShowDiscardStatus() {
++  // Show it for every tab that isn't loaded: made inactive by the user or by
++  // the active tab limit, discarded because memory was low, or restored from
++  // the last session without loading it yet.
+   content::WebContents* const web_contents = tab().GetContents();
+-  std::optional<mojom::LifecycleUnitDiscardReason> discard_reason =
+-      memory_saver::GetDiscardReason(web_contents);
+-
+-  // Only show discard status for tabs that were proactively discarded or
+-  // suggested by the PerformanceDetectionManager to prevent confusion to users
+-  // on why a tab was discarded. Also, the favicon discard animation may use
+-  // resources so the animation should be limited to prevent performance issues.
+-  return memory_saver::IsURLSupported(web_contents->GetURL()) &&
+-         web_contents->WasDiscarded() && discard_reason.has_value() &&
+-         (discard_reason.value() ==
+-              mojom::LifecycleUnitDiscardReason::PROACTIVE ||
+-          discard_reason.value() ==
+-              mojom::LifecycleUnitDiscardReason::SUGGESTED);
++  return web_contents->WasDiscarded() ||
++         (web_contents->GetController().NeedsReload() && !IsCrashed() &&
++          !web_contents->GetPrimaryMainFrame()->IsRenderFrameLive());
++}
++
++bool TabUIHelper::IsKeptActive() {
++  const auto* const lifecycle_unit =
++      resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
++          tab().GetContents());
++  return lifecycle_unit && !lifecycle_unit->IsAutoDiscardable();
++}
++
++void TabUIHelper::OnKeepActiveChanged() {
++  tab_ui_change_callbacks_.Notify();
+ }
+ 
+ std::optional<base::ByteSize> TabUIHelper::GetDiscardedMemorySavings() {
+diff --git a/chrome/browser/ui/tab_ui_helper.h b/chrome/browser/ui/tab_ui_helper.h
+index 85260e6965..9bcb4c1f03 100644
+--- a/chrome/browser/ui/tab_ui_helper.h
++++ b/chrome/browser/ui/tab_ui_helper.h
+@@ -117,6 +117,12 @@ class TabUIHelper : public tabs::ContentsObservingTabFeature {
+   // Returns true if the tab is eligible to show the discard UI.
+   bool ShouldShowDiscardStatus();
+ 
++  // Returns true if the user chose to always keep the tab active.
++  bool IsKeptActive();
++
++  // Called when the result of IsKeptActive() may have changed.
++  void OnKeepActiveChanged();
++
+   // Returns the amount of bytes saved from discarding the tab.
+   std::optional<base::ByteSize> GetDiscardedMemorySavings();
+ 
+diff --git a/chrome/browser/ui/tabs/saved_tab_groups/BUILD.gn b/chrome/browser/ui/tabs/saved_tab_groups/BUILD.gn
+index 5437c2268d..42e5bea543 100644
+--- a/chrome/browser/ui/tabs/saved_tab_groups/BUILD.gn
++++ b/chrome/browser/ui/tabs/saved_tab_groups/BUILD.gn
+@@ -27,6 +27,7 @@ source_set("saved_tab_groups") {
+     "tab_group_action_context_desktop.h",
+     "tab_group_menu_utils.h",
+     "tab_group_sync_delegate_desktop.h",
++    "tab_islands.h",
+   ]
+   public_deps = [
+     "//base",
+@@ -81,6 +82,7 @@ source_set("impl") {
+     "tab_group_action_context_desktop.cc",
+     "tab_group_menu_utils.cc",
+     "tab_group_sync_delegate_desktop.cc",
++    "tab_islands.cc",
+   ]
+   deps = [
+     ":saved_tab_groups",
+diff --git a/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.cc b/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.cc
+index 1eb86af6e1..b0ec5c7521 100644
+--- a/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.cc
++++ b/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.cc
+@@ -5,16 +5,21 @@
+ #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.h"
+ 
+ #include <algorithm>
++#include <optional>
++#include <vector>
+ 
+ #include "base/check.h"
+ #include "base/containers/map_util.h"
++#include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "chrome/browser/ui/browser_window/public/browser_collection.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+ #include "chrome/browser/ui/tabs/saved_tab_groups/local_tab_group_listener.h"
+ #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
++#include "chrome/browser/ui/tabs/saved_tab_groups/tab_islands.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "components/saved_tab_groups/internal/saved_tab_group_model.h"
+@@ -85,7 +90,14 @@ void SavedTabGroupModelListener::OnTabGroupWillBeRemoved(
+     return;
+   }
+ 
++  const std::optional<SavedTabGroup> group = service_->GetGroup(group_id);
+   DisconnectLocalTabGroup(group_id, ClosingSource::kDeletedByUser);
++
++  // The user closed a tab island they never named, so don't keep it as a saved
++  // group. It can still be reopened from the recently closed tabs.
++  if (group.has_value() && IsUnnamedTabIsland(profile_, *group)) {
++    service_->RemoveGroup(group->saved_guid());
++  }
+ }
+ 
+ void SavedTabGroupModelListener::OnTabGroupChanged(
+@@ -206,14 +218,48 @@ void SavedTabGroupModelListener::OnTabStripModelChanged(
+       }
+       return;
+     }
+-    case TabStripModelChange::kInserted:
+-    case TabStripModelChange::kReplaced:
+     case TabStripModelChange::kRemoved: {
++      // Only for closed tabs: a tab that is being dragged may come back. The
++      // tab strip can't be changed from here, so do it right after.
++      if (std::ranges::any_of(
++              change.GetRemove()->contents, [](const auto& removed) {
++                return removed.remove_reason == TabRemovedReason::kDeleted;
++              })) {
++        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++            FROM_HERE,
++            base::BindOnce(
++                &SavedTabGroupModelListener::DissolveSingleTabIslands,
++                weak_ptr_factory_.GetWeakPtr()));
++      }
++      return;
++    }
++    case TabStripModelChange::kInserted:
++    case TabStripModelChange::kReplaced: {
+       return;
+     }
+   }
+ }
+ 
++void SavedTabGroupModelListener::DissolveSingleTabIslands() {
++  std::vector<tabs::TabInterface*> last_tabs;
++  for (const auto& [group_id, listener] : local_tab_group_listeners_) {
++    const std::vector<tabs::TabInterface*> tabs =
++        SavedTabGroupUtils::GetTabsInGroup(group_id);
++    if (tabs.size() != 1) {
++      continue;
++    }
++    const std::optional<SavedTabGroup> group = service_->GetGroup(group_id);
++    if (group.has_value() && IsUnnamedTabIsland(profile_, *group)) {
++      last_tabs.push_back(tabs[0]);
++    }
++  }
++  for (tabs::TabInterface* const tab : last_tabs) {
++    TabStripModel* const model =
++        tab->GetBrowserWindowInterface()->GetTabStripModel();
++    model->RemoveFromGroup({model->GetIndexOfTab(tab)});
++  }
++}
++
+ void SavedTabGroupModelListener::WillCloseAllTabs(
+     TabStripModel* tab_strip_model) {
+   CHECK(tab_strip_model);
+diff --git a/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.h b/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.h
+index 3d456ec224..6dda99d6e7 100644
+--- a/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.h
++++ b/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.h
+@@ -7,6 +7,7 @@
+ 
+ #include "base/containers/flat_set.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -115,6 +116,9 @@ class SavedTabGroupModelListener : public BrowserCollectionObserver,
+   std::pair<SavedTabGroup, std::map<tabs::TabInterface*, base::Uuid>>
+   CreateSavedTabGroupAndTabMapping(const tab_groups::TabGroupId& group_id);
+ 
++  // Ungroups the last tab of every unnamed tab island that has only one left.
++  void DissolveSingleTabIslands();
++
+   // The LocalTabGroupListeners for each saved tab group that's currently open.
+   std::unordered_map<tab_groups::TabGroupId,
+                      LocalTabGroupListener,
+@@ -131,6 +135,8 @@ class SavedTabGroupModelListener : public BrowserCollectionObserver,
+ 
+   base::ScopedObservation<ProfileBrowserCollection, BrowserCollectionObserver>
+       browser_collection_observation_{this};
++
++  base::WeakPtrFactory<SavedTabGroupModelListener> weak_ptr_factory_{this};
+ };
+ 
+ }  // namespace tab_groups
+diff --git a/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_pref_names.cc b/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_pref_names.cc
+index 2780ecdefb..7eef17cbb9 100644
+--- a/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_pref_names.cc
++++ b/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_pref_names.cc
+@@ -15,6 +15,10 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterBooleanPref(kTabGroupsDeletionSkipDialogOnRemoveTab, false);
+   registry->RegisterBooleanPref(kTabGroupsDeletionSkipDialogOnCloseTab, false);
+   registry->RegisterIntegerPref(kTabGroupLearnMoreFooterShownCount, 0);
++  registry->RegisterBooleanPref(
++      kTabIslandsEnabled, true,
++      user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
++  registry->RegisterListPref(kTabIslands);
+ }
+ 
+ bool IsTabGroupSavesUIUpdateMigrated(PrefService* pref_service) {
+diff --git a/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_pref_names.h b/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_pref_names.h
+index 0490020031..8599f35093 100644
+--- a/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_pref_names.h
++++ b/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_pref_names.h
+@@ -39,6 +39,13 @@ inline constexpr char kTabGroupsDeletionSkipDialogOnCloseTab[] =
+ inline constexpr char kTabGroupLearnMoreFooterShownCount[] =
+     "tab_groups.editor_bubble.learn_more_footer_shown_count";
+ 
++// Boolean for whether a page and the tabs opened from its links are grouped
++// automatically. See tab_islands.h.
++inline constexpr char kTabIslandsEnabled[] = "tab_islands.enabled";
++
++// List of the saved GUIDs of the groups that were made that way, oldest first.
++inline constexpr char kTabIslands[] = "tab_islands.groups";
++
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
+ 
+ // Helps manage the state of the kTabGroupSavesUIUpdateMigrated migration pref.
+diff --git a/chrome/browser/ui/tabs/saved_tab_groups/tab_islands.cc b/chrome/browser/ui/tabs/saved_tab_groups/tab_islands.cc
+new file mode 100644
+index 0000000000..6f277f62d1
+--- /dev/null
++++ b/chrome/browser/ui/tabs/saved_tab_groups/tab_islands.cc
+@@ -0,0 +1,131 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/tabs/saved_tab_groups/tab_islands.h"
++
++#include <algorithm>
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "base/uuid.h"
++#include "base/values.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
++#include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_pref_names.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "components/prefs/pref_service.h"
++#include "components/saved_tab_groups/public/saved_tab_group.h"
++#include "components/saved_tab_groups/public/tab_group_sync_service.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
++#include "url/gurl.h"
++
++namespace tab_groups {
++
++namespace {
++
++// Islands of a window that was closed stay saved, because restoring the window
++// needs them. This limits how many are kept.
++constexpr size_t kMaxRememberedIslands = 50;
++
++bool CanJoinIsland(const tabs::TabInterface* tab) {
++  return tab && !tab->GetGroup().has_value() && !tab->IsPinned() &&
++         !tab->IsSplit();
++}
++
++}  // namespace
++
++void MaybeCreateTabIsland(TabStripModel* model,
++                          content::WebContents* source,
++                          content::WebContents* opened) {
++  if (!model || !source || !opened || source == opened ||
++      !model->SupportsTabGroups() || model->GetFocusedGroup().has_value()) {
++    return;
++  }
++
++  // Incognito tabs have no saved groups, so an island there could not be
++  // recognized again.
++  Profile* const profile = model->profile();
++  if (profile->IsOffTheRecord() ||
++      !profile->GetPrefs()->GetBoolean(
++          saved_tab_groups::prefs::kTabIslandsEnabled)) {
++    return;
++  }
++
++  // Links in the browser's own pages, such as History, don't make an island.
++  if (!source->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
++    return;
++  }
++
++  const int source_index = model->GetIndexOfWebContents(source);
++  const int opened_index = model->GetIndexOfWebContents(opened);
++  if (source_index == TabStripModel::kNoTab ||
++      opened_index == TabStripModel::kNoTab ||
++      !CanJoinIsland(model->GetTabAtIndex(source_index)) ||
++      !CanJoinIsland(model->GetTabAtIndex(opened_index))) {
++    return;
++  }
++
++  MarkAsTabIsland(profile,
++                  model->AddToNewGroup({std::min(source_index, opened_index),
++                                        std::max(source_index, opened_index)}));
++}
++
++void MarkAsTabIsland(Profile* profile, const TabGroupId& group_id) {
++  TabGroupSyncService* const service =
++      TabGroupSyncServiceFactory::GetForProfile(profile);
++  if (!service) {
++    return;
++  }
++  // Null while the service is still starting. The group is then an ordinary
++  // one.
++  const std::optional<SavedTabGroup> group = service->GetGroup(group_id);
++  if (!group.has_value()) {
++    return;
++  }
++  service->UpdateGroupPosition(group->saved_guid(), /*is_pinned=*/false,
++                               /*new_index=*/std::nullopt);
++
++  base::ListValue islands =
++      profile->GetPrefs()
++          ->GetList(saved_tab_groups::prefs::kTabIslands)
++          .Clone();
++  islands.EraseValue(base::Value(group->saved_guid().AsLowercaseString()));
++  islands.Append(group->saved_guid().AsLowercaseString());
++
++  // Forget the oldest islands that aren't open.
++  for (auto it = islands.begin();
++       islands.size() > kMaxRememberedIslands && it != islands.end();) {
++    const std::string* const id = it->GetIfString();
++    const base::Uuid guid =
++        id ? base::Uuid::ParseLowercase(*id) : base::Uuid();
++    const std::optional<SavedTabGroup> old_group =
++        guid.is_valid() ? service->GetGroup(guid) : std::nullopt;
++    if (old_group.has_value() && old_group->local_group_id().has_value()) {
++      ++it;
++      continue;
++    }
++    if (old_group.has_value() && IsUnnamedTabIsland(profile, *old_group)) {
++      service->RemoveGroup(guid);
++    }
++    it = islands.erase(it);
++  }
++  profile->GetPrefs()->SetList(saved_tab_groups::prefs::kTabIslands,
++                               std::move(islands));
++}
++
++bool WasTabIsland(Profile* profile, const base::Uuid& guid) {
++  return profile->GetPrefs()
++      ->GetList(saved_tab_groups::prefs::kTabIslands)
++      .contains(guid.AsLowercaseString());
++}
++
++bool IsUnnamedTabIsland(Profile* profile, const SavedTabGroup& group) {
++  return group.title().empty() && !group.is_pinned() &&
++         !group.is_shared_tab_group() &&
++         WasTabIsland(profile, group.saved_guid());
++}
++
++}  // namespace tab_groups
+diff --git a/chrome/browser/ui/tabs/saved_tab_groups/tab_islands.h b/chrome/browser/ui/tabs/saved_tab_groups/tab_islands.h
+new file mode 100644
+index 0000000000..394c5a28b7
+--- /dev/null
++++ b/chrome/browser/ui/tabs/saved_tab_groups/tab_islands.h
+@@ -0,0 +1,48 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_TABS_SAVED_TAB_GROUPS_TAB_ISLANDS_H_
++#define CHROME_BROWSER_UI_TABS_SAVED_TAB_GROUPS_TAB_ISLANDS_H_
++
++#include "components/tab_groups/tab_group_id.h"
++
++class Profile;
++class TabStripModel;
++
++namespace base {
++class Uuid;
++}
++
++namespace content {
++class WebContents;
++}
++
++namespace tab_groups {
++
++class SavedTabGroup;
++
++// A tab island is a tab group that is made automatically for a page and the
++// tabs opened from its links. Until the user names it, an island isn't shown
++// in the bookmarks bar, isn't kept after it's closed, and goes away when only
++// one tab is left in it. A named island is an ordinary tab group.
++
++// Puts `source` and `opened`, a tab just opened from a link in `source`, into
++// a new island if both are ordinary tabs of `model` that aren't in a group.
++void MaybeCreateTabIsland(TabStripModel* model,
++                          content::WebContents* source,
++                          content::WebContents* opened);
++
++// Remembers that the open group `group_id` is an island.
++void MarkAsTabIsland(Profile* profile, const TabGroupId& group_id);
++
++// Whether the saved group `guid` was made as an island. Also true for an
++// island that has been removed since.
++bool WasTabIsland(Profile* profile, const base::Uuid& guid);
++
++// Whether `group` is an island that the user hasn't named, pinned or shared.
++bool IsUnnamedTabIsland(Profile* profile, const SavedTabGroup& group);
++
++}  // namespace tab_groups
++
++#endif  // CHROME_BROWSER_UI_TABS_SAVED_TAB_GROUPS_TAB_ISLANDS_H_
+diff --git a/chrome/browser/ui/tabs/tab_data.cc b/chrome/browser/ui/tabs/tab_data.cc
+index fd524a958c..0b0a3221ba 100644
+--- a/chrome/browser/ui/tabs/tab_data.cc
++++ b/chrome/browser/ui/tabs/tab_data.cc
+@@ -48,6 +48,7 @@ TabData TabData::FromTabInterface(tabs::TabInterface* tab_interface) {
+   tab_data.needs_attention = tab_ui_helper->needs_attention();
+   tab_data.should_show_discard_status =
+       tab_ui_helper->ShouldShowDiscardStatus();
++  tab_data.is_kept_active = tab_ui_helper->IsKeptActive();
+   tab_data.discarded_memory_savings =
+       tab_ui_helper->GetDiscardedMemorySavings();
+   tab_data.network_state = tab_ui_helper->GetTabNetworkState();
+@@ -94,6 +95,7 @@ bool TabData::operator==(const TabData& other) const {
+          visible_url == other.visible_url &&
+          needs_attention == other.needs_attention &&
+          should_show_discard_status == other.should_show_discard_status &&
++         is_kept_active == other.is_kept_active &&
+          discarded_memory_savings == other.discarded_memory_savings &&
+          network_state == other.network_state &&
+          is_tab_discarded == other.is_tab_discarded &&
+diff --git a/chrome/browser/ui/tabs/tab_data.h b/chrome/browser/ui/tabs/tab_data.h
+index 13cf9c48d2..0341fe5e42 100644
+--- a/chrome/browser/ui/tabs/tab_data.h
++++ b/chrome/browser/ui/tabs/tab_data.h
+@@ -57,6 +57,7 @@ struct TabData {
+   GURL visible_url;
+   bool needs_attention = false;
+   bool should_show_discard_status = false;
++  bool is_kept_active = false;
+   std::optional<base::ByteSize> discarded_memory_savings;
+   TabNetworkState network_state = TabNetworkState::kNone;
+   bool is_tab_discarded = false;
+diff --git a/chrome/browser/ui/views/tabs/common/tab_view.cc b/chrome/browser/ui/views/tabs/common/tab_view.cc
+index a8339eda7c..ff9ea7b506 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -1074,6 +1074,10 @@ void TabView::ShowContextMenuForViewImpl(
+   }
+ }
+ 
++const tabs::TabInterface* TabView::GetHoveredTab() const {
++  return GetTabInterface();
++}
++
+ bool TabView::NeedsToShowThumbnail() const {
+   return !IsActive();
+ }
+diff --git a/chrome/browser/ui/views/tabs/common/tab_view.h b/chrome/browser/ui/views/tabs/common/tab_view.h
+index 32e63b5b49..6e47853d2f 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_view.h
++++ b/chrome/browser/ui/views/tabs/common/tab_view.h
+@@ -127,6 +127,7 @@ class TabView : public views::View,
+   bool IsValidHoverCardTarget() const override;
+   views::BubbleAnchor GetAnchor() override;
+   views::BubbleBorder::Arrow GetAnchorPosition() const override;
++  const tabs::TabInterface* GetHoveredTab() const override;
+ 
+  private:
+   friend class TabViewVerticalLayout;
+diff --git a/chrome/browser/ui/views/tabs/hovercard/BUILD.gn b/chrome/browser/ui/views/tabs/hovercard/BUILD.gn
+index 25a309cd72..a1815a0cdf 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/hovercard/BUILD.gn
+@@ -76,6 +76,9 @@ source_set("impl") {
+     "//chrome/app:generated_resources",
+     "//chrome/app/vector_icons",
+     "//chrome/browser:browser_process",
++    "//chrome/browser/performance_manager",
++    "//chrome/browser/preloading:prefs",
++    "//chrome/browser/profiles:profile",
+     "//chrome/browser/ui:layout_constants",
+     "//chrome/browser/ui:ui_features",
+     "//chrome/browser/ui/browser_window",
+@@ -96,6 +99,7 @@ source_set("impl") {
+     "//components/strings",
+     "//components/tabs:public",
+     "//components/url_formatter",
++    "//content/public/browser",
+     "//skia",
+     "//ui/accessibility:ax_enums_mojo",
+     "//ui/base",
+diff --git a/chrome/browser/ui/views/tabs/hovercard/fade_footer_view.cc b/chrome/browser/ui/views/tabs/hovercard/fade_footer_view.cc
+index 1b9a7059c0..d9b68a9056 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/fade_footer_view.cc
++++ b/chrome/browser/ui/views/tabs/hovercard/fade_footer_view.cc
+@@ -189,6 +189,14 @@ void FadeAlertFooterRow::SetData(const AlertFooterRowData& data) {
+     const tabs::TabAlert alert = alert_state.value();
+     SetContent(tabs::GetAlertImageModel(alert, GetTabAlertColor(alert)),
+                tabs::TabAlertController::GetTabAlertStateText(alert));
++  } else if (data.is_kept_active) {
++    SetContent(
++        ui::ImageModel::FromVectorIcon(
++            features::IsRoundedIconsEnabled() ? kSpeedIcon
++                                              : kPerformanceSpeedometerOldIcon,
++            kColorHoverCardTabAlertAudioPlayingIcon,
++            GetLayoutConstant(LayoutConstant::kTabAlertIndicatorIconWidth)),
++        l10n_util::GetStringUTF16(IDS_HOVERCARD_KEPT_ACTIVE_TAB));
+   } else {
+     SetContent(ui::ImageModel(), std::u16string());
+   }
+diff --git a/chrome/browser/ui/views/tabs/hovercard/fade_footer_view.h b/chrome/browser/ui/views/tabs/hovercard/fade_footer_view.h
+index 497ade75bb..5f4e8a5a69 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/fade_footer_view.h
++++ b/chrome/browser/ui/views/tabs/hovercard/fade_footer_view.h
+@@ -23,6 +23,7 @@ struct AlertFooterRowData {
+   std::optional<tabs::TabAlert> alert_state;
+   bool should_show_discard_status = false;
+   base::ByteSize memory_savings;
++  bool is_kept_active = false;
+ };
+ 
+ struct PerformanceRowData {
+diff --git a/chrome/browser/ui/views/tabs/hovercard/hover_card_anchor_target.cc b/chrome/browser/ui/views/tabs/hovercard/hover_card_anchor_target.cc
+index d36e0b20cb..a21f43795e 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/hover_card_anchor_target.cc
++++ b/chrome/browser/ui/views/tabs/hovercard/hover_card_anchor_target.cc
+@@ -16,6 +16,7 @@
+ #include "components/collaboration/public/messaging/message.h"
+ #include "components/strings/grit/components_strings.h"
+ #include "components/tabs/public/tab_group.h"
++#include "components/url_formatter/url_fixer.h"
+ #include "components/url_formatter/url_formatter.h"
+ #include "ui/base/interaction/element_tracker.h"
+ #include "ui/base/l10n/l10n_util.h"
+@@ -118,6 +119,7 @@ void HoverCardAnchorTarget::SetHoverCardDataFrom(
+               url_formatter::kFormatUrlOmitTrivialSubdomains |
+               url_formatter::kFormatUrlTrimAfterHost,
+           base::UnescapeRule::NORMAL, nullptr, nullptr, nullptr);
++      domain = url_formatter::ShowQuickWebScheme(domain);
+     }
+   }
+ 
+@@ -160,13 +162,17 @@ void HoverCardAnchorTarget::SetHoverCardDataFrom(
+           : base::ByteSize(0);
+ 
+   card_data.alert_data = {alert_state, tab_data.should_show_discard_status,
+-                          memory_savings};
++                          memory_savings, tab_data.is_kept_active};
+   card_data.tab_resource_usage = tab_data.tab_resource_usage;
+   card_data.show_discard_status = tab_data.should_show_discard_status;
+   card_data.is_tab_discarded = tab_data.is_tab_discarded;
+   card_data.is_crashed = tab_data.is_crashed;
+ }
+ 
++const tabs::TabInterface* HoverCardAnchorTarget::GetHoveredTab() const {
++  return nullptr;
++}
++
+ views::View* HoverCardAnchorTarget::GetView() {
+   return view_;
+ }
+diff --git a/chrome/browser/ui/views/tabs/hovercard/hover_card_anchor_target.h b/chrome/browser/ui/views/tabs/hovercard/hover_card_anchor_target.h
+index 86e026abb1..d731f7ca97 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/hover_card_anchor_target.h
++++ b/chrome/browser/ui/views/tabs/hovercard/hover_card_anchor_target.h
+@@ -16,6 +16,7 @@
+ #include "ui/views/bubble/bubble_border.h"
+ 
+ namespace tabs {
++class TabInterface;
+ struct TabData;
+ struct TabGroupData;
+ }  // namespace tabs
+@@ -72,6 +73,9 @@ class HoverCardAnchorTarget {
+   // Determines if `this` is a valid target.
+   virtual bool IsValidHoverCardTarget() const = 0;
+ 
++  // Returns the tab that this target shows, or null if it isn't a tab.
++  virtual const tabs::TabInterface* GetHoveredTab() const;
++
+   const CardData& data() const { return hover_card_data_; }
+ 
+   virtual views::BubbleAnchor GetAnchor() = 0;
+diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_bubble_view.cc b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_bubble_view.cc
+index e582c70239..501fd61b06 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_bubble_view.cc
++++ b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_bubble_view.cc
+@@ -512,6 +512,7 @@ class TabHoverCardBubbleView::TabCardView : public views::View {
+ 
+     const bool show_footer = card_data.alert_data.alert_state.has_value() ||
+                              card_data.show_discard_status ||
++                             card_data.alert_data.is_kept_active ||
+                              show_memory_usage || show_collaboration_messaging;
+ 
+     if (thumbnail_view_) {
+diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
+index b62b65e8e7..3c699a67db 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
++++ b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
+@@ -16,8 +16,12 @@
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/performance_manager/policies/active_tab_limit_policy.h"
++#include "chrome/browser/preloading/preloading_prefs.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/layout_constants.h"
++#include "chrome/browser/ui/tab_ui_helper.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state.h"
+@@ -31,6 +35,10 @@
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/common/pref_names.h"
+ #include "components/prefs/pref_service.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/preloading.h"
++#include "content/public/browser/web_contents.h"
+ #include "ui/events/event.h"
+ #include "ui/events/event_observer.h"
+ #include "ui/events/types/event_type.h"
+@@ -309,6 +317,10 @@ void TabHoverCardController::UpdateHoverCard(
+     anchor_target = nullptr;
+   }
+ 
++  if (update_type == HoverCardUpdateType::kHover) {
++    PreloadTabSoon(anchor_target);
++  }
++
+   // Update this ASAP so that if we try to fade-in and we have the wrong target
+   // then when the fade timer elapses we won't incorrectly try to fade in on the
+   // wrong tab.
+@@ -364,6 +376,50 @@ void TabHoverCardController::UpdateHoverCard(
+   }
+ }
+ 
++void TabHoverCardController::PreloadTabSoon(
++    const HoverCardAnchorTarget* anchor_target) {
++  constexpr base::TimeDelta kDelay = base::Milliseconds(150);
++
++  preload_timer_.Stop();
++  const tabs::TabInterface* tab =
++      anchor_target ? anchor_target->GetHoveredTab() : nullptr;
++  if (tab) {
++    preload_timer_.Start(
++        FROM_HERE, kDelay,
++        base::BindOnce(&TabHoverCardController::PreloadTab,
++                       base::Unretained(this),
++                       const_cast<tabs::TabInterface*>(tab)->GetWeakPtr()));
++  }
++}
++
++void TabHoverCardController::PreloadTab(
++    base::WeakPtr<tabs::TabInterface> tab) {
++  if (!tab || tab->IsActivated() || !tab->GetContents() ||
++      tab->GetContents()->IsLoading()) {
++    return;
++  }
++  content::NavigationController& controller =
++      tab->GetContents()->GetController();
++  TabUIHelper* const ui_helper = TabUIHelper::From(tab.get());
++  const bool is_discarded = ui_helper && ui_helper->IsDiscarded();
++  if (!is_discarded && !controller.NeedsReload()) {
++    return;
++  }
++  // Follows the "Preload pages" setting, and Battery Saver.
++  if (prefetch::IsSomePreloadingEnabled(*tab->GetProfile()->GetPrefs()) !=
++      content::PreloadingEligibility::kEligible) {
++    return;
++  }
++  if (auto* policy = performance_manager::policies::ActiveTabLimitPolicy::
++          GetInstance()) {
++    policy->WillPreloadTab();
++  }
++  if (is_discarded) {
++    controller.SetNeedsReload();
++  }
++  controller.LoadIfNecessary();
++}
++
+ void TabHoverCardController::PreventImmediateReshow() {
+   last_mouse_exit_timestamp_ = base::TimeTicks();
+ }
+diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h
+index da8ead1e7c..53e13e762f 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h
++++ b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h
+@@ -26,6 +26,10 @@ namespace gfx {
+ class ImageSkia;
+ }
+ 
++namespace tabs {
++class TabInterface;
++}
++
+ class HoverCardAnchorTarget;
+ class TabHoverCardBubbleView;
+ class TabHoverCardThumbnailObserver;
+@@ -122,6 +126,12 @@ class TabHoverCardController : public views::ViewObserver,
+   // TabResourceUsageCollector::Observer:
+   void OnTabResourceMetricsRefreshed() override;
+ 
++  // Loads the tab under the mouse if it's inactive, so that it's ready, or
++  // nearly, when it's clicked. Waits a moment first, since the mouse often just
++  // passes over a tab.
++  void PreloadTabSoon(const HoverCardAnchorTarget* anchor_target);
++  void PreloadTab(base::WeakPtr<tabs::TabInterface> tab);
++
+   bool ArePreviewsEnabled() const;
+ 
+   void CreateHoverCard(HoverCardAnchorTarget* anchor_target);
+@@ -231,6 +241,8 @@ class TabHoverCardController : public views::ViewObserver,
+ 
+   int hide_hover_card_lock_count_ = 0;
+ 
++  base::OneShotTimer preload_timer_;
++
+   // Ensure that this timer is destroyed before anything else is cleaned up.
+   base::OneShotTimer delayed_show_timer_;
+   base::WeakPtrFactory<TabHoverCardController> weak_ptr_factory_{this};
+diff --git a/chrome/browser/ui/views/tabs/tab.cc b/chrome/browser/ui/views/tabs/tab.cc
+index ab27182daa..d2b4ad98d8 100644
+--- a/chrome/browser/ui/views/tabs/tab.cc
++++ b/chrome/browser/ui/views/tabs/tab.cc
+@@ -1052,6 +1052,10 @@ std::optional<SkColor> Tab::GetGroupColor() const {
+       controller_->GetGroupColorId(group().value()));
+ }
+ 
++const tabs::TabInterface* Tab::GetHoveredTab() const {
++  return tab_handle_.Get();
++}
++
+ bool Tab::NeedsToShowThumbnail() const {
+   return !IsActive();
+ }
+diff --git a/chrome/browser/ui/views/tabs/tab.h b/chrome/browser/ui/views/tabs/tab.h
+index 4a3919b628..0bc8f6f92e 100644
+--- a/chrome/browser/ui/views/tabs/tab.h
++++ b/chrome/browser/ui/views/tabs/tab.h
+@@ -144,6 +144,7 @@ class Tab : public gfx::AnimationDelegate,
+   bool IsValidHoverCardTarget() const override;
+   views::BubbleAnchor GetAnchor() override;
+   views::BubbleBorder::Arrow GetAnchorPosition() const override;
++  const tabs::TabInterface* GetHoveredTab() const override;
+ 
+   // Notifies the AlertIndicatorButton that the active state of this tab has
+   // changed.
+diff --git a/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc b/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
+index 05f5ffe42f..291ce92932 100644
+--- a/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
++++ b/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
+@@ -75,6 +75,7 @@ bool ShouldUpdateAccessibleName(const TabData& old_data,
+           old_data.alert_state != new_data.alert_state ||
+           old_data.should_show_discard_status !=
+               new_data.should_show_discard_status ||
++          old_data.is_kept_active != new_data.is_kept_active ||
+           old_data.discarded_memory_savings !=
+               new_data.discarded_memory_savings ||
+           old_data.tab_resource_usage != new_data.tab_resource_usage ||
+@@ -177,6 +178,10 @@ std::u16string GetAccessibleTabLabel(const TabInterface* tab,
+     }
+   }
+ 
++  if (tab_data->is_kept_active) {
++    title = l10n_util::GetStringFUTF16(IDS_TAB_AX_KEPT_ACTIVE_TAB, title);
++  }
++
+   if (tab_data->should_show_discard_status) {
+     title = l10n_util::GetStringFUTF16(IDS_TAB_AX_INACTIVE_TAB, title);
+     std::optional<base::ByteSize> discarded_memory_savings =
+diff --git a/chrome/browser/ui/views/tabs/tab/tab_icon.cc b/chrome/browser/ui/views/tabs/tab/tab_icon.cc
+index 63c5e6a47e..08c201f7e7 100644
+--- a/chrome/browser/ui/views/tabs/tab/tab_icon.cc
++++ b/chrome/browser/ui/views/tabs/tab/tab_icon.cc
+@@ -128,6 +128,10 @@ void TabIcon::SetData(const tabs::TabData& data, bool can_paint_to_layer) {
+   SetNetworkState(data.network_state);
+   SetCrashed(data.is_crashed);
+   SetDiscarded(data.should_show_discard_status);
++  if (is_kept_active_ != data.is_kept_active) {
++    is_kept_active_ = data.is_kept_active;
++    SchedulePaint();
++  }
+   has_tab_data_ = true;
+ 
+   UpdateThrobber();
+@@ -181,6 +185,12 @@ bool TabIcon::GetShowingDiscardIndicator() const {
+   return was_discard_indicator_shown_;
+ }
+ 
++bool TabIcon::GetShowingKeptActiveIndicator() const {
++  // An inactive tab has a ring instead.
++  return is_kept_active_ && !was_discard_indicator_shown_ &&
++         !should_display_crashed_favicon_ && !GetShowingLoadingAnimation();
++}
++
+ void TabIcon::SetCanPaintToLayer(bool can_paint_to_layer) {
+   if (can_paint_to_layer == can_paint_to_layer_) {
+     return;
+@@ -239,6 +249,12 @@ void TabIcon::OnPaint(gfx::Canvas* canvas) {
+       std::min(gfx::kFaviconSize, contents_bounds.width()),
+       std::min(gfx::kFaviconSize, contents_bounds.height()));
+ 
++  // The bolt clears a gap around itself, which needs a layer.
++  const bool show_kept_active_indicator = GetShowingKeptActiveIndicator();
++  if (show_kept_active_indicator) {
++    canvas->SaveLayerAlpha(0xff);
++  }
++
+   // Don't paint the attention indicator during the loading animation.
+   if (!GetShowingLoadingAnimation() && GetShowingAttentionIndicator() &&
+       !should_display_crashed_favicon_) {
+@@ -249,6 +265,11 @@ void TabIcon::OnPaint(gfx::Canvas* canvas) {
+     MaybePaintFavicon(canvas, GetIconToPaint(), icon_bounds);
+   }
+ 
++  if (show_kept_active_indicator) {
++    PaintKeptActiveIndicator(canvas, icon_bounds);
++    canvas->Restore();
++  }
++
+   if (GetShowingLoadingAnimation()) {
+     PaintLoadingAnimation(canvas, icon_bounds);
+   }
+@@ -337,6 +358,33 @@ void TabIcon::PaintDiscardRingAndIcon(gfx::Canvas* canvas,
+       /*opacity_ratio=*/tab_discard_animation_.GetCurrentValue());
+ }
+ 
++void TabIcon::PaintKeptActiveIndicator(gfx::Canvas* canvas,
++                                       const gfx::Rect& bounds) {
++  // The bolt of QuickWeb's logo, 8 by 10 dp, in the top right corner (or left
++  // in rtl), where it can't be mistaken for the attention indicator.
++  constexpr SkPoint kBolt[] = {{4.5f, 0}, {0, 5.5f}, {3.3f, 5.5f},
++                               {2.3f, 10}, {8, 3.8f}, {4.8f, 3.8f}};
++  const float x = base::i18n::IsRTL()
++                      ? bounds.x() - kAttentionIndicatorRadius
++                      : bounds.right() + kAttentionIndicatorRadius - 8;
++  const float y = bounds.y() - kAttentionIndicatorRadius;
++  const SkPath path =
++      SkPath::Polygon(kBolt, /*isClosed=*/true).makeOffset(x, y);
++
++  cc::PaintFlags flags;
++  flags.setAntiAlias(true);
++  flags.setBlendMode(SkBlendMode::kClear);
++  flags.setStyle(cc::PaintFlags::kStroke_Style);
++  flags.setStrokeWidth(3);
++  canvas->DrawPath(path, flags);
++  flags.setStyle(cc::PaintFlags::kFill_Style);
++  canvas->DrawPath(path, flags);
++
++  flags.setBlendMode(SkBlendMode::kSrcOver);
++  flags.setColor(views::GetCascadingAccentColor(this));
++  canvas->DrawPath(path, flags);
++}
++
+ void TabIcon::PaintLoadingAnimation(gfx::Canvas* canvas, gfx::Rect bounds) {
+   TRACE_EVENT0("views", "TabIcon::PaintLoadingAnimation");
+ 
+@@ -490,8 +538,11 @@ void TabIcon::SetDiscarded(bool discarded) {
+             }
+             return !browser;
+           });
+-      BrowserUserEducationInterface::From(browser)->MaybeShowFeaturePromo(
+-          feature_engagement::kIPHDiscardRingFeature);
++      // Restored tabs get their icon before they are part of a window.
++      if (browser) {
++        BrowserUserEducationInterface::From(browser)->MaybeShowFeaturePromo(
++            feature_engagement::kIPHDiscardRingFeature);
++      }
+     } else {
+       tab_discard_animation_.Stop();
+       favicon_size_animation_.Show();
+@@ -605,6 +656,7 @@ void TabIcon::UpdateThemedFavicon() {
+ BEGIN_METADATA(TabIcon)
+ ADD_READONLY_PROPERTY_METADATA(bool, ShowingLoadingAnimation)
+ ADD_READONLY_PROPERTY_METADATA(bool, ShowingAttentionIndicator)
++ADD_READONLY_PROPERTY_METADATA(bool, ShowingKeptActiveIndicator)
+ ADD_READONLY_PROPERTY_METADATA(bool, NonDefaultFavicon)
+ ADD_PROPERTY_METADATA(bool, Crashed)
+ END_METADATA
+diff --git a/chrome/browser/ui/views/tabs/tab/tab_icon.h b/chrome/browser/ui/views/tabs/tab/tab_icon.h
+index 72c3247817..c7f6d79d0d 100644
+--- a/chrome/browser/ui/views/tabs/tab/tab_icon.h
++++ b/chrome/browser/ui/views/tabs/tab/tab_icon.h
+@@ -71,6 +71,7 @@ class TabIcon : public views::View, public views::AnimationDelegateViews {
+   bool GetShowingLoadingAnimation() const;
+   bool GetShowingAttentionIndicator() const;
+   bool GetShowingDiscardIndicator() const;
++  bool GetShowingKeptActiveIndicator() const;
+ 
+   // Sets whether this object can paint to a layer. When the loading animation
+   // is running, painting to a layer saves painting overhead. But if the tab is
+@@ -122,6 +123,10 @@ class TabIcon : public views::View, public views::AnimationDelegateViews {
+                                const gfx::ImageSkia& icon,
+                                const gfx::Rect& bounds);
+ 
++  // Paints a small lightning bolt over the corner of the favicon, which marks a
++  // tab that is always kept active.
++  void PaintKeptActiveIndicator(gfx::Canvas* canvas, const gfx::Rect& bounds);
++
+   // Paint either the indeterimate throbber or progress indicator according to
+   // current tab state.
+   void PaintLoadingAnimation(gfx::Canvas* canvas, gfx::Rect bounds);
+@@ -217,6 +222,8 @@ class TabIcon : public views::View, public views::AnimationDelegateViews {
+ 
+   bool is_active_tab_ = false;
+ 
++  bool is_kept_active_ = false;
++
+   bool is_monochrome_favicon_ = false;
+ 
+   // If there is enough space, increased the size of the discard ring beyond the
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index 51a5e0c416..a8b1bc49f6 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -591,6 +591,8 @@ void AddAppearanceStrings(content::WebUIDataSource* html_source,
+       {"tabScrollAutoShowOnOverflow", IDS_TAB_SCROLL_AUTO_SHOW_ON_OVERFLOW},
+       {"showVerticalTabsExpandOnHover",
+        IDS_SETTINGS_VERTICAL_TABS_EXPAND_ON_HOVER},
++      {"tabIslands", IDS_SETTINGS_TAB_ISLANDS},
++      {"tabIslandsDescription", IDS_SETTINGS_TAB_ISLANDS_DESCRIPTION},
+       {"allowSplitViewDragAndDrop",
+        IDS_SETTINGS_ALLOW_SPLIT_VIEW_DRAG_AND_DROP},
+       {"showTabGroupsInBookmarksBar",
+@@ -1324,6 +1326,10 @@ void AddPerformanceStrings(content::WebUIDataSource* html_source) {
+       {"activeTabLimitDescription",
+        IDS_SETTINGS_PERFORMANCE_ACTIVE_TAB_LIMIT_DESCRIPTION},
+       {"activeTabLimitNone", IDS_SETTINGS_PERFORMANCE_ACTIVE_TAB_LIMIT_NONE},
++      {"discardWhenMinimizedLabel",
++       IDS_SETTINGS_PERFORMANCE_DISCARD_WHEN_MINIMIZED_LABEL},
++      {"discardWhenMinimizedDescription",
++       IDS_SETTINGS_PERFORMANCE_DISCARD_WHEN_MINIMIZED_DESCRIPTION},
+       {"memorySaverModeLabel",
+        IDS_SETTINGS_PERFORMANCE_MEMORY_SAVER_MODE_SETTING},
+       {"memorySaverModeHeuristicsLabel",
+diff --git a/components/performance_manager/public/user_tuning/prefs.h b/components/performance_manager/public/user_tuning/prefs.h
+index 23a70fa62a..dbb7f7674d 100644
+--- a/components/performance_manager/public/user_tuning/prefs.h
++++ b/components/performance_manager/public/user_tuning/prefs.h
+@@ -100,6 +100,11 @@ inline constexpr char kActiveTabLimit[] = "performance_tuning.active_tab_limit";
+ 
+ constexpr int kDefaultActiveTabLimit = 5;
+ 
++// The pref storing whether the tabs of minimized windows are discarded, except
++// for the current one and those that play something.
++inline constexpr char kDiscardWhenMinimized[] =
++    "performance_tuning.discard_when_minimized";
++
+ // The pref storing whether automatic tab freezing is enabled.
+ inline constexpr char kTabFreezingEnabled[] =
+     "performance_tuning.tab_freezing.enabled";
+diff --git a/components/performance_manager/user_tuning/prefs.cc b/components/performance_manager/user_tuning/prefs.cc
+index a7fd16e3d9..94047e1711 100644
+--- a/components/performance_manager/user_tuning/prefs.cc
++++ b/components/performance_manager/user_tuning/prefs.cc
+@@ -42,6 +42,7 @@ void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
+   registry->RegisterTimePref(kLastBatteryUseTimestamp, base::Time());
+   registry->RegisterBooleanPref(kDiscardRingTreatmentEnabled, true);
+   registry->RegisterIntegerPref(kActiveTabLimit, kDefaultActiveTabLimit);
++  registry->RegisterBooleanPref(kDiscardWhenMinimized, true);
+   registry->RegisterBooleanPref(kTabFreezingEnabled, true);
+   registry->RegisterBooleanPref(kPerformanceInterventionNotificationEnabled,
+                                 true);

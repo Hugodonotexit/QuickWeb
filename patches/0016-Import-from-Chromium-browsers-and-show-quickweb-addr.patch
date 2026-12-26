@@ -1,0 +1,1353 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 13:23:19 +1030
+Subject: [PATCH] Import from Chromium browsers and show quickweb:// addresses
+
+Copies bookmarks, history and icons from Chrome and Opera, and offers that
+the first time the browser opens. Adds the setting to start with Windows.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/browser/importer/importer_list.cc      | 121 +++++++
+ chrome/browser/importer/importer_uma.cc       |   3 +
+ chrome/browser/importer/profile_writer.cc     |   6 +
+ chrome/browser/startup/startup_features.cc    |  14 +-
+ chrome/browser/ui/startup/BUILD.gn            |   6 +
+ .../ui/startup/first_run_import_dialog.cc     | 223 ++++++++++++
+ .../ui/startup/first_run_import_dialog.h      |  15 +
+ .../startup/startup_browser_creator_impl.cc   |   9 +
+ .../ui/startup/startup_tab_provider.cc        |   5 +-
+ .../startup/startup_tab_provider_unittest.cc  |  16 +
+ ...ofile_import_process_param_traits_macros.h |   2 +-
+ chrome/installer/util/auto_launch_util.cc     |  29 +-
+ .../util/auto_launch_util_unittest.cc         |   2 +-
+ chrome/utility/BUILD.gn                       |   2 +
+ .../utility/importer/chromium_importer_win.cc | 333 ++++++++++++++++++
+ .../utility/importer/chromium_importer_win.h  |  60 ++++
+ chrome/utility/importer/importer_creator.cc   |   3 +
+ .../omnibox/browser/builtin_provider.cc       |  18 +-
+ .../browser/location_bar_model_impl.cc        |   6 +-
+ components/omnibox/browser/verbatim_match.cc  |   2 +
+ components/url_formatter/url_fixer.cc         |  13 +
+ components/url_formatter/url_fixer.h          |   8 +
+ .../url_formatter/url_fixer_unittest.cc       |   3 +
+ .../user_data_importer/common/importer_type.h |   1 +
+ .../histograms/metadata/sql/histograms.xml    |   1 +
+ 25 files changed, 880 insertions(+), 21 deletions(-)
+ create mode 100644 chrome/browser/ui/startup/first_run_import_dialog.cc
+ create mode 100644 chrome/browser/ui/startup/first_run_import_dialog.h
+ create mode 100644 chrome/utility/importer/chromium_importer_win.cc
+ create mode 100644 chrome/utility/importer/chromium_importer_win.h
+
+diff --git a/chrome/browser/importer/importer_list.cc b/chrome/browser/importer/importer_list.cc
+index 1d7c9bca11..f271a10d3b 100644
+--- a/chrome/browser/importer/importer_list.cc
++++ b/chrome/browser/importer/importer_list.cc
+@@ -6,6 +6,13 @@
+ 
+ #include <stdint.h>
+ 
++#include <algorithm>
++#include <functional>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
+ #include "base/functional/bind.h"
+ #include "base/task/task_traits.h"
+ #include "base/task/thread_pool.h"
+@@ -24,6 +31,14 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)
++#include "base/base_paths.h"
++#include "base/files/file.h"
++#include "base/files/file_util.h"
++#include "base/json/json_reader.h"
++#include "base/path_service.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/time/time.h"
++#include "base/values.h"
+ #include "chrome/common/importer/edge_importer_utils_win.h"
+ #endif
+ 
+@@ -69,6 +84,111 @@ void DetectBuiltinWindowsProfiles(
+   }
+ }
+ 
++// Returns what can be imported from a profile folder of a Chromium browser.
++uint16_t GetChromiumServices(const base::FilePath& path) {
++  uint16_t services = user_data_importer::NONE;
++  if (base::PathExists(path.AppendASCII("History"))) {
++    services |= user_data_importer::HISTORY;
++  }
++  if (base::PathExists(path.AppendASCII("Bookmarks")) ||
++      base::PathExists(path.AppendASCII("AccountBookmarks"))) {
++    services |= user_data_importer::FAVORITES;
++  }
++  return services;
++}
++
++// Adds the profiles of a browser that is based on Chromium.
++void DetectChromiumProfiles(
++    int name_id,
++    const base::FilePath& user_data_dir,
++    std::vector<user_data_importer::SourceProfile>* profiles) {
++  // The folders of the profiles and the names that the user gave them.
++  std::vector<std::pair<base::FilePath, std::u16string>> folders;
++  std::string json;
++  std::optional<base::DictValue> local_state;
++  if (base::ReadFileToString(user_data_dir.AppendASCII("Local State"), &json)) {
++    local_state = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
++  }
++  if (const base::DictValue* cache =
++          local_state
++              ? local_state->FindDictByDottedPath("profile.info_cache")
++              : nullptr) {
++    for (const auto [folder, info] : *cache) {
++      const base::FilePath name = base::FilePath::FromUTF8Unsafe(folder);
++      if (name.empty() || name != name.BaseName() || name.ReferencesParent()) {
++        continue;
++      }
++      const std::string* profile_name =
++          info.is_dict() ? info.GetDict().FindString("name") : nullptr;
++      folders.emplace_back(
++          user_data_dir.Append(name),
++          base::UTF8ToUTF16(profile_name ? *profile_name : folder));
++    }
++  }
++  if (folders.empty()) {
++    folders.emplace_back(user_data_dir.AppendASCII("Default"), u"");
++  }
++  // Older versions of Opera don't have a folder for each profile.
++  if (!base::PathExists(folders.front().first)) {
++    folders.emplace_back(user_data_dir, u"");
++  }
++
++  std::vector<user_data_importer::SourceProfile> found;
++  for (const auto& [path, profile_name] : folders) {
++    const uint16_t services = GetChromiumServices(path);
++    if (services == user_data_importer::NONE) {
++      continue;
++    }
++    user_data_importer::SourceProfile profile;
++    profile.importer_name = l10n_util::GetStringUTF16(name_id);
++    profile.profile = profile_name;
++    profile.importer_type = user_data_importer::TYPE_CHROMIUM;
++    profile.source_path = path;
++    profile.services_supported = services;
++    found.push_back(std::move(profile));
++  }
++  // The name only helps to choose between several profiles.
++  if (found.size() == 1) {
++    found[0].profile.clear();
++  }
++  profiles->insert(profiles->end(), found.begin(), found.end());
++}
++
++// Returns when a profile of a Chromium browser was last used.
++base::Time GetLastUsed(const user_data_importer::SourceProfile& profile) {
++  base::File::Info info;
++  return base::GetFileInfo(profile.source_path.AppendASCII("History"), &info)
++             ? info.last_modified
++             : base::Time();
++}
++
++void DetectChromiumBrowsers(
++    std::vector<user_data_importer::SourceProfile>* profiles) {
++  base::FilePath local;
++  if (base::PathService::Get(base::DIR_LOCAL_APP_DATA, &local)) {
++    DetectChromiumProfiles(
++        IDS_IMPORT_FROM_CHROME,
++        local.AppendASCII("Google").AppendASCII("Chrome").AppendASCII(
++            "User Data"),
++        profiles);
++    DetectChromiumProfiles(
++        IDS_IMPORT_FROM_EDGE,
++        local.AppendASCII("Microsoft").AppendASCII("Edge").AppendASCII(
++            "User Data"),
++        profiles);
++  }
++  base::FilePath roaming;
++  if (base::PathService::Get(base::DIR_ROAMING_APP_DATA, &roaming)) {
++    const base::FilePath opera = roaming.AppendASCII("Opera Software");
++    DetectChromiumProfiles(IDS_IMPORT_FROM_OPERA,
++                           opera.AppendASCII("Opera Stable"), profiles);
++    DetectChromiumProfiles(IDS_IMPORT_FROM_OPERA_GX,
++                           opera.AppendASCII("Opera GX Stable"), profiles);
++  }
++  // The first one is preselected, so it should be the one the user means.
++  std::ranges::stable_sort(*profiles, std::ranges::greater(), &GetLastUsed);
++}
++
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ #if BUILDFLAG(IS_MAC)
+@@ -168,6 +288,7 @@ std::vector<user_data_importer::SourceProfile> DetectSourceProfilesWorker(
+   // The first run import will automatically take settings from the first
+   // profile detected, which should be the user's current default.
+ #if BUILDFLAG(IS_WIN)
++  DetectChromiumBrowsers(&profiles);
+   if (shell_integration::IsFirefoxDefaultBrowser()) {
+     DetectFirefoxProfiles(locale, &profiles);
+     DetectBuiltinWindowsProfiles(&profiles);
+diff --git a/chrome/browser/importer/importer_uma.cc b/chrome/browser/importer/importer_uma.cc
+index d50675a79e..6cff916ad5 100644
+--- a/chrome/browser/importer/importer_uma.cc
++++ b/chrome/browser/importer/importer_uma.cc
+@@ -47,6 +47,9 @@ void LogImporterUseToMetrics(const std::string& metric_postfix,
+     case user_data_importer::TYPE_EDGE:
+       metrics_type = IMPORTER_METRICS_EDGE;
+       break;
++    case user_data_importer::TYPE_CHROMIUM:
++      metrics_type = IMPORTER_METRICS_UNKNOWN;
++      break;
+ #endif
+     case user_data_importer::TYPE_FIREFOX:
+       metrics_type = IMPORTER_METRICS_FIREFOX3;
+diff --git a/chrome/browser/importer/profile_writer.cc b/chrome/browser/importer/profile_writer.cc
+index a29027ec2b..69f148c11a 100644
+--- a/chrome/browser/importer/profile_writer.cc
++++ b/chrome/browser/importer/profile_writer.cc
+@@ -27,6 +27,7 @@
+ #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
+ #include "components/bookmarks/browser/bookmark_model.h"
+ #include "components/bookmarks/browser/bookmark_node.h"
++#include "components/bookmarks/common/bookmark_bar_visibility_state.h"
+ #include "components/bookmarks/common/bookmark_pref_names.h"
+ #include "components/favicon/core/favicon_service.h"
+ #include "components/history/core/browser/history_service.h"
+@@ -73,7 +74,12 @@ std::u16string GenerateUniqueFolderName(const BookmarkNode* parent,
+ 
+ // Shows the bookmarks toolbar.
+ void ShowBookmarkBar(Profile* profile) {
++  // The second setting is the one that counts, and also changes the first one,
++  // but only while a feature is on.
+   profile->GetPrefs()->SetBoolean(bookmarks::prefs::kShowBookmarkBar, true);
++  profile->GetPrefs()->SetInteger(
++      bookmarks::prefs::kBookmarkBarVisibilityState,
++      static_cast<int>(bookmarks::BookmarkBarVisibilityState::kAlwaysShow));
+ }
+ 
+ }  // namespace
+diff --git a/chrome/browser/startup/startup_features.cc b/chrome/browser/startup/startup_features.cc
+index 6d06d892d0..82431af142 100644
+--- a/chrome/browser/startup/startup_features.cc
++++ b/chrome/browser/startup/startup_features.cc
+@@ -9,7 +9,8 @@
+ 
+ namespace features {
+ 
+-BASE_FEATURE(kLaunchOnStartup, base::FEATURE_DISABLED_BY_DEFAULT);
++// Shows the setting. It is off until the user turns it on.
++BASE_FEATURE(kLaunchOnStartup, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE_ENUM_PARAM(LaunchOnStartupMode,
+                         kLaunchOnStartupModeParam,
+@@ -42,15 +43,8 @@ bool IsForegroundLaunchInfoBarEnabled() {
+   if (!IsForegroundLaunchEnabled()) {
+     return false;
+   }
+-  const std::optional<bool> infobar_override =
+-      base::FeatureList::GetStateIfOverridden(kLaunchOnStartupInfoBar);
+-  if (!infobar_override.has_value()) {
+-    // If the infobar feature flag is not available / configured, use the base
+-    // feature flag.
+-    return true;
+-  }
+-
+-  return *infobar_override;
++  // The setting is enough: don't ask in every window.
++  return base::FeatureList::IsEnabled(kLaunchOnStartupInfoBar);
+ }
+ 
+ LaunchOnStartupDefaultPreference GetLaunchOnStartupDefaultPreference() {
+diff --git a/chrome/browser/ui/startup/BUILD.gn b/chrome/browser/ui/startup/BUILD.gn
+index 8318ebe4be..6b42745e70 100644
+--- a/chrome/browser/ui/startup/BUILD.gn
++++ b/chrome/browser/ui/startup/BUILD.gn
+@@ -197,6 +197,8 @@ source_set("impl") {
+     sources += [
+       "automation_infobar_delegate.cc",
+       "features.cc",
++      "first_run_import_dialog.cc",
++      "first_run_import_dialog.h",
+       "google_api_keys_infobar_delegate.cc",
+       "google_chrome_scheme_util.cc",
+       "infobar_utils.cc",
+@@ -223,6 +225,7 @@ source_set("impl") {
+       "//chrome/browser/custom_handlers",
+       "//chrome/browser/extensions",
+       "//chrome/browser/headless:command_processor",
++      "//chrome/browser/importer",
+       "//chrome/browser/lifetime",
+       "//chrome/browser/obsolete_system",
+       "//chrome/browser/prefs",
+@@ -260,6 +263,7 @@ source_set("impl") {
+       "//chrome/common:version_header",
+       "//chrome/common/extensions",
+       "//chrome/installer/util:with_no_strings",
++      "//components/bookmarks/common",
+       "//components/custom_handlers",
+       "//components/google/core/common",
+       "//components/headless/policy",
+@@ -269,9 +273,11 @@ source_set("impl") {
+       "//components/services/app_service/public/cpp:app_types",
+       "//components/strings:components_strings",
+       "//components/url_formatter",
++      "//components/user_data_importer/common",
+       "//extensions/browser",
+       "//net",
+       "//printing/buildflags",
++      "//ui/base/interaction",
+     ]
+     if (is_chromeos) {
+       deps += [
+diff --git a/chrome/browser/ui/startup/first_run_import_dialog.cc b/chrome/browser/ui/startup/first_run_import_dialog.cc
+new file mode 100644
+index 0000000000..8d69beaba8
+--- /dev/null
++++ b/chrome/browser/ui/startup/first_run_import_dialog.cc
+@@ -0,0 +1,223 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/startup/first_run_import_dialog.h"
++
++#include <stdint.h>
++
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/memory/weak_ptr.h"
++#include "base/strings/strcat.h"
++#include "base/task/sequenced_task_runner.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/importer/external_process_importer_host.h"
++#include "chrome/browser/importer/importer_list.h"
++#include "chrome/browser/importer/importer_progress_observer.h"
++#include "chrome/browser/importer/profile_writer.h"
++#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
++#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/dialogs/browser_dialogs.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/bookmarks/common/bookmark_bar_visibility_state.h"
++#include "components/bookmarks/common/bookmark_pref_names.h"
++#include "components/prefs/pref_service.h"
++#include "components/strings/grit/components_strings.h"
++#include "components/user_data_importer/common/importer_data_types.h"
++#include "components/user_data_importer/common/importer_type.h"
++#include "ui/base/interaction/element_identifier.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/models/dialog_model.h"
++#include "ui/base/models/dialog_model_field.h"
++#include "ui/base/models/simple_combobox_model.h"
++
++namespace {
++
++using user_data_importer::SourceProfile;
++
++DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSourceId);
++DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kBookmarksId);
++DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kHistoryId);
++
++void ShowResult(BrowserWindowInterface* browser, bool succeeded) {
++  chrome::ShowBrowserModal(
++      browser,
++      ui::DialogModel::Builder()
++          .SetInternalName("FirstRunImportResult")
++          .SetTitle(l10n_util::GetStringUTF16(
++              succeeded ? IDS_FIRST_RUN_IMPORT_DONE_TITLE
++                        : IDS_FIRST_RUN_IMPORT_FAILED_TITLE))
++          .AddParagraph(ui::DialogModelLabel(
++              succeeded ? IDS_FIRST_RUN_IMPORT_DONE_TEXT
++                        : IDS_FIRST_RUN_IMPORT_FAILED_TEXT))
++          .AddOkButton(base::DoNothing())
++          .Build());
++}
++
++// Imports from one browser and tells the user when it's done. Deletes itself.
++class ImportTask : public importer::ImporterProgressObserver {
++ public:
++  ImportTask(BrowserWindowInterface* browser,
++             std::unique_ptr<ScopedProfileKeepAlive> keep_alive,
++             const SourceProfile& source,
++             uint16_t items)
++      : browser_(browser->GetWeakPtr()), keep_alive_(std::move(keep_alive)) {
++    Profile* const profile = browser->GetProfile();
++    // Deletes itself after calling ImportEnded().
++    auto* host = new ExternalProcessImporterHost();
++    host->set_observer(this);
++    host->StartImportSettings(source, profile, items,
++                              new ProfileWriter(profile));
++  }
++  ImportTask(const ImportTask&) = delete;
++  ImportTask& operator=(const ImportTask&) = delete;
++
++ private:
++  ~ImportTask() override = default;
++
++  // importer::ImporterProgressObserver:
++  void ImportStarted() override {}
++  void ImportItemStarted(user_data_importer::ImportItem item) override {}
++  void ImportItemEnded(user_data_importer::ImportItem item) override {
++    succeeded_ = true;
++    has_bookmarks_ |= item == user_data_importer::FAVORITES;
++  }
++  void ImportEnded() override {
++    if (browser_) {
++      if (has_bookmarks_) {
++        // The second setting is the one that counts, and also changes the first
++        // one, but only while a feature is on.
++        PrefService* const prefs = browser_->GetProfile()->GetPrefs();
++        prefs->SetBoolean(bookmarks::prefs::kShowBookmarkBar, true);
++        prefs->SetInteger(
++            bookmarks::prefs::kBookmarkBarVisibilityState,
++            static_cast<int>(
++                bookmarks::BookmarkBarVisibilityState::kAlwaysShow));
++      }
++      ShowResult(browser_.get(), succeeded_);
++    }
++    delete this;
++  }
++
++  const base::WeakPtr<BrowserWindowInterface> browser_;
++  // The importer uses the profile until the end, even if the window is closed.
++  const std::unique_ptr<ScopedProfileKeepAlive> keep_alive_;
++  bool succeeded_ = false;
++  bool has_bookmarks_ = false;
++};
++
++class ImportDialogDelegate : public ui::DialogModelDelegate {
++ public:
++  ImportDialogDelegate(base::WeakPtr<BrowserWindowInterface> browser,
++                       std::vector<SourceProfile> sources)
++      : browser_(std::move(browser)), sources_(std::move(sources)) {}
++
++  void OnAccepted() {
++    const SourceProfile& source =
++        sources_[dialog_model()->GetComboboxByUniqueId(kSourceId)
++                     ->selected_index()];
++    uint16_t items = user_data_importer::NONE;
++    if (dialog_model()->GetCheckboxByUniqueId(kBookmarksId)->is_checked()) {
++      items |= user_data_importer::FAVORITES;
++    }
++    if (dialog_model()->GetCheckboxByUniqueId(kHistoryId)->is_checked()) {
++      items |= user_data_importer::HISTORY;
++    }
++    items &= source.services_supported;
++    if (!browser_ || items == user_data_importer::NONE) {
++      return;
++    }
++    auto keep_alive = ScopedProfileKeepAlive::TryAcquire(
++        browser_->GetProfile(),
++        ProfileKeepAliveOrigin::kWaitingForBookmarksImportOnFirstRun);
++    if (keep_alive) {
++      new ImportTask(browser_.get(), std::move(keep_alive), source, items);
++    }
++  }
++
++ private:
++  const base::WeakPtr<BrowserWindowInterface> browser_;
++  const std::vector<SourceProfile> sources_;
++};
++
++void OnSourcesDetected(ImporterList* list,
++                       base::WeakPtr<BrowserWindowInterface> browser) {
++  // Called by `list`, so it can only be deleted later.
++  base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, list);
++  if (!browser) {
++    return;
++  }
++
++  std::vector<SourceProfile> sources;
++  std::vector<ui::SimpleComboboxModel::Item> names;
++  for (size_t i = 0; i < list->count(); ++i) {
++    const SourceProfile& source = list->GetSourceProfileAt(i);
++    // Internet Explorer is always listed, even if it was never used.
++    if (source.importer_type == user_data_importer::TYPE_IE ||
++        !(source.services_supported &
++          (user_data_importer::FAVORITES | user_data_importer::HISTORY))) {
++      continue;
++    }
++    sources.push_back(source);
++    names.emplace_back(
++        source.profile.empty()
++            ? source.importer_name
++            : base::StrCat({source.importer_name, u" - ", source.profile}));
++  }
++  if (sources.empty()) {
++    return;
++  }
++
++  auto delegate =
++      std::make_unique<ImportDialogDelegate>(browser, std::move(sources));
++  auto* const delegate_ptr = delegate.get();
++  chrome::ShowBrowserModal(
++      browser.get(),
++      ui::DialogModel::Builder(std::move(delegate))
++          .SetInternalName("FirstRunImport")
++          .SetTitle(l10n_util::GetStringUTF16(IDS_FIRST_RUN_IMPORT_TITLE))
++          .AddParagraph(ui::DialogModelLabel(IDS_FIRST_RUN_IMPORT_TEXT))
++          .AddCombobox(
++              kSourceId, l10n_util::GetStringUTF16(IDS_FIRST_RUN_IMPORT_FROM),
++              std::make_unique<ui::SimpleComboboxModel>(std::move(names)))
++          .AddCheckbox(kBookmarksId,
++                       ui::DialogModelLabel(IDS_FIRST_RUN_IMPORT_BOOKMARKS),
++                       ui::DialogModelCheckbox::Params().SetIsChecked(true))
++          .AddCheckbox(kHistoryId,
++                       ui::DialogModelLabel(IDS_FIRST_RUN_IMPORT_HISTORY),
++                       ui::DialogModelCheckbox::Params().SetIsChecked(true))
++          .AddOkButton(base::BindOnce(&ImportDialogDelegate::OnAccepted,
++                                      base::Unretained(delegate_ptr)),
++                       ui::DialogModel::Button::Params().SetLabel(
++                           l10n_util::GetStringUTF16(
++                               IDS_FIRST_RUN_IMPORT_BUTTON)))
++          .AddCancelButton(base::DoNothing(),
++                           ui::DialogModel::Button::Params().SetLabel(
++                               l10n_util::GetStringUTF16(IDS_NOT_NOW)))
++          .Build());
++}
++
++}  // namespace
++
++void MaybeShowFirstRunImportDialog(BrowserWindowInterface* browser) {
++  if (!browser ||
++      browser->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL ||
++      browser->GetProfile()->IsOffTheRecord()) {
++    return;
++  }
++  // Deleted by OnSourcesDetected().
++  auto* const list = new ImporterList();
++  list->DetectSourceProfiles(
++      g_browser_process->GetApplicationLocale(),
++      /*include_interactive_profiles=*/false,
++      base::BindOnce(&OnSourcesDetected, base::Unretained(list),
++                     browser->GetWeakPtr()));
++}
+diff --git a/chrome/browser/ui/startup/first_run_import_dialog.h b/chrome/browser/ui/startup/first_run_import_dialog.h
+new file mode 100644
+index 0000000000..435e31a359
+--- /dev/null
++++ b/chrome/browser/ui/startup/first_run_import_dialog.h
+@@ -0,0 +1,15 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_STARTUP_FIRST_RUN_IMPORT_DIALOG_H_
++#define CHROME_BROWSER_UI_STARTUP_FIRST_RUN_IMPORT_DIALOG_H_
++
++class BrowserWindowInterface;
++
++// Looks for other browsers on this computer, and if there are any, offers to
++// import bookmarks and history from one of them in a dialog over `browser`.
++// Meant for the first time that the user opens QuickWeb.
++void MaybeShowFirstRunImportDialog(BrowserWindowInterface* browser);
++
++#endif  // CHROME_BROWSER_UI_STARTUP_FIRST_RUN_IMPORT_DIALOG_H_
+diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+index 76fae29e58..bb791f1b94 100644
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -26,6 +26,7 @@
+ #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
+ #include "chrome/browser/defaults.h"
+ #include "chrome/browser/headless/headless_command_processor.h"
++#include "chrome/browser/headless/headless_mode_util.h"
+ #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+ #include "chrome/browser/prefs/session_startup_pref.h"
+ #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+@@ -45,6 +46,7 @@
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
++#include "chrome/browser/ui/startup/first_run_import_dialog.h"
+ #include "chrome/browser/ui/startup/infobar_utils.h"
+ #include "chrome/browser/ui/startup/startup_browser_creator.h"
+ #include "chrome/browser/ui/startup/startup_infobar_observer.h"
+@@ -599,6 +601,13 @@ void StartupBrowserCreatorImpl::DetermineURLsAndLaunch(
+   BrowserWindowInterface* browser = RestoreOrCreateBrowser(
+       tabs, behavior, restore_options, process_startup, is_post_crash_launch);
+ 
++  if (is_first_run_ == chrome::startup::IsFirstRun::kYes &&
++      process_startup == chrome::startup::IsProcessStartup::kYes &&
++      promotions_enabled && !is_incognito_or_guest &&
++      !headless::IsHeadlessMode()) {
++    MaybeShowFirstRunImportDialog(browser);
++  }
++
+   tab_groups::MaybeShowSharedTabGroupVersionOutOfDateModal(browser);
+   tab_groups::MaybeShowSharedTabGroupVersionUpToDateToast(browser);
+ 
+diff --git a/chrome/browser/ui/startup/startup_tab_provider.cc b/chrome/browser/ui/startup/startup_tab_provider.cc
+index 4e71f75cea..521c98d4c6 100644
+--- a/chrome/browser/ui/startup/startup_tab_provider.cc
++++ b/chrome/browser/ui/startup/startup_tab_provider.cc
+@@ -339,7 +339,10 @@ StartupTabProviderImpl::ParseTabFromCommandLineArg(
+       // named 'about' if the browser was started with a about:foo argument.
+       // http://crbug.com/40389934: Always use URLFixerUpper on file:// URLs,
+       // otherwise we wouldn't correctly handle '#' in a file name.
+-      if (!url.is_valid() || url.SchemeIsFile()) {
++      // quickweb:// is another way to write chrome://, and has to become that
++      // before the check below, which only lets a few of those pages through.
++      if (!url.is_valid() || url.SchemeIsFile() ||
++          url.SchemeIs(url_formatter::kQuickWebScheme)) {
+         base::ScopedAllowBlocking allow_blocking;
+         url = url_formatter::FixupRelativeFile(cur_dir, arg_path);
+       }
+diff --git a/chrome/browser/ui/startup/startup_tab_provider_unittest.cc b/chrome/browser/ui/startup/startup_tab_provider_unittest.cc
+index 7b1a2ee6ba..b01c46c150 100644
+--- a/chrome/browser/ui/startup/startup_tab_provider_unittest.cc
++++ b/chrome/browser/ui/startup/startup_tab_provider_unittest.cc
+@@ -230,6 +230,22 @@ TEST(StartupTabProviderTest, GetCommandLineTabs) {
+               instance.HasCommandLineTabs(command_line, base::FilePath()));
+   }
+ 
++  // quickweb:// is chrome://, of which only a few pages can be opened this way.
++  {
++    StartupTabProviderImpl instance;
++    base::CommandLine blocked(base::CommandLine::NO_PROGRAM);
++    blocked.AppendArg("quickweb://settings/onStartup");
++    EXPECT_TRUE(
++        instance.GetCommandLineTabs(blocked, base::FilePath(), &profile)
++            .empty());
++    base::CommandLine allowed(base::CommandLine::NO_PROGRAM);
++    allowed.AppendArg("quickweb://settings/resetProfileSettings");
++    StartupTabs output =
++        instance.GetCommandLineTabs(allowed, base::FilePath(), &profile);
++    ASSERT_EQ(1u, output.size());
++    EXPECT_EQ(GURL("chrome://settings/resetProfileSettings"), output[0].url);
++  }
++
+   // Simple use. Pass google.com URL.
+   {
+     base::CommandLine command_line(
+diff --git a/chrome/common/importer/profile_import_process_param_traits_macros.h b/chrome/common/importer/profile_import_process_param_traits_macros.h
+index b19a5aa8ce..3b45461e96 100644
+--- a/chrome/common/importer/profile_import_process_param_traits_macros.h
++++ b/chrome/common/importer/profile_import_process_param_traits_macros.h
+@@ -23,7 +23,7 @@
+ #if BUILDFLAG(IS_WIN)
+ IPC_ENUM_TRAITS_MIN_MAX_VALUE(user_data_importer::ImporterType,
+                               user_data_importer::TYPE_UNKNOWN,
+-                              user_data_importer::TYPE_EDGE)
++                              user_data_importer::TYPE_CHROMIUM)
+ #else
+ IPC_ENUM_TRAITS_MIN_MAX_VALUE(user_data_importer::ImporterType,
+                               user_data_importer::TYPE_UNKNOWN,
+diff --git a/chrome/installer/util/auto_launch_util.cc b/chrome/installer/util/auto_launch_util.cc
+index 0285da4924..e79a15682a 100644
+--- a/chrome/installer/util/auto_launch_util.cc
++++ b/chrome/installer/util/auto_launch_util.cc
+@@ -25,14 +25,19 @@
+ 
+ namespace auto_launch_util {
+ 
+-// The prefix of the Chrome Auto-launch key under the Run key.
+-constexpr wchar_t kAutolaunchKeyValue[] = L"GoogleChromeAutoLaunch";
++// The prefix of the QuickWeb auto-launch key under the Run key.
++constexpr wchar_t kAutolaunchKeyValue[] = L"QuickWebAutoLaunch";
++
++// The prefix that QuickWeb 0.0.1 used.
++constexpr wchar_t kOldAutolaunchKeyValue[] = L"GoogleChromeAutoLaunch";
++
++namespace {
+ 
+ // Builds a registry key name to use when deciding where to read/write the auto-
+ // launch value to/from. It takes into account the path of the profile so that
+ // different installations of Chrome don't conflict. Returns an empty string if
+ // the key name cannot be determined.
+-std::wstring GetAutoLaunchKeyName() {
++std::wstring GetKeyName(const wchar_t* prefix) {
+   base::FilePath path;
+   if (!base::PathService::Get(chrome::DIR_USER_DATA, &path)) {
+     return {};
+@@ -48,10 +53,24 @@ std::wstring GetAutoLaunchKeyName() {
+   // path, primarily to keep the registry key name shorter since we do not need
+   // cryptographic collision resistance.
+   const auto truncated_hash = base::span<const uint8_t>(hash).first<16>();
+-  return base::StrCat({kAutolaunchKeyValue, L"_",
++  return base::StrCat({prefix, L"_",
+                        base::ASCIIToWide(base::HexEncode(truncated_hash))});
+ }
+ 
++// Removes the entry that QuickWeb 0.0.1 made. The name contains a hash of the
++// path of QuickWeb's own profile, so this never matches Google Chrome's entry.
++void RemoveOldEntry() {
++  if (auto key_name = GetKeyName(kOldAutolaunchKeyValue); !key_name.empty()) {
++    base::win::RemoveCommandFromAutoRun(HKEY_CURRENT_USER, key_name);
++  }
++}
++
++}  // namespace
++
++std::wstring GetAutoLaunchKeyName() {
++  return GetKeyName(kAutolaunchKeyValue);
++}
++
+ void EnableStartAtLogin(StartupLaunchMode startup_launch_mode) {
+   base::FilePath application_dir;
+   if (!base::PathService::Get(base::DIR_EXE, &application_dir)) {
+@@ -70,6 +89,7 @@ void EnableStartAtLogin(StartupLaunchMode startup_launch_mode) {
+       cmd_line.AppendSwitch(switches::kStartupForegroundLaunch);
+       break;
+   }
++  RemoveOldEntry();
+   if (auto key_name = GetAutoLaunchKeyName(); !key_name.empty()) {
+     base::win::AddCommandToAutoRun(HKEY_CURRENT_USER, key_name,
+                                    cmd_line.GetCommandLineString());
+@@ -77,6 +97,7 @@ void EnableStartAtLogin(StartupLaunchMode startup_launch_mode) {
+ }
+ 
+ void DisableStartAtLogin() {
++  RemoveOldEntry();
+   if (auto key_name = GetAutoLaunchKeyName(); !key_name.empty()) {
+     base::win::RemoveCommandFromAutoRun(HKEY_CURRENT_USER, key_name);
+   }
+diff --git a/chrome/installer/util/auto_launch_util_unittest.cc b/chrome/installer/util/auto_launch_util_unittest.cc
+index 5ecadc8d49..758a1a0004 100644
+--- a/chrome/installer/util/auto_launch_util_unittest.cc
++++ b/chrome/installer/util/auto_launch_util_unittest.cc
+@@ -13,5 +13,5 @@ TEST(AutoLaunchUtilTest, KeyNameKnownAnswer) {
+   const base::FilePath path(FILE_PATH_LITERAL("C:\\foobar"));
+   base::ScopedPathOverride path_override(chrome::DIR_USER_DATA, path);
+   EXPECT_EQ(auto_launch_util::GetAutoLaunchKeyName(),
+-            L"GoogleChromeAutoLaunch_77A34B8C72FB474DE57439E114D86EE5");
++            L"QuickWebAutoLaunch_77A34B8C72FB474DE57439E114D86EE5");
+ }
+diff --git a/chrome/utility/BUILD.gn b/chrome/utility/BUILD.gn
+index e5b851a44d..52a8b8597b 100644
+--- a/chrome/utility/BUILD.gn
++++ b/chrome/utility/BUILD.gn
+@@ -129,6 +129,8 @@ static_library("utility") {
+     }
+     if (is_win) {
+       sources += [
++        "importer/chromium_importer_win.cc",
++        "importer/chromium_importer_win.h",
+         "importer/edge_database_reader_win.cc",
+         "importer/edge_database_reader_win.h",
+         "importer/edge_importer_win.cc",
+diff --git a/chrome/utility/importer/chromium_importer_win.cc b/chrome/utility/importer/chromium_importer_win.cc
+new file mode 100644
+index 0000000000..4f0f9c0fc5
+--- /dev/null
++++ b/chrome/utility/importer/chromium_importer_win.cc
+@@ -0,0 +1,333 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/utility/importer/chromium_importer_win.h"
++
++#include <map>
++#include <optional>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/json/json_reader.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/threading/platform_thread.h"
++#include "base/time/time.h"
++#include "base/values.h"
++#include "chrome/common/importer/importer_bridge.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/favicon_base/favicon_usage_data.h"
++#include "components/user_data_importer/common/imported_bookmark_entry.h"
++#include "components/user_data_importer/common/importer_data_types.h"
++#include "components/user_data_importer/common/importer_url_row.h"
++#include "components/user_data_importer/content/favicon_reencode.h"
++#include "sql/database.h"
++#include "sql/statement.h"
++
++namespace {
++
++using user_data_importer::ImportedBookmarkEntry;
++
++inline constexpr sql::Database::Tag kDatabaseTag{"ChromiumImporter"};
++
++// Bookmarks of a signed-in user can be in a file of their own.
++constexpr const char* kBookmarkFiles[] = {"Bookmarks", "AccountBookmarks"};
++
++// Pages that belong to the other browser would not open here.
++bool IsBrowserPage(const GURL& url) {
++  for (const char* scheme :
++       {"about", "browser", "chrome", "chrome-extension", "chrome-native",
++        "chrome-search", "chrome-untrusted", "devtools", "edge", "opera"}) {
++    if (url.SchemeIs(scheme)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++base::Time ParseTime(const std::string* microseconds) {
++  int64_t value = 0;
++  if (!microseconds || !base::StringToInt64(*microseconds, &value) ||
++      value <= 0) {
++    return base::Time::Now();
++  }
++  return base::Time::FromDeltaSinceWindowsEpoch(base::Microseconds(value));
++}
++
++// Adds everything in `folder`, whose own name is the last part of `path`.
++void AddChildren(const base::DictValue& folder,
++                 bool in_toolbar,
++                 const std::vector<std::u16string>& path,
++                 std::vector<ImportedBookmarkEntry>& bookmarks) {
++  const base::ListValue* children = folder.FindList("children");
++  if (!children) {
++    return;
++  }
++  for (const base::Value& child : *children) {
++    const base::DictValue* node = child.GetIfDict();
++    const std::string* type = node ? node->FindString("type") : nullptr;
++    if (!type) {
++      continue;
++    }
++
++    const std::string* name = node->FindString("name");
++    ImportedBookmarkEntry entry;
++    entry.in_toolbar = in_toolbar;
++    entry.path = path;
++    entry.title = name ? base::UTF8ToUTF16(*name) : std::u16string();
++    entry.creation_time = ParseTime(node->FindString("date_added"));
++
++    if (*type == "folder") {
++      const base::ListValue* grandchildren = node->FindList("children");
++      if (grandchildren && !grandchildren->empty()) {
++        // Folders with content are created from the paths of their content.
++        std::vector<std::u16string> child_path = path;
++        child_path.push_back(entry.title);
++        AddChildren(*node, in_toolbar, child_path, bookmarks);
++        continue;
++      }
++      entry.is_folder = true;
++    } else {
++      const std::string* url = node->FindString("url");
++      entry.url = url ? GURL(*url) : GURL();
++      if (*type != "url" || !entry.url.is_valid() || IsBrowserPage(entry.url)) {
++        continue;
++      }
++      entry.is_folder = false;
++    }
++    bookmarks.push_back(std::move(entry));
++  }
++}
++
++void AddRoot(const base::DictValue& root,
++             bool in_toolbar,
++             std::vector<ImportedBookmarkEntry>& bookmarks) {
++  const std::string* name = root.FindString("name");
++  AddChildren(root, in_toolbar,
++              {name ? base::UTF8ToUTF16(*name) : std::u16string()}, bookmarks);
++}
++
++// Returns false if `json` is not a bookmarks file.
++bool ParseBookmarks(std::string_view json,
++                    std::vector<ImportedBookmarkEntry>& bookmarks) {
++  std::optional<base::DictValue> file =
++      base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
++  const base::DictValue* roots = file ? file->FindDict("roots") : nullptr;
++  if (!roots) {
++    return false;
++  }
++  for (const auto [key, value] : *roots) {
++    const base::DictValue* root = value.GetIfDict();
++    if (!root) {
++      continue;
++    }
++    if (key != "custom_root") {
++      AddRoot(*root, /*in_toolbar=*/key == "bookmark_bar", bookmarks);
++      continue;
++    }
++    // Opera keeps its Speed Dial, pinboards, and other folders here.
++    for (const auto [custom_key, custom_value] : *root) {
++      if (custom_key != "trash" && custom_value.is_dict()) {
++        AddRoot(custom_value.GetDict(), /*in_toolbar=*/false, bookmarks);
++      }
++    }
++  }
++  return true;
++}
++
++}  // namespace
++
++ChromiumImporter::ChromiumImporter() = default;
++
++ChromiumImporter::~ChromiumImporter() = default;
++
++void ChromiumImporter::StartImport(
++    const user_data_importer::SourceProfile& source_profile,
++    uint16_t items,
++    ImporterBridge* bridge) {
++  bridge_ = bridge;
++  source_path_ = source_profile.source_path;
++  browser_name_ = source_profile.importer_name;
++
++  // An item only counts as imported once it has ended, so when nothing could be
++  // read, the user sees that the import failed.
++  bridge_->NotifyStarted();
++  bool history = false;
++  bool favorites = false;
++  if ((items & user_data_importer::HISTORY) && !cancelled()) {
++    bridge_->NotifyItemStarted(user_data_importer::HISTORY);
++    history = ImportHistory();
++  }
++  if ((items & user_data_importer::FAVORITES) && !cancelled()) {
++    bridge_->NotifyItemStarted(user_data_importer::FAVORITES);
++    favorites = ImportBookmarks();
++  }
++  // Icons are only kept for pages that are in the history or the bookmarks, so
++  // they have to come after those. But this process is stopped as soon as the
++  // last item has ended, so they have to be done before that.
++  if (!cancelled()) {
++    ImportFavicons();
++  }
++  if (history) {
++    bridge_->NotifyItemEnded(user_data_importer::HISTORY);
++  }
++  if (favorites) {
++    bridge_->NotifyItemEnded(user_data_importer::FAVORITES);
++  }
++  bridge_->NotifyEnded();
++}
++
++bool ChromiumImporter::ImportHistory() {
++  base::ScopedTempDir temp_dir;
++  if (!temp_dir.CreateUniqueTempDir()) {
++    return false;
++  }
++  sql::Database db(kDatabaseTag);
++  if (!OpenCopy("History", "SELECT count(*) FROM urls", temp_dir.GetPath(),
++                db)) {
++    return false;
++  }
++
++  sql::Statement s(db.GetUniqueStatement(
++      "SELECT url,title,visit_count,typed_count,last_visit_time FROM urls "
++      "WHERE hidden=0 AND last_visit_time>0"));
++  std::vector<user_data_importer::ImporterURLRow> rows;
++  while (s.Step() && !cancelled()) {
++    GURL url(s.ColumnStringView(0));
++    if (!url.is_valid() || IsBrowserPage(url)) {
++      continue;
++    }
++    user_data_importer::ImporterURLRow row(url);
++    row.title = s.ColumnString16(1);
++    row.visit_count = s.ColumnInt(2);
++    row.typed_count = s.ColumnInt(3);
++    row.last_visit = s.ColumnTime(4);
++    row.hidden = false;
++    rows.push_back(std::move(row));
++    imported_urls_.insert(std::move(url));
++  }
++  if (!s.Succeeded() && rows.empty()) {
++    return false;
++  }
++  if (!rows.empty() && !cancelled()) {
++    bridge_->SetHistoryItems(rows, user_data_importer::VISIT_SOURCE_BROWSED);
++  }
++  return true;
++}
++
++bool ChromiumImporter::ImportBookmarks() {
++  bool found = false;
++  std::vector<ImportedBookmarkEntry> bookmarks;
++  for (const char* name : kBookmarkFiles) {
++    std::string json;
++    if (base::ReadFileToString(source_path_.AppendASCII(name), &json) &&
++        ParseBookmarks(json, bookmarks)) {
++      found = true;
++    }
++  }
++  if (!bookmarks.empty() && !cancelled()) {
++    for (const ImportedBookmarkEntry& bookmark : bookmarks) {
++      if (!bookmark.is_folder) {
++        imported_urls_.insert(bookmark.url);
++      }
++    }
++    // For example "Imported (Opera)".
++    bridge_->AddBookmarks(
++        bookmarks, base::StrCat({bridge_->GetLocalizedString(IDS_BOOKMARK_GROUP),
++                                 u" (", browser_name_, u")"}));
++  }
++  return found;
++}
++
++void ChromiumImporter::ImportFavicons() {
++  base::ScopedTempDir temp_dir;
++  if (imported_urls_.empty() || !temp_dir.CreateUniqueTempDir()) {
++    return;
++  }
++  sql::Database db(kDatabaseTag);
++  if (!OpenCopy("Favicons", "SELECT count(*) FROM icon_mapping",
++                temp_dir.GetPath(), db)) {
++    return;
++  }
++
++  std::map<int64_t, std::set<GURL>> pages_by_icon;
++  sql::Statement mapping(
++      db.GetUniqueStatement("SELECT icon_id,page_url FROM icon_mapping"));
++  while (mapping.Step() && !cancelled()) {
++    GURL page(mapping.ColumnStringView(1));
++    if (imported_urls_.contains(page)) {
++      pages_by_icon[mapping.ColumnInt64(0)].insert(std::move(page));
++    }
++  }
++
++  // Imported icons are stored at 16 pixels, so prefer an icon of that size.
++  sql::Statement icon(db.GetUniqueStatement(
++      "SELECT f.url,b.image_data FROM favicons f "
++      "JOIN favicon_bitmaps b ON b.icon_id=f.id WHERE f.id=? AND f.icon_type=1 "
++      "ORDER BY b.width=16 DESC,b.width DESC LIMIT 1"));
++  favicon_base::FaviconUsageDataList favicons;
++  for (auto& [id, pages] : pages_by_icon) {
++    if (cancelled()) {
++      return;
++    }
++    icon.Reset(/*clear_bound_vars=*/true);
++    icon.BindInt64(0, id);
++    if (!icon.Step()) {
++      continue;
++    }
++    favicon_base::FaviconUsageData data;
++    data.favicon_url = GURL(icon.ColumnStringView(0));
++    std::optional<std::vector<uint8_t>> png =
++        importer::ReencodeFavicon(icon.ColumnBlob(1));
++    if (!data.favicon_url.is_valid() || !png) {
++      continue;
++    }
++    data.png_data = *std::move(png);
++    data.urls = std::move(pages);
++    favicons.push_back(std::move(data));
++  }
++  if (!favicons.empty()) {
++    bridge_->SetFavicons(favicons);
++  }
++}
++
++bool ChromiumImporter::OpenCopy(const std::string& name,
++                                base::cstring_view check_sql,
++                                const base::FilePath& temp_dir,
++                                sql::Database& db) {
++  constexpr int kAttempts = 3;
++  for (int attempt = 0; attempt < kAttempts && !cancelled(); ++attempt) {
++    if (attempt) {
++      base::PlatformThread::Sleep(base::Milliseconds(300));
++    }
++    // Every attempt gets a folder of its own, so that nothing is left over from
++    // the one before.
++    const base::FilePath dir =
++        temp_dir.AppendASCII(base::NumberToString(attempt));
++    if (!base::CreateDirectory(dir) ||
++        !base::CopyFile(source_path_.AppendASCII(name),
++                        dir.AppendASCII(name))) {
++      continue;
++    }
++    // Changes that are not in the database itself yet.
++    for (const char* suffix : {"-journal", "-wal"}) {
++      const base::FilePath file = source_path_.AppendASCII(name + suffix);
++      if (base::PathExists(file)) {
++        base::CopyFile(file, dir.AppendASCII(name + suffix));
++      }
++    }
++    if (db.Open(dir.AppendASCII(name))) {
++      sql::Statement check(db.GetUniqueStatement(check_sql));
++      if (check.is_valid() && check.Step()) {
++        return true;
++      }
++    }
++    db.Close();
++  }
++  return false;
++}
+diff --git a/chrome/utility/importer/chromium_importer_win.h b/chrome/utility/importer/chromium_importer_win.h
+new file mode 100644
+index 0000000000..7a6c22c234
+--- /dev/null
++++ b/chrome/utility/importer/chromium_importer_win.h
+@@ -0,0 +1,60 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_UTILITY_IMPORTER_CHROMIUM_IMPORTER_WIN_H_
++#define CHROME_UTILITY_IMPORTER_CHROMIUM_IMPORTER_WIN_H_
++
++#include <stdint.h>
++
++#include <set>
++#include <string>
++
++#include "base/files/file_path.h"
++#include "base/strings/cstring_view.h"
++#include "chrome/utility/importer/importer.h"
++#include "url/gurl.h"
++
++namespace sql {
++class Database;
++}  // namespace sql
++
++// Imports bookmarks, history, and the icons that belong to them from a profile
++// of another browser that is based on Chromium, such as Google Chrome or Opera.
++// Only reads the other browser's files, which may be in use.
++class ChromiumImporter : public Importer {
++ public:
++  ChromiumImporter();
++
++  ChromiumImporter(const ChromiumImporter&) = delete;
++  ChromiumImporter& operator=(const ChromiumImporter&) = delete;
++
++  // Importer:
++  void StartImport(const user_data_importer::SourceProfile& source_profile,
++                   uint16_t items,
++                   ImporterBridge* bridge) override;
++
++ private:
++  ~ChromiumImporter() override;
++
++  // These return false if the data could not be read.
++  bool ImportHistory();
++  bool ImportBookmarks();
++
++  // Imports the icons of the pages in `imported_urls_`.
++  void ImportFavicons();
++
++  // Opens a temporary copy of a database in the profile, because the browser
++  // locks the original while it runs. The copy can be damaged if the browser
++  // writes at the same moment, so `check_sql` has to run on it successfully.
++  bool OpenCopy(const std::string& name,
++                base::cstring_view check_sql,
++                const base::FilePath& temp_dir,
++                sql::Database& db);
++
++  base::FilePath source_path_;
++  std::u16string browser_name_;
++  std::set<GURL> imported_urls_;
++};
++
++#endif  // CHROME_UTILITY_IMPORTER_CHROMIUM_IMPORTER_WIN_H_
+diff --git a/chrome/utility/importer/importer_creator.cc b/chrome/utility/importer/importer_creator.cc
+index 5f8f27c70b..4357e6313d 100644
+--- a/chrome/utility/importer/importer_creator.cc
++++ b/chrome/utility/importer/importer_creator.cc
+@@ -11,6 +11,7 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include "chrome/common/importer/edge_importer_utils_win.h"
++#include "chrome/utility/importer/chromium_importer_win.h"
+ #include "chrome/utility/importer/edge_importer_win.h"
+ #include "chrome/utility/importer/ie_importer_win.h"
+ #endif
+@@ -33,6 +34,8 @@ scoped_refptr<Importer> CreateImporterByType(
+       if (IsEdgeFavoritesLegacyMode())
+         return new IEImporter();
+       return new EdgeImporter();
++    case user_data_importer::TYPE_CHROMIUM:
++      return new ChromiumImporter();
+ #endif
+     case user_data_importer::TYPE_BOOKMARKS_FILE:
+       return new BookmarksFileImporter();
+diff --git a/components/omnibox/browser/builtin_provider.cc b/components/omnibox/browser/builtin_provider.cc
+index ea54a7ac14..7dab456d06 100644
+--- a/components/omnibox/browser/builtin_provider.cc
++++ b/components/omnibox/browser/builtin_provider.cc
+@@ -49,9 +49,19 @@ void BuiltinProvider::DoBuiltinAutocompletion(const std::u16string& text) {
+   const size_t kAboutSchemeLength = strlen(url::kAboutScheme);
+   const std::u16string kAbout =
+       base::StrCat({url::kAboutScheme16, url::kStandardSchemeSeparator16});
+-  const std::u16string embedderAbout = base::StrCat(
++  // Suggest quickweb:// addresses, unless the user is typing chrome://.
++  std::u16string embedderAbout = base::StrCat(
+       {base::UTF8ToUTF16(client_->GetEmbedderRepresentationOfAboutScheme()),
+        url::kStandardSchemeSeparator16});
++  const std::u16string brandedAbout =
++      url_formatter::ShowQuickWebScheme(embedderAbout);
++  const std::u16string typed_scheme = text.substr(0, text.find(u':'));
++  const bool branded =
++      !base::StartsWith(embedderAbout, typed_scheme,
++                        base::CompareCase::INSENSITIVE_ASCII);
++  if (branded) {
++    embedderAbout = brandedAbout;
++  }
+ 
+   const int kUrl = ACMatchClassification::URL;
+   const int kMatch = kUrl | ACMatchClassification::MATCH;
+@@ -73,7 +83,8 @@ void BuiltinProvider::DoBuiltinAutocompletion(const std::u16string& text) {
+     // Include some common builtin URLs as the user types the scheme.
+     for (const std::u16string& url :
+          client_->GetBuiltinsToProvideAsUserTypes()) {
+-      AddBuiltinMatch(url, std::u16string(), styles);
++      AddBuiltinMatch(branded ? url_formatter::ShowQuickWebScheme(url) : url,
++                      std::u16string(), styles);
+     }
+   } else {
+     // Match input about: or |embedderAbout| URL input against builtin URLs.
+@@ -164,7 +175,8 @@ void BuiltinProvider::AddBuiltinMatch(const std::u16string& match_string,
+   match.suggest_type = omnibox::TYPE_NAVIGATION;
+   match.fill_into_edit = match_string;
+   match.inline_autocompletion = inline_completion;
+-  match.destination_url = GURL(match_string);
++  match.destination_url =
++      url_formatter::FixupURL(base::UTF16ToUTF8(match_string));
+   match.contents = match_string;
+   match.contents_class = styles;
+   matches_.push_back(match);
+diff --git a/components/omnibox/browser/location_bar_model_impl.cc b/components/omnibox/browser/location_bar_model_impl.cc
+index 2222edd645..8b9a41faaf 100644
+--- a/components/omnibox/browser/location_bar_model_impl.cc
++++ b/components/omnibox/browser/location_bar_model_impl.cc
+@@ -20,6 +20,7 @@
+ #include "components/search_engines/template_url_service.h"
+ #include "components/security_state/core/security_state.h"
+ #include "components/strings/grit/components_strings.h"
++#include "components/url_formatter/url_fixer.h"
+ #include "components/web_distiller/core/url_constants.h"
+ #include "components/web_distiller/core/url_utils.h"
+ #include "net/cert/cert_status_flags.h"
+@@ -147,11 +148,14 @@ std::u16string LocationBarModelImpl::GetFormattedURL(
+   // Note that we can't unescape spaces here, because if the user copies this
+   // and pastes it into another program, that program may think the URL ends at
+   // the space.
+-  const std::u16string formatted_text =
++  std::u16string formatted_text =
+       delegate_->FormattedStringWithEquivalentMeaning(
+           url, url_formatter::FormatUrl(url, format_types,
+                                         base::UnescapeRule::NORMAL, nullptr,
+                                         nullptr, nullptr));
++  if (url.SchemeIs("chrome")) {
++    formatted_text = url_formatter::ShowQuickWebScheme(formatted_text);
++  }
+ 
+   // Truncating the URL breaks editing and then pressing enter, but hopefully
+   // people won't try to do much with such enormous URLs anyway. If this becomes
+diff --git a/components/omnibox/browser/verbatim_match.cc b/components/omnibox/browser/verbatim_match.cc
+index d5d01f536f..b4c2211e9c 100644
+--- a/components/omnibox/browser/verbatim_match.cc
++++ b/components/omnibox/browser/verbatim_match.cc
+@@ -12,6 +12,7 @@
+ #include "components/omnibox/browser/autocomplete_provider_client.h"
+ #include "components/omnibox/browser/in_memory_url_index_types.h"
+ #include "components/search_engines/template_url_service.h"
++#include "components/url_formatter/url_fixer.h"
+ #include "content/public/common/url_constants.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "third_party/metrics_proto/omnibox_scoring_signals.pb.h"
+@@ -111,6 +112,7 @@ AutocompleteMatch VerbatimMatchForInput(AutocompleteProvider* provider,
+       AutocompleteProvider::TrimSchemePrefix(
+           &display_string, input.added_default_scheme_to_typed_url());
+     }
++    display_string = url_formatter::ShowQuickWebScheme(display_string);
+     match.fill_into_edit =
+         AutocompleteInput::FormattedStringWithEquivalentMeaning(
+             destination_url, display_string, client->GetSchemeClassifier(),
+diff --git a/components/url_formatter/url_fixer.cc b/components/url_formatter/url_fixer.cc
+index f707431519..8a6dcd97d6 100644
+--- a/components/url_formatter/url_fixer.cc
++++ b/components/url_formatter/url_fixer.cc
+@@ -15,6 +15,7 @@
+ #include "base/files/file_util.h"
+ #include "base/i18n/char_iterator.h"
+ #include "base/strings/escape.h"
++#include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -405,6 +406,9 @@ bool GetValidScheme(const std::string& text,
+   }
+ 
+   // Everything checks out.
++  if (*canon_scheme == kQuickWebScheme) {
++    *canon_scheme = kChromeUIScheme;
++  }
+   return true;
+ }
+ 
+@@ -547,6 +551,15 @@ void FixupHost(std::string domain,
+   url->append(domain);
+ }
+ 
++std::u16string ShowQuickWebScheme(std::u16string_view text) {
++  constexpr std::u16string_view kChromePrefix = u"chrome://";
++  if (!text.starts_with(kChromePrefix)) {
++    return std::u16string(text);
++  }
++  return base::StrCat({u"quickweb://",
++                       text.substr(kChromePrefix.size())});
++}
++
+ std::string SegmentURL(std::string_view text, url::Parsed* parts) {
+   std::string mutable_text(text);
+   return SegmentURLInternal(&mutable_text, parts);
+diff --git a/components/url_formatter/url_fixer.h b/components/url_formatter/url_fixer.h
+index beb1055875..58051dc111 100644
+--- a/components/url_formatter/url_fixer.h
++++ b/components/url_formatter/url_fixer.h
+@@ -59,6 +59,14 @@ std::u16string SegmentURL(std::u16string_view text, url::Parsed* parts);
+ // of ".com").
+ GURL FixupURL(const std::string& text, const std::string& desired_tld = "");
+ 
++// QuickWeb shows its own pages as quickweb://settings instead of
++// chrome://settings, and understands both when the user types them. The real
++// address stays chrome://, so links on websites can't use the other one.
++inline constexpr char kQuickWebScheme[] = "quickweb";
++
++// Returns |text| with "quickweb://" if it starts with "chrome://".
++std::u16string ShowQuickWebScheme(std::u16string_view text);
++
+ // Converts |text| to a fixed-up URL, allowing it to be a relative path on the
+ // local filesystem. Begin searching in |base_dir|; if empty, use the current
+ // working directory. If this resolves to a file on disk, convert it to a
+diff --git a/components/url_formatter/url_fixer_unittest.cc b/components/url_formatter/url_fixer_unittest.cc
+index 4b523b3aed..24a0f75439 100644
+--- a/components/url_formatter/url_fixer_unittest.cc
++++ b/components/url_formatter/url_fixer_unittest.cc
+@@ -379,6 +379,9 @@ struct FixupCase {
+     {"about://usr:pwd@hst/pth?qry#ref", "chrome://hst/pth?qry#ref"},
+     {"chrome:usr:pwd@hst/pth?qry#ref", "chrome://hst/pth?qry#ref"},
+     {"chrome://usr:pwd@hst/pth?qry#ref", "chrome://hst/pth?qry#ref"},
++    {"quickweb://hst/pth?qry#ref", "chrome://hst/pth?qry#ref"},
++    {"QuickWeb:hst", "chrome://hst/"},
++    {"quickweb.com", "http://quickweb.com/"},
+     {"www:123", "http://www:123/"},
+     {"   www:123", "http://www:123/"},
+     {"www.google.com?foo", "http://www.google.com/?foo"},
+diff --git a/components/user_data_importer/common/importer_type.h b/components/user_data_importer/common/importer_type.h
+index d4f7de8d9a..80d567abd9 100644
+--- a/components/user_data_importer/common/importer_type.h
++++ b/components/user_data_importer/common/importer_type.h
+@@ -27,6 +27,7 @@ enum ImporterType {
+   TYPE_BOOKMARKS_FILE = 5,  // Identifies a 'bookmarks.html' file.
+ #if BUILDFLAG(IS_WIN)
+   TYPE_EDGE = 6,
++  TYPE_CHROMIUM = 7,  // Google Chrome, Opera, and others based on Chromium.
+ #endif
+ };
+ 
+diff --git a/tools/metrics/histograms/metadata/sql/histograms.xml b/tools/metrics/histograms/metadata/sql/histograms.xml
+index c4efa6fc36..a9fafece20 100644
+--- a/tools/metrics/histograms/metadata/sql/histograms.xml
++++ b/tools/metrics/histograms/metadata/sql/histograms.xml
+@@ -39,6 +39,7 @@ chromium-metrics-reviews@google.com.
+   <variant name="BackgroundRequestQueue" summary="BackgroundRequestQueue"/>
+   <variant name="BrowsingTopics" summary="BrowsingTopics"/>
+   <variant name="CdmStorage" summary="CdmStorage"/>
++  <variant name="ChromiumImporter" summary="ChromiumImporter"/>
+   <variant name="Chromoting" summary="Chromoting"/>
+   <variant name="CodeCache"/>
+   <variant name="CollaborationMessageStorage"

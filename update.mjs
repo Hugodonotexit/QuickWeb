@@ -105,6 +105,7 @@ async function finish() {
     writeFileSync(SYNCED, v);
   }
   copyFileSync(join(ROOT, 'args.gn'), join(OUT, 'args.gn'));
+  run('Checking the lists of ads and trackers', process.execPath, [join(ROOT, 'filterlist.mjs')]);
   bat('Generating the build files', 'gen.cmd');
   const jobs = String(Math.max(2, Math.min(20, Math.floor(freemem() / 0.7e9)))); // a compiler uses about 0.4 GB
   const unit = ['system_cpu_unittests', 'download_common_unittests', 'performance_manager_unittests', 'media_mojo_unittests'];
@@ -118,7 +119,8 @@ async function finish() {
     p.on('close', code => { clearTimeout(t); const ok = code === 0 && !/^FAIL/m.test(out) && !/file DAMAGED/.test(out); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`); if (!ok) console.log(out.split('\n').slice(-25).join('\n')); r(ok); }); });
   const bench = (f, ...a) => test(f, process.execPath, [f, ...a], join(ROOT, 'bench')), results = [];
   results.push(...await Promise.all([...unit.map(u => test(u, join(OUT, `${u}.exe`), ['--test-launcher-jobs=4'], SRC)), bench('download_test.mjs', 'Baseline', 'local')]));
-  results.push(...await Promise.all([bench('tabs_test.mjs'), bench('ui_test.mjs'), bench('encode_test.mjs')]));
+  results.push(...await Promise.all([bench('tabs_test.mjs'), bench('ui_test.mjs'), bench('encode_test.mjs'), bench('import_test.mjs'), bench('ads_test.mjs'), bench('islands_test.mjs'), bench('hover_test.mjs')]));
+  results.push(await bench('minimize_test.mjs'));
   results.push(await bench('codec_test.mjs')); // alone, because it plays videos in real time
   if (results.includes(false)) throw new Stop('A test failed. The version before the update is in chromium\\src\\out\\Previous.');
   writeFileSync(TESTED, v);

@@ -21,6 +21,7 @@ function Items($type) {
 $tab = $null
 for ($i = 0; $i -lt 25 -and -not $tab; $i++) { $tab = Items $CT::TabItem | ? { $_.Current.Name -like "$TabName*" } | select -First 1; if (-not $tab) { Start-Sleep -Milliseconds 200 } }
 if (-not $tab) { 'ERROR tab not found'; exit 1 }
+"TAB $($tab.Current.Name)"
 $win = $tab; $walker = [Windows.Automation.TreeWalker]::RawViewWalker
 while ($win.Current.NativeWindowHandle -eq 0 -or $win.Current.ClassName -notlike 'Chrome_WidgetWin*') { $win = $walker.GetParent($win) }
 $h = [IntPtr]$win.Current.NativeWindowHandle; $r = $tab.Current.BoundingRectangle

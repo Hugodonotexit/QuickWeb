@@ -1,0 +1,268 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 13:23:18 +1030
+Subject: [PATCH] Use less memory in the background
+
+- A tab that was hidden for a minute keeps one page for the back button.
+- The graphics process keeps at most 128 MB, and releases its caches when no
+  page can be seen.
+- The list of the address bar isn't a web page in every window any more.
+- No extra process two minutes after the start, and no hang metrics.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ base/threading/hang_watcher.cc                |  7 ++--
+ .../browser/ui/omnibox/omnibox_controller.cc  |  5 ++-
+ .../ui/omnibox/omnibox_next_features.cc       |  4 ++-
+ .../back_forward_cache_impl.cc                | 34 +++++++++++++++++--
+ .../back_forward_cache_impl.h                 |  9 +++++
+ .../gpu/gpu_data_manager_impl_private.cc      | 20 ++++-------
+ content/public/browser/gpu_utils.cc           | 17 ++++++++++
+ content/public/browser/gpu_utils.h            |  5 +++
+ gpu/config/skia_limits.cc                     |  2 +-
+ 9 files changed, 76 insertions(+), 27 deletions(-)
+
+diff --git a/base/threading/hang_watcher.cc b/base/threading/hang_watcher.cc
+index 8d87190fad..6cdea88114 100644
+--- a/base/threading/hang_watcher.cc
++++ b/base/threading/hang_watcher.cc
+@@ -235,12 +235,9 @@ bool ThreadTypeLoggingLevelGreaterOrEqual(HangWatcher::ThreadType thread_type,
+ }
+ 
+ constexpr base::FeatureState HangWatcherFeatureDefault() {
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS) || \
+-    BUILDFLAG(IS_LINUX)
+-  return FEATURE_ENABLED_BY_DEFAULT;
+-#else
++  // QuickWeb: it only makes reports for Google, which are never sent, and costs
++  // a thread in every process that wakes up every 10 seconds.
+   return FEATURE_DISABLED_BY_DEFAULT;
+-#endif
+ }
+ 
+ }  // namespace
+diff --git a/chrome/browser/ui/omnibox/omnibox_controller.cc b/chrome/browser/ui/omnibox/omnibox_controller.cc
+index a02d73163d..47549bba53 100644
+--- a/chrome/browser/ui/omnibox/omnibox_controller.cc
++++ b/chrome/browser/ui/omnibox/omnibox_controller.cc
+@@ -42,9 +42,8 @@ OmniboxController::OmniboxController(
+       popup_state_manager_(std::make_unique<OmniboxPopupStateManager>()) {
+   AutocompleteControllerConfig autocomplete_controller_config{
+       .provider_types = AutocompleteClassifier::DefaultOmniboxProviders()};
+-  if (omnibox::IsWebUIOmniboxPopupEnabled()) {
+-    autocomplete_controller_config.show_iph_matches = false;
+-  }
++  // QuickWeb has no tips in the address bar, with either kind of list.
++  autocomplete_controller_config.show_iph_matches = false;
+   if (autocomplete_stop_timer_duration.has_value()) {
+     autocomplete_controller_config.stop_timer_duration =
+         autocomplete_stop_timer_duration.value();
+diff --git a/chrome/browser/ui/omnibox/omnibox_next_features.cc b/chrome/browser/ui/omnibox/omnibox_next_features.cc
+index 615cfe3bd7..40a9a89eae 100644
+--- a/chrome/browser/ui/omnibox/omnibox_next_features.cc
++++ b/chrome/browser/ui/omnibox/omnibox_next_features.cc
+@@ -47,7 +47,9 @@ namespace omnibox {
+ namespace internal {
+ 
+ // If enabled, shows the omnibox suggestions in the popup in WebUI.
+-BASE_FEATURE(kWebUIOmniboxPopup, ENABLED);
++// Off in QuickWeb: the list that the browser draws itself does the same without
++// a web page for it in every window, which takes about 19 MB.
++BASE_FEATURE(kWebUIOmniboxPopup, DISABLED);
+ 
+ // If enabled, Omnibox popup will transition to AI-Mode with the compose-box
+ // panel taking up the whole of the popup, covering the location bar completely.
+diff --git a/content/browser/back_forward_cache/back_forward_cache_impl.cc b/content/browser/back_forward_cache/back_forward_cache_impl.cc
+index aa25cb44e0..a9a45980b1 100644
+--- a/content/browser/back_forward_cache/back_forward_cache_impl.cc
++++ b/content/browser/back_forward_cache/back_forward_cache_impl.cc
+@@ -93,6 +93,11 @@ namespace {
+ 
+ constexpr char kMemoryConsumerName[] = "BackForwardCache";
+ 
++// Every page in the cache can have a process of its own, so a tab that has been
++// hidden for `kHiddenDelay` only keeps the page that Back leads to.
++constexpr base::TimeDelta kHiddenDelay = base::Seconds(60);
++constexpr size_t kHiddenCacheSize = 1;
++
+ constexpr base::MemoryConsumerTraits kBackForwardCacheTraits(
+     base::MemoryConsumerTraits::EstimatedMemoryUsage::kLarge,
+     // The released memory is mostly the evicted pages' renderers, freed by the
+@@ -2031,16 +2036,31 @@ BackForwardCacheImpl::GetPressureReason(base::MemoryLimit limit) {
+ }
+ 
+ size_t BackForwardCacheImpl::GetTargetCacheSize() {
++  const size_t normal_size =
++      hidden_for_a_while_ ? std::min(kHiddenCacheSize, baseline_max_cache_size_)
++                          : baseline_max_cache_size_;
+   if (memory_limit() > base::MemoryLimit::ModeratePressureThreshold()) {
+-    return baseline_max_cache_size_;
++    return normal_size;
+   }
+ 
+   int cache_size = GetConfiguredPressureLimit(memory_limit());
+   if (cache_size < 0) {
+-    return baseline_max_cache_size_;
++    return normal_size;
+   }
+ 
+-  return std::min(static_cast<size_t>(cache_size), baseline_max_cache_size_);
++  return std::min(static_cast<size_t>(cache_size), normal_size);
++}
++
++void BackForwardCacheImpl::OnHiddenForAWhile() {
++  // Pruning could stop a pending navigation, so wait for it.
++  if (GetNavigationController().GetPendingEntry()) {
++    hidden_timer_.Start(FROM_HERE, kHiddenDelay, this,
++                        &BackForwardCacheImpl::OnHiddenForAWhile);
++    return;
++  }
++  hidden_for_a_while_ = true;
++  max_cache_size_ = GetTargetCacheSize();
++  EnforceCacheSizeLimit();
+ }
+ 
+ void BackForwardCacheImpl::EnforceMemoryPressureLimit() {
+@@ -2089,6 +2109,14 @@ void BackForwardCacheImpl::OnVisibilityChanged(content::Visibility visibility) {
+   if (!IsStatefulMemoryPressureEnabled()) {
+     return;
+   }
++  // Covered windows count as visible: their pages may be seen again any moment.
++  if (visibility != Visibility::HIDDEN) {
++    hidden_timer_.Stop();
++    hidden_for_a_while_ = false;
++  } else if (!hidden_for_a_while_ && !hidden_timer_.IsRunning()) {
++    hidden_timer_.Start(FROM_HERE, kHiddenDelay, this,
++                        &BackForwardCacheImpl::OnHiddenForAWhile);
++  }
+   max_cache_size_ = GetTargetCacheSize();
+   // Defer pruning if there is a pending navigation to avoid interrupting it.
+   if (!GetNavigationController().GetPendingEntry()) {
+diff --git a/content/browser/back_forward_cache/back_forward_cache_impl.h b/content/browser/back_forward_cache/back_forward_cache_impl.h
+index d23888822f..78ba3ffe38 100644
+--- a/content/browser/back_forward_cache/back_forward_cache_impl.h
++++ b/content/browser/back_forward_cache/back_forward_cache_impl.h
+@@ -19,6 +19,7 @@
+ #include "base/memory_coordinator/memory_limit.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
++#include "base/timer/timer.h"
+ #include "base/types/expected.h"
+ #include "content/browser/back_forward_cache/back_forward_cache_can_store_document_result.h"
+ #include "content/browser/back_forward_cache/back_forward_cache_metrics.h"
+@@ -519,6 +520,10 @@ class CONTENT_EXPORT BackForwardCacheImpl
+   BackForwardCacheMetrics::NotRestoredReason GetPressureReason(
+       base::MemoryLimit limit);
+   size_t GetTargetCacheSize();
++
++  // Called when the tab has been hidden for a while. Keeps only the newest
++  // pages from then on, until the tab is visible again.
++  void OnHiddenForAWhile();
+   void EnforceMemoryPressureLimit();
+ 
+   // Returns the primary NavigationControllerImpl associated with this cache.
+@@ -768,6 +773,10 @@ class CONTENT_EXPORT BackForwardCacheImpl
+ 
+   std::optional<base::MemoryConsumerRegistration> memory_consumer_registration_;
+ 
++  // Runs while the tab is hidden, until OnHiddenForAWhile().
++  base::OneShotTimer hidden_timer_;
++  bool hidden_for_a_while_ = false;
++
+   base::WeakPtrFactory<BackForwardCacheImpl> weak_factory_;
+ 
+   // For testing:
+diff --git a/content/browser/gpu/gpu_data_manager_impl_private.cc b/content/browser/gpu/gpu_data_manager_impl_private.cc
+index 3f109c6399..29b61215eb 100644
+--- a/content/browser/gpu/gpu_data_manager_impl_private.cc
++++ b/content/browser/gpu/gpu_data_manager_impl_private.cc
+@@ -1083,26 +1083,18 @@ std::optional<CHROME_LUID> GpuDataManagerImplPrivate::GetUseAdapterLuid()
+ 
+ void GpuDataManagerImplPrivate::PostCreateThreads() {
+   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+-  // Launch the info collection GPU process to collect Dawn info.
+-  // Not to affect Chrome startup, this is done in a delayed mode, i.e., 120
+-  // seconds after Chrome startup.
+-  bool delay_dawn_collection =
+-      !command_line->HasSwitch(switches::kCollectDawnInfoEagerly);
+-  RequestDawnInfo(/*delayed=*/delay_dawn_collection,
+-                  /*collect_metrics=*/true);
++  // QuickWeb: Chromium also collects this information and the one below two
++  // minutes after every start, in an extra process, but only for metrics.
++  // chrome://gpu asks for it itself.
++  if (command_line->HasSwitch(switches::kCollectDawnInfoEagerly)) {
++    RequestDawnInfo(/*delayed=*/false, /*collect_metrics=*/true);
++  }
+ 
+ #if BUILDFLAG(IS_WIN)
+   if (command_line->HasSwitch(switches::kNoDelayForDX12VulkanInfoCollection)) {
+     // This is for the info collection test of the gpu integration tests.
+     RequestGpuInfoIfNeeded(GpuDataManagerImpl::kGpuInfoRequestDirectX,
+                            /*delayed=*/false);
+-  } else {
+-    // Launch the info collection GPU process to collect DX12 and DirectML
+-    // support information for UMA at the start of the browser. Not to affect
+-    // Chrome startup, this is done in a delayed mode,  i.e., 120 seconds after
+-    // Chrome startup.
+-    RequestGpuInfoIfNeeded(GpuDataManagerImpl::kGpuInfoRequestDirectX,
+-                           /*delayed=*/true);
+   }
+ 
+   // Observer for display change.
+diff --git a/content/public/browser/gpu_utils.cc b/content/public/browser/gpu_utils.cc
+index f1e41883cf..2ef9af3ad1 100644
+--- a/content/public/browser/gpu_utils.cc
++++ b/content/public/browser/gpu_utils.cc
+@@ -121,6 +121,23 @@ const gpu::GpuPreferences GetGpuPreferencesFromCommandLine() {
+   return gpu_preferences;
+ }
+ 
++void SetGpuProcessBackgrounded(bool backgrounded) {
++  GpuProcessHost::CallOnUI(
++      FROM_HERE, GPU_PROCESS_KIND_SANDBOXED, /*force_create=*/false,
++      base::BindOnce(
++          [](bool backgrounded, GpuProcessHost* host) {
++            if (!host) {
++              return;
++            }
++            if (backgrounded) {
++              host->gpu_service()->OnBackgrounded();
++            } else {
++              host->gpu_service()->OnForegrounded();
++            }
++          },
++          backgrounded));
++}
++
+ void KillGpuProcess() {
+   GpuProcessHost::CallOnUI(FROM_HERE, GPU_PROCESS_KIND_SANDBOXED,
+                            false /* force_create */,
+diff --git a/content/public/browser/gpu_utils.h b/content/public/browser/gpu_utils.h
+index fe59ed81c1..549db591d4 100644
+--- a/content/public/browser/gpu_utils.h
++++ b/content/public/browser/gpu_utils.h
+@@ -21,6 +21,11 @@ CONTENT_EXPORT const gpu::GpuPreferences GetGpuPreferencesFromCommandLine();
+ // Kills the GPU process with a normal termination status.
+ CONTENT_EXPORT void KillGpuProcess();
+ 
++// Tells the GPU process whether anything it draws can be seen. While it's in
++// the background it releases its caches. Does nothing if there's no GPU
++// process. Must be called on the UI thread.
++CONTENT_EXPORT void SetGpuProcessBackgrounded(bool backgrounded);
++
+ CONTENT_EXPORT gpu::GpuChannelEstablishFactory* GetGpuChannelEstablishFactory();
+ 
+ #if BUILDFLAG(CLANG_PROFILING_INSIDE_SANDBOX)
+diff --git a/gpu/config/skia_limits.cc b/gpu/config/skia_limits.cc
+index 19e76a6bb0..220ab15f74 100644
+--- a/gpu/config/skia_limits.cc
++++ b/gpu/config/skia_limits.cc
+@@ -56,7 +56,7 @@ void DetermineGrCacheLimitsFromAvailableMemory(
+   // The limit of the bytes allocated toward GPU resources in the GrContext's
+   // GPU cache.
+   constexpr size_t kMaxLowEndGaneshResourceCacheBytes = 48 * 1024 * 1024;
+-  constexpr size_t kMaxHighEndGaneshResourceCacheBytes = 256 * 1024 * 1024;
++  constexpr size_t kMaxHighEndGaneshResourceCacheBytes = 128 * 1024 * 1024;
+   // Limits for glyph cache textures.
+   constexpr size_t kMaxLowEndGlyphCacheTextureBytes = 1024 * 512 * 4;
+   // High-end / low-end memory cutoffs.

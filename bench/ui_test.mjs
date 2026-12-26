@@ -63,10 +63,10 @@ try {
     let m = await menu(pid, '/t0'); const keep = exact(m, 'Keep tab always active'), inactive = exact(m, 'Make tab inactive');
     check('menu has both new items', !!keep && !!inactive, m.filter(l => /active/i.test(l)).join(', ') || m.join(', '));
     await menu(pid, '/t0', keep); await sleep(400); check('"Keep tab always active" works', (await get(0)).keep);
-    m = await menu(pid, '/t0'); const stop = exact(m, 'Stop keeping tab active'); check('item changes to "Stop keeping"', !!stop);
+    m = await menu(pid, '/t0'); check('the tab says it is always active', /^TAB .*Always active/m.test(m.join('\n')), m[0]); const stop = exact(m, 'Stop keeping tab active'); check('item changes to "Stop keeping"', !!stop);
     await menu(pid, '/t0', stop); await sleep(400); check('"Stop keeping tab active" works', !(await get(0)).keep);
     await menu(pid, '/t1', inactive); await sleep(800); check('"Make tab inactive" works on a background tab', (await get(1)).off);
-    m = await menu(pid, '/t1'); check('it is greyed out once inactive', has(m, inactive)?.endsWith('False'), has(m, inactive));
+    m = await menu(pid, '/t1'); check('the tab says it is inactive', /^TAB .*Inactive tab/m.test(m.join('\n')), m[0]); check('it is greyed out once inactive', has(m, inactive)?.endsWith('False'), has(m, inactive));
     await menu(pid, '/t2', inactive); await sleep(800); const a = await get(2); check('works on the current tab, after switching away', a.off && !a.on);
     check('switched to the last used loaded tab', (await get(0)).on);
   });
