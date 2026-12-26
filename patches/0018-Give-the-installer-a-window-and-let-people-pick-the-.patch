@@ -1,0 +1,2094 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 13:57:26 +1030
+Subject: [PATCH] Give the installer a window and let people pick the folder
+
+Also lets QuickWeb be uninstalled from another drive than the temporary folder's, removes the PDF file type, and uses the QuickWeb icon.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../mini_installer/mini_installer.rc          |    2 +-
+ chrome/installer/setup/BUILD.gn               |   13 +-
+ chrome/installer/setup/install.cc             |   10 +
+ chrome/installer/setup/install_location.cc    |  339 ++++++
+ chrome/installer/setup/install_location.h     |   96 ++
+ .../setup/install_location_unittest.cc        |  138 +++
+ chrome/installer/setup/installer_state.cc     |   14 +-
+ chrome/installer/setup/setup.rc               |    2 +-
+ chrome/installer/setup/setup_main.cc          |   40 +
+ chrome/installer/setup/setup_window.cc        | 1065 +++++++++++++++++
+ chrome/installer/setup/setup_window.h         |   29 +
+ chrome/installer/setup/uninstall.cc           |   71 +-
+ chrome/installer/setup/uninstall.h            |   11 +
+ 13 files changed, 1821 insertions(+), 9 deletions(-)
+ create mode 100644 chrome/installer/setup/install_location.cc
+ create mode 100644 chrome/installer/setup/install_location.h
+ create mode 100644 chrome/installer/setup/install_location_unittest.cc
+ create mode 100644 chrome/installer/setup/setup_window.cc
+ create mode 100644 chrome/installer/setup/setup_window.h
+
+diff --git a/chrome/installer/mini_installer/mini_installer.rc b/chrome/installer/mini_installer/mini_installer.rc
+index fff6a53c69..0dc3a385a5 100644
+--- a/chrome/installer/mini_installer/mini_installer.rc
++++ b/chrome/installer/mini_installer/mini_installer.rc
+@@ -29,7 +29,7 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+ 
+ // Icon with lowest ID value placed first to ensure application icon
+ // remains consistent on all systems.
+-IDI_MINI_INSTALLER      ICON                    "mini_installer.ico"
++IDI_MINI_INSTALLER      ICON                    "..\\..\\app\\theme\\chromium\\win\\chromium.ico"
+ 
+ #ifdef APSTUDIO_INVOKED
+ /////////////////////////////////////////////////////////////////////////////
+diff --git a/chrome/installer/setup/BUILD.gn b/chrome/installer/setup/BUILD.gn
+index 16af971b63..a4f9abbd3f 100644
+--- a/chrome/installer/setup/BUILD.gn
++++ b/chrome/installer/setup/BUILD.gn
+@@ -15,6 +15,8 @@ if (is_win) {
+       "setup_main.cc",
+       "setup_main.h",
+       "setup_resource.h",
++      "setup_window.cc",
++      "setup_window.h",
+       "uninstall.cc",
+       "uninstall.h",
+     ]
+@@ -48,7 +50,13 @@ if (is_win) {
+       "//url",
+     ]
+ 
+-    libs = [ "netapi32.lib" ]
++    libs = [
++      "comctl32.lib",
++      "dwmapi.lib",
++      "gdiplus.lib",
++      "netapi32.lib",
++      "uxtheme.lib",
++    ]
+   }
+ 
+   static_library("lib") {
+@@ -68,6 +76,8 @@ if (is_win) {
+       "install.h",
+       "install_component.cc",
+       "install_component.h",
++      "install_location.cc",
++      "install_location.h",
+       "install_params.h",
+       "install_worker.cc",
+       "install_worker.h",
+@@ -165,6 +175,7 @@ if (is_win) {
+       "dynamic_patch_component_unittest.cc",
+       "generate_visual_elements_manifest_work_item_unittest.cc",
+       "install_component_unittest.cc",
++      "install_location_unittest.cc",
+       "install_unittest.cc",
+       "install_worker_unittest.cc",
+       "installer_state_unittest.cc",
+diff --git a/chrome/installer/setup/install.cc b/chrome/installer/setup/install.cc
+index a1e330eba1..4d2f216d74 100644
+--- a/chrome/installer/setup/install.cc
++++ b/chrome/installer/setup/install.cc
+@@ -26,6 +26,7 @@
+ #include "base/version_info/channel.h"
+ #include "chrome/common/chrome_switches.h"
+ #include "chrome/install_static/install_util.h"
++#include "chrome/installer/setup/install_location.h"
+ #include "chrome/installer/setup/install_params.h"
+ #include "chrome/installer/setup/install_worker.h"
+ #include "chrome/installer/setup/installer_crash_reporting.h"
+@@ -302,6 +303,10 @@ void CreateOrUpdateShortcuts(const base::FilePath& target,
+   bool do_not_create_taskbar_shortcut = false;
+   prefs.GetBool(initial_preferences::kDoNotCreateDesktopShortcut,
+                 &do_not_create_desktop_shortcut);
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          switches::kNoDesktopShortcut)) {
++    do_not_create_desktop_shortcut = true;
++  }
+   prefs.GetBool(initial_preferences::kDoNotCreateQuickLaunchShortcut,
+                 &do_not_create_quick_launch_shortcut);
+   prefs.GetBool(initial_preferences::kDoNotCreateTaskbarShortcut,
+@@ -413,6 +418,11 @@ void RunShortcutCreationInChildProc(
+     command_line.AppendSwitch(switches::kSystemLevel);
+   }
+ 
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          switches::kNoDesktopShortcut)) {
++    command_line.AppendSwitch(switches::kNoDesktopShortcut);
++  }
++
+   command_line.AppendSwitch(switches::kVerboseLogging);
+   if (prefs_path.has_value()) {
+     command_line.AppendSwitchPath(switches::kInstallerData, prefs_path.value());
+diff --git a/chrome/installer/setup/install_location.cc b/chrome/installer/setup/install_location.cc
+new file mode 100644
+index 0000000000..49c4ff2577
+--- /dev/null
++++ b/chrome/installer/setup/install_location.cc
+@@ -0,0 +1,339 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/installer/setup/install_location.h"
++
++#include <windows.h>
++
++#include <algorithm>
++#include <array>
++#include <vector>
++
++#include "base/command_line.h"
++#include "base/files/file.h"
++#include "base/files/file_enumerator.h"
++#include "base/files/file_util.h"
++#include "base/path_service.h"
++#include "base/process/process_handle.h"
++#include "base/strings/strcat_win.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_number_conversions_win.h"
++#include "base/strings/string_util.h"
++#include "base/win/windows_handle_util.h"
++#include "chrome/installer/util/helper.h"
++#include "chrome/installer/util/util_constants.h"
++
++namespace installer {
++
++namespace {
++
++constexpr wchar_t kFolderName[] = L"QuickWeb";
++
++// The longest path QuickWeb unpacks below the folder has about 110 characters,
++// and Windows allows 259.
++constexpr size_t kMaxFolderLength = 140;
++
++base::FilePath NearestExistingFolder(base::FilePath folder) {
++  while (!base::DirectoryExists(folder)) {
++    const base::FilePath parent = folder.DirName();
++    if (parent == folder) {
++      return base::FilePath();
++    }
++    folder = parent;
++  }
++  return folder;
++}
++
++// Follows links and short names, so that a link into Program Files counts as
++// Program Files. Returns an empty path if that fails.
++base::FilePath ResolveFolder(const base::FilePath& existing) {
++  base::File handle(::CreateFileW(
++      existing.value().c_str(), 0,
++      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
++      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
++  if (!handle.IsValid()) {
++    return base::FilePath();
++  }
++  std::vector<wchar_t> buffer(32768);
++  const DWORD length = ::GetFinalPathNameByHandleW(
++      handle.GetPlatformFile(), buffer.data(),
++      static_cast<DWORD>(buffer.size()), VOLUME_NAME_DOS);
++  if (!length || length >= buffer.size()) {
++    return base::FilePath();
++  }
++  std::wstring_view path(buffer.data(), length);
++  if (path.starts_with(LR"(\\?\UNC\)")) {
++    return base::FilePath(base::StrCat({LR"(\\)", path.substr(8)}));
++  }
++  if (path.starts_with(LR"(\\?\)")) {
++    path.remove_prefix(4);
++  }
++  return base::FilePath(path);
++}
++
++bool IsDriveLetterPath(std::wstring_view path) {
++  return path.size() >= 3 && base::IsAsciiAlpha(path[0]) && path[1] == L':' &&
++         path[2] == L'\\';
++}
++
++bool IsInside(const base::FilePath& parent, const base::FilePath& folder) {
++  return base::FilePath::CompareEqualIgnoreCase(parent.value(),
++                                                folder.value()) ||
++         parent.IsParent(folder);
++}
++
++// QuickWeb takes a path below Program Files for an installation for all users,
++// and nobody should have to write into the Windows folder.
++bool IsProtected(const base::FilePath& folder) {
++  constexpr auto kKeys =
++      std::to_array<int>({base::DIR_PROGRAM_FILES, base::DIR_PROGRAM_FILESX86,
++                          base::DIR_PROGRAM_FILES6432, base::DIR_WINDOWS});
++  return std::ranges::any_of(kKeys, [&](int key) {
++    base::FilePath path;
++    return base::PathService::Get(key, &path) && !path.empty() &&
++           IsInside(path, folder);
++  });
++}
++
++bool HasBadName(const base::FilePath& folder) {
++  std::vector<base::FilePath::StringType> parts = folder.GetComponents();
++  // The first two are the drive and its root.
++  for (size_t i = 2; i < parts.size(); ++i) {
++    const std::wstring& part = parts[i];
++    if (part.find_first_of(L"<>:\"/|?*") != std::wstring::npos ||
++        std::ranges::any_of(part, [](wchar_t c) { return c < 32; }) ||
++        part.back() == L'.' || part.back() == L' ' || part.front() == L' ') {
++      return true;
++    }
++    // Names of devices, such as "NUL" or "COM1.txt".
++    const std::wstring stem =
++        base::ToUpperASCII(part.substr(0, part.find(L'.')));
++    if (stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL" ||
++        (stem.size() == 4 &&
++         (stem.starts_with(L"COM") || stem.starts_with(L"LPT")) &&
++         base::IsAsciiDigit(stem[3]))) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// Uninstalling deletes all of "Application", and the installer uses "Temp", so
++// the folder has to be QuickWeb's own.
++bool HasOtherFiles(const base::FilePath& folder) {
++  const base::FilePath programs = folder.Append(kInstallBinaryDir);
++  if (base::PathExists(programs.Append(kChromeExe))) {
++    return false;  // QuickWeb is or was here.
++  }
++  base::FileEnumerator files(
++      folder, /*recursive=*/false,
++      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
++  for (base::FilePath path = files.Next(); !path.empty(); path = files.Next()) {
++    const std::wstring name = path.BaseName().value();
++    // What an interrupted installation leaves.
++    const bool is_ours = files.GetInfo().IsDirectory() &&
++                         (base::EqualsCaseInsensitiveASCII(
++                              name, std::wstring_view(kInstallBinaryDir)) ||
++                          base::EqualsCaseInsensitiveASCII(
++                              name, std::wstring_view(kInstallTempDir))) &&
++                         base::IsDirectoryEmpty(path);
++    if (!is_ours) {
++      return true;
++    }
++  }
++  return files.GetError() != base::File::FILE_OK;
++}
++
++// Makes a folder, since a person may be allowed to make folders but not files,
++// as in the root of the system drive.
++bool CanMakeFolderIn(const base::FilePath& existing) {
++  const base::FilePath probe = existing.Append(base::StrCat(
++      {L"quickweb-setup-", base::NumberToWString(base::GetCurrentProcId())}));
++  if (!::CreateDirectoryW(probe.value().c_str(), nullptr)) {
++    return false;
++  }
++  ::RemoveDirectoryW(probe.value().c_str());
++  return true;
++}
++
++}  // namespace
++
++base::FilePath GetDefaultInstallFolder() {
++  return GetDefaultChromeInstallPath(/*system_install=*/false).DirName();
++}
++
++base::FilePath ParseInstallFolder(std::wstring_view text) {
++  std::wstring path(base::TrimString(text, L" \t\r\n\"", base::TRIM_ALL));
++  std::ranges::replace(path, L'/', L'\\');
++  return base::FilePath(path).StripTrailingSeparators();
++}
++
++base::FilePath SuggestInstallFolder(const base::FilePath& picked) {
++  return base::FilePath::CompareEqualIgnoreCase(picked.BaseName().value(),
++                                                kFolderName)
++             ? picked
++             : picked.Append(kFolderName);
++}
++
++InstallFolderProblem CheckInstallFolder(const base::FilePath& folder) {
++  const std::wstring& path = folder.value();
++  if (path.starts_with(LR"(\\)")) {
++    return InstallFolderProblem::kNotALocalDrive;
++  }
++  if (!IsDriveLetterPath(path) || folder.ReferencesParent()) {
++    return InstallFolderProblem::kNotAFullPath;
++  }
++  if (path.size() == 3) {
++    return InstallFolderProblem::kDriveRoot;
++  }
++  if (HasBadName(folder)) {
++    return InstallFolderProblem::kBadName;
++  }
++  if (path.size() > kMaxFolderLength) {
++    return InstallFolderProblem::kTooLong;
++  }
++
++  // Ask about the drive before touching it: a network drive may take long.
++  const std::wstring drive = path.substr(0, 3);
++  const UINT drive_type = ::GetDriveTypeW(drive.c_str());
++  if (drive_type == DRIVE_NO_ROOT_DIR || drive_type == DRIVE_UNKNOWN) {
++    return InstallFolderProblem::kDriveNotFound;
++  }
++  if (drive_type != DRIVE_FIXED) {
++    return InstallFolderProblem::kNotALocalDrive;
++  }
++
++  const base::FilePath existing = NearestExistingFolder(folder);
++  if (existing.empty()) {
++    return InstallFolderProblem::kDriveNotFound;
++  }
++  const base::FilePath resolved = ResolveFolder(existing);
++  if (resolved.empty()) {
++    return InstallFolderProblem::kNotWritable;
++  }
++  if (!IsDriveLetterPath(resolved.value())) {
++    return InstallFolderProblem::kNotALocalDrive;
++  }
++  // Both, as the rest of the path may name a folder that doesn't exist yet.
++  base::FilePath target = resolved;
++  if (existing != folder) {
++    existing.AppendRelativePath(folder, &target);
++  }
++  if (IsProtected(target) || IsProtected(folder)) {
++    return InstallFolderProblem::kProtectedFolder;
++  }
++
++  // The sandbox needs permissions on files, which FAT drives don't have.
++  std::array<wchar_t, MAX_PATH + 1> volume = {};
++  DWORD flags = 0;
++  if (!::GetVolumePathNameW(resolved.value().c_str(), volume.data(),
++                            static_cast<DWORD>(volume.size())) ||
++      !::GetVolumeInformationW(volume.data(), nullptr, 0, nullptr, nullptr,
++                               &flags, nullptr, 0)) {
++    return InstallFolderProblem::kDriveNotFound;
++  }
++  if (::GetDriveTypeW(volume.data()) != DRIVE_FIXED) {
++    return InstallFolderProblem::kNotALocalDrive;
++  }
++  if (!(flags & FILE_PERSISTENT_ACLS)) {
++    return InstallFolderProblem::kNoPermissionsOnDrive;
++  }
++
++  // A file where the folder should be, or on the way to it.
++  for (base::FilePath p = folder; p != existing; p = p.DirName()) {
++    if (base::PathExists(p)) {
++      return InstallFolderProblem::kOtherFiles;
++    }
++  }
++  // QuickWeb's usual folder also holds bookmarks and settings.
++  if (existing == folder &&
++      !base::FilePath::CompareEqualIgnoreCase(
++          folder.value(), GetDefaultInstallFolder().value()) &&
++      HasOtherFiles(folder)) {
++    return InstallFolderProblem::kOtherFiles;
++  }
++  if (!CanMakeFolderIn(existing)) {
++    return InstallFolderProblem::kNotWritable;
++  }
++  if (const int64_t free = GetFreeSpaceFor(folder);
++      free >= 0 && free < kInstallSpaceNeeded) {
++    return InstallFolderProblem::kNotEnoughSpace;
++  }
++  return InstallFolderProblem::kNone;
++}
++
++std::wstring DescribeInstallFolderProblem(InstallFolderProblem problem,
++                                          const base::FilePath& folder) {
++  switch (problem) {
++    case InstallFolderProblem::kNone:
++      return std::wstring();
++    case InstallFolderProblem::kNotAFullPath:
++      return L"Type a full path, such as D:\\QuickWeb.";
++    case InstallFolderProblem::kBadName:
++      return L"Windows doesn't allow this folder name.";
++    case InstallFolderProblem::kTooLong:
++      return L"This path is too long. Pick a folder closer to the drive.";
++    case InstallFolderProblem::kDriveRoot:
++      return base::StrCat({L"QuickWeb needs its own folder, such as ",
++                           folder.value(), L"QuickWeb."});
++    case InstallFolderProblem::kDriveNotFound:
++      return L"This drive can't be found.";
++    case InstallFolderProblem::kNotALocalDrive:
++      return L"Pick a folder on a drive inside this PC, not on a network or "
++             L"removable drive.";
++    case InstallFolderProblem::kNoPermissionsOnDrive:
++      return L"This drive can't keep QuickWeb safe. Pick a drive that uses "
++             L"NTFS.";
++    case InstallFolderProblem::kProtectedFolder:
++      return L"QuickWeb installs for your account only, so it can't go into "
++             L"Program Files or the Windows folder.";
++    case InstallFolderProblem::kOtherFiles:
++      return base::StrCat(
++          {L"There are other files here. Pick an empty folder, "
++           L"such as ",
++           folder.Append(kFolderName).value(), L"."});
++    case InstallFolderProblem::kNotEnoughSpace:
++      return L"There isn't enough free space on this drive. Installing needs "
++             L"1.2 GB.";
++    case InstallFolderProblem::kNotWritable:
++      return L"Your account can't make files here. Pick another folder.";
++  }
++}
++
++int64_t GetFreeSpaceFor(const base::FilePath& folder) {
++  const base::FilePath existing = NearestExistingFolder(folder);
++  ULARGE_INTEGER available = {};
++  if (existing.empty() ||
++      !::GetDiskFreeSpaceExW(existing.value().c_str(), &available, nullptr,
++                             nullptr)) {
++    return -1;
++  }
++  return static_cast<int64_t>(available.QuadPart);
++}
++
++base::FilePath GetRequestedInstallFolder(
++    const base::CommandLine& command_line) {
++  return ParseInstallFolder(
++      command_line.GetSwitchValueNative(switches::kInstallDir));
++}
++
++void ReportProgressToSetupWindow(int percent) {
++  unsigned int value = 0;
++  if (!base::StringToUint(
++          base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++              switches::kProgressWindow),
++          &value) ||
++      !value) {
++    return;
++  }
++  const HWND window = static_cast<HWND>(base::win::Uint32ToHandle(value));
++  std::array<wchar_t, 64> name = {};
++  if (::GetClassNameW(window, name.data(), static_cast<int>(name.size())) &&
++      std::wstring_view(name.data()) == kSetupWindowClass) {
++    ::PostMessageW(window, kSetupProgressMessage, static_cast<WPARAM>(percent),
++                   0);
++  }
++}
++
++}  // namespace installer
+diff --git a/chrome/installer/setup/install_location.h b/chrome/installer/setup/install_location.h
+new file mode 100644
+index 0000000000..54768301fc
+--- /dev/null
++++ b/chrome/installer/setup/install_location.h
+@@ -0,0 +1,96 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Rules for the folder a person picks for QuickWeb. The setup window and
++// `--install-dir` share them.
++
++#ifndef CHROME_INSTALLER_SETUP_INSTALL_LOCATION_H_
++#define CHROME_INSTALLER_SETUP_INSTALL_LOCATION_H_
++
++#include <stdint.h>
++
++#include <string>
++#include <string_view>
++
++#include "base/files/file_path.h"
++
++namespace base {
++class CommandLine;
++}
++
++namespace installer {
++
++namespace switches {
++
++// Installs without the setup window, as scripts need.
++inline constexpr char kSilent[] = "silent";
++
++// The folder to install into. The programs go into its "Application" folder.
++// Only used when QuickWeb isn't installed yet: an update stays where it is.
++inline constexpr char kInstallDir[] = "install-dir";
++
++// Leaves out the desktop shortcut.
++inline constexpr char kNoDesktopShortcut[] = "no-desktop-shortcut";
++
++// The installed setup.exe that this uninstallation runs for, from a copy.
++inline constexpr char kSetupCopyOf[] = "setup-copy-of";
++
++// The setup window that wants to hear how far the installation is.
++inline constexpr char kProgressWindow[] = "progress-window";
++
++}  // namespace switches
++
++// Window class of the setup window, and the message that tells it the progress
++// (0 to 100 in wParam).
++inline constexpr wchar_t kSetupWindowClass[] = L"QuickWebSetupWindow";
++inline constexpr unsigned int kSetupProgressMessage = 0x8000 + 1;  // WM_APP + 1
++
++// Free space needed while installing: the packed programs are unpacked next to
++// where they end up.
++inline constexpr int64_t kInstallSpaceNeeded = int64_t{1230} * 1024 * 1024;
++
++enum class InstallFolderProblem {
++  kNone,
++  kNotAFullPath,
++  kBadName,
++  kTooLong,
++  kDriveRoot,
++  kDriveNotFound,
++  kNotALocalDrive,
++  kNoPermissionsOnDrive,
++  kProtectedFolder,
++  kOtherFiles,
++  kNotEnoughSpace,
++  kNotWritable,
++};
++
++// The folder QuickWeb goes into when nobody picks one.
++base::FilePath GetDefaultInstallFolder();
++
++// Tidies up typed text: spaces and quotes around it, slashes, a last backslash.
++base::FilePath ParseInstallFolder(std::wstring_view text);
++
++// Turns a folder picked in the folder dialog into one of QuickWeb's own.
++base::FilePath SuggestInstallFolder(const base::FilePath& picked);
++
++// Looks for anything that would make installing into `folder` fail, or would
++// put the person's other files at risk when QuickWeb is uninstalled.
++InstallFolderProblem CheckInstallFolder(const base::FilePath& folder);
++
++// A sentence for the person about `problem`, empty for kNone.
++std::wstring DescribeInstallFolderProblem(InstallFolderProblem problem,
++                                          const base::FilePath& folder);
++
++// Free bytes on the drive of `folder`, which needn't exist, or -1.
++int64_t GetFreeSpaceFor(const base::FilePath& folder);
++
++// The folder named by --install-dir, or an empty path.
++base::FilePath GetRequestedInstallFolder(const base::CommandLine& command_line);
++
++// Tells the setup window that started this process, if any, the progress.
++void ReportProgressToSetupWindow(int percent);
++
++}  // namespace installer
++
++#endif  // CHROME_INSTALLER_SETUP_INSTALL_LOCATION_H_
+diff --git a/chrome/installer/setup/install_location_unittest.cc b/chrome/installer/setup/install_location_unittest.cc
+new file mode 100644
+index 0000000000..867482cfea
+--- /dev/null
++++ b/chrome/installer/setup/install_location_unittest.cc
+@@ -0,0 +1,138 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/installer/setup/install_location.h"
++
++#include <windows.h>
++
++#include <array>
++
++#include "base/command_line.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/path_service.h"
++#include "chrome/installer/util/util_constants.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace installer {
++
++namespace {
++
++using Problem = InstallFolderProblem;
++
++Problem Check(const wchar_t* path) {
++  return CheckInstallFolder(base::FilePath(path));
++}
++
++}  // namespace
++
++TEST(InstallLocationTest, ParsesTypedText) {
++  EXPECT_EQ(LR"(D:\Apps\QuickWeb)",
++            ParseInstallFolder(LR"(  "D:/Apps\QuickWeb\" )").value());
++  EXPECT_EQ(LR"(D:\)", ParseInstallFolder(LR"(D:\)").value());
++  EXPECT_TRUE(ParseInstallFolder(L"  ").empty());
++}
++
++TEST(InstallLocationTest, SuggestsAFolderOfItsOwn) {
++  EXPECT_EQ(LR"(D:\Apps\QuickWeb)",
++            SuggestInstallFolder(base::FilePath(LR"(D:\Apps)")).value());
++  EXPECT_EQ(LR"(D:\quickweb)",
++            SuggestInstallFolder(base::FilePath(LR"(D:\quickweb)")).value());
++  EXPECT_EQ(LR"(D:\QuickWeb)",
++            SuggestInstallFolder(base::FilePath(LR"(D:\)")).value());
++}
++
++TEST(InstallLocationTest, RefusesBadPaths) {
++  EXPECT_EQ(Problem::kNotAFullPath, Check(L""));
++  EXPECT_EQ(Problem::kNotAFullPath, Check(L"QuickWeb"));
++  EXPECT_EQ(Problem::kNotAFullPath, Check(LR"(C:QuickWeb)"));
++  EXPECT_EQ(Problem::kNotAFullPath, Check(LR"(\QuickWeb)"));
++  EXPECT_EQ(Problem::kNotAFullPath, Check(LR"(C:\a\..\QuickWeb)"));
++  EXPECT_EQ(Problem::kNotALocalDrive, Check(LR"(\\server\share\QuickWeb)"));
++  EXPECT_EQ(Problem::kNotALocalDrive, Check(LR"(\\?\C:\QuickWeb)"));
++  EXPECT_EQ(Problem::kDriveRoot, Check(LR"(C:\)"));
++  EXPECT_EQ(Problem::kBadName, Check(LR"(C:\Quick?Web)"));
++  EXPECT_EQ(Problem::kBadName, Check(LR"(C:\QuickWeb:stream)"));
++  EXPECT_EQ(Problem::kBadName, Check(LR"(C:\nul\QuickWeb)"));
++  EXPECT_EQ(Problem::kBadName, Check(LR"(C:\com1.txt)"));
++  EXPECT_EQ(Problem::kBadName, Check(LR"(C:\QuickWeb.)"));
++  EXPECT_EQ(Problem::kTooLong,
++            CheckInstallFolder(
++                base::FilePath(LR"(C:\)").Append(std::wstring(150, L'a'))));
++}
++
++TEST(InstallLocationTest, RefusesSystemFolders) {
++  for (int key : {base::DIR_PROGRAM_FILES, base::DIR_PROGRAM_FILESX86,
++                  base::DIR_WINDOWS}) {
++    base::FilePath path;
++    ASSERT_TRUE(base::PathService::Get(key, &path));
++    EXPECT_EQ(Problem::kProtectedFolder, CheckInstallFolder(path));
++    EXPECT_EQ(Problem::kProtectedFolder,
++              CheckInstallFolder(path.Append(L"QuickWeb")));
++  }
++  // The short name of the same folder.
++  base::FilePath programs;
++  ASSERT_TRUE(base::PathService::Get(base::DIR_PROGRAM_FILES, &programs));
++  std::array<wchar_t, MAX_PATH> short_name = {};
++  ASSERT_TRUE(::GetShortPathNameW(programs.value().c_str(), short_name.data(),
++                                  static_cast<DWORD>(short_name.size())));
++  EXPECT_EQ(Problem::kProtectedFolder,
++            CheckInstallFolder(
++                base::FilePath(short_name.data()).Append(L"QuickWeb")));
++}
++
++TEST(InstallLocationTest, ProtectsOtherFiles) {
++  base::ScopedTempDir temp;
++  ASSERT_TRUE(temp.CreateUniqueTempDir());
++  const base::FilePath folder = temp.GetPath().Append(L"QuickWeb");
++  EXPECT_EQ(Problem::kNone, CheckInstallFolder(folder));
++  EXPECT_FALSE(base::PathExists(folder));  // Checking leaves nothing behind.
++  EXPECT_TRUE(base::IsDirectoryEmpty(temp.GetPath()));
++
++  // Empty, or with what an interrupted installation leaves.
++  const base::FilePath programs = folder.Append(kInstallBinaryDir);
++  ASSERT_TRUE(base::CreateDirectory(folder));
++  EXPECT_EQ(Problem::kNone, CheckInstallFolder(folder));
++  ASSERT_TRUE(base::CreateDirectory(programs));
++  EXPECT_EQ(Problem::kNone, CheckInstallFolder(folder));
++
++  // Somebody else's "Application" folder.
++  ASSERT_TRUE(base::WriteFile(programs.Append(L"letter.txt"), "x"));
++  EXPECT_EQ(Problem::kOtherFiles, CheckInstallFolder(folder));
++  // QuickWeb's.
++  ASSERT_TRUE(base::WriteFile(programs.Append(kChromeExe), "x"));
++  EXPECT_EQ(Problem::kNone, CheckInstallFolder(folder));
++
++  // Other files next to it, and a file in the way.
++  const base::FilePath other = temp.GetPath().Append(L"Other");
++  ASSERT_TRUE(base::CreateDirectory(other));
++  ASSERT_TRUE(base::WriteFile(other.Append(L"photo.jpg"), "x"));
++  EXPECT_EQ(Problem::kOtherFiles, CheckInstallFolder(other));
++  EXPECT_EQ(Problem::kOtherFiles,
++            CheckInstallFolder(other.Append(L"photo.jpg")));
++  EXPECT_EQ(Problem::kOtherFiles,
++            CheckInstallFolder(other.Append(L"photo.jpg").Append(L"QuickWeb")));
++}
++
++TEST(InstallLocationTest, DefaultFolderIsAllowed) {
++  EXPECT_EQ(Problem::kNone, CheckInstallFolder(GetDefaultInstallFolder()));
++}
++
++TEST(InstallLocationTest, DescribesEveryProblem) {
++  const base::FilePath folder(LR"(D:\Things)");
++  EXPECT_TRUE(DescribeInstallFolderProblem(Problem::kNone, folder).empty());
++  for (int i = 1; i <= static_cast<int>(Problem::kNotWritable); ++i) {
++    EXPECT_FALSE(
++        DescribeInstallFolderProblem(static_cast<Problem>(i), folder).empty());
++  }
++}
++
++TEST(InstallLocationTest, ReadsTheSwitch) {
++  base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
++  EXPECT_TRUE(GetRequestedInstallFolder(command_line).empty());
++  command_line.AppendSwitchNative(switches::kInstallDir, LR"(D:\Apps\)");
++  EXPECT_EQ(LR"(D:\Apps)", GetRequestedInstallFolder(command_line).value());
++}
++
++}  // namespace installer
+diff --git a/chrome/installer/setup/installer_state.cc b/chrome/installer/setup/installer_state.cc
+index fda0a2e9f4..4be001e7d1 100644
+--- a/chrome/installer/setup/installer_state.cc
++++ b/chrome/installer/setup/installer_state.cc
+@@ -13,6 +13,7 @@
+ #include "base/logging.h"
+ #include "base/win/registry.h"
+ #include "chrome/install_static/install_util.h"
++#include "chrome/installer/setup/install_location.h"
+ #include "chrome/installer/setup/setup_util.h"
+ #include "chrome/installer/util/google_update_settings.h"
+ #include "chrome/installer/util/helper.h"
+@@ -81,6 +82,14 @@ void InstallerState::Initialize(const base::CommandLine& command_line,
+   const bool is_uninstall = command_line.HasSwitch(switches::kUninstall);
+ 
+   target_path_ = GetChromeInstallPathWithPrefs(system_install(), prefs);
++  if (!is_uninstall && !system_install() &&
++      GetInstalledDirectory(/*system_install=*/false).empty()) {
++    // SetupMain() checks this folder before anything is written to it.
++    if (const base::FilePath folder = GetRequestedInstallFolder(command_line);
++        !folder.empty()) {
++      target_path_ = folder.Append(kInstallBinaryDir);
++    }
++  }
+ 
+   state_key_ = install_static::GetClientStateKeyPath();
+ 
+@@ -166,8 +175,9 @@ void InstallerState::Clear() {
+ }
+ 
+ void InstallerState::SetStage(InstallerStage stage) const {
+-  GoogleUpdateSettings::SetProgress(system_install(), state_key_,
+-                                    progress_calculator_.Calculate(stage));
++  const int progress = progress_calculator_.Calculate(stage);
++  GoogleUpdateSettings::SetProgress(system_install(), state_key_, progress);
++  ReportProgressToSetupWindow(progress);
+ }
+ 
+ void InstallerState::WriteInstallerResult(
+diff --git a/chrome/installer/setup/setup.rc b/chrome/installer/setup/setup.rc
+index 920109c69c..f30f769d2d 100644
+--- a/chrome/installer/setup/setup.rc
++++ b/chrome/installer/setup/setup.rc
+@@ -54,7 +54,7 @@ END
+ 
+ // Icon with lowest ID value placed first to ensure application icon
+ // remains consistent on all systems.
+-IDI_SETUP               ICON                    "setup.ico"
++IDI_SETUP               ICON                    "..\\..\\app\\theme\\chromium\\win\\chromium.ico"
+ #endif    // English (U.S.) resources
+ /////////////////////////////////////////////////////////////////////////////
+ 
+diff --git a/chrome/installer/setup/setup_main.cc b/chrome/installer/setup/setup_main.cc
+index 9249a5b526..db9ab3406d 100644
+--- a/chrome/installer/setup/setup_main.cc
++++ b/chrome/installer/setup/setup_main.cc
+@@ -76,6 +76,7 @@
+ #include "chrome/installer/setup/downgrade_cleanup.h"
+ #include "chrome/installer/setup/install.h"
+ #include "chrome/installer/setup/install_component.h"
++#include "chrome/installer/setup/install_location.h"
+ #include "chrome/installer/setup/install_params.h"
+ #include "chrome/installer/setup/install_worker.h"
+ #include "chrome/installer/setup/installer_crash_reporting.h"
+@@ -87,6 +88,7 @@
+ #include "chrome/installer/setup/setup_install_details.h"
+ #include "chrome/installer/setup/setup_singleton.h"
+ #include "chrome/installer/setup/setup_util.h"
++#include "chrome/installer/setup/setup_window.h"
+ #include "chrome/installer/setup/uninstall.h"
+ #include "chrome/installer/setup/unpack_archive.h"
+ #include "chrome/installer/util/app_command.h"
+@@ -1680,6 +1682,38 @@ int SetupMain() {
+     return exit_code;
+   }
+ 
++  const base::FilePath installed_setup_exe =
++      cmd_line.GetSwitchValuePath(installer::switches::kSetupCopyOf);
++  if (is_uninstall) {
++    if (installer::ContinueUninstallFromCopy(
++            setup_exe, installer_state.target_path(), cmd_line)) {
++      return installer::UNINSTALL_SUCCESSFUL;
++    }
++    if (!installed_setup_exe.empty()) {
++      setup_exe = installed_setup_exe;
++      installer::WaitForInstalledSetupToExit(setup_exe);
++    }
++  }
++
++  if (installer::ShouldShowSetupWindow(cmd_line, installer_state)) {
++    persistent_histogram_storage.Disable();
++    return installer::RunSetupWindow(setup_exe, cmd_line);
++  }
++
++  // Never install somewhere else than asked, or where uninstalling could delete
++  // other files.
++  if (const base::FilePath folder =
++          installer::GetRequestedInstallFolder(cmd_line);
++      !folder.empty() && installer_state.target_path() ==
++                             folder.Append(installer::kInstallBinaryDir)) {
++    if (const auto problem = installer::CheckInstallFolder(folder);
++        problem != installer::InstallFolderProblem::kNone) {
++      LOG(ERROR) << "Can't install into " << folder.value() << ": "
++                 << installer::DescribeInstallFolderProblem(problem, folder);
++      return installer::INSTALL_FAILED;
++    }
++  }
++
+   if (system_install && !IsUserAnAdmin()) {
+     if (!cmd_line.HasSwitch(installer::switches::kRunAsAdmin)) {
+       base::CommandLine new_cmd(base::CommandLine::NO_PROGRAM);
+@@ -1721,6 +1755,12 @@ int SetupMain() {
+   if (is_uninstall) {
+     install_status =
+         UninstallProducts(original_state, installer_state, setup_exe, cmd_line);
++    if (!installed_setup_exe.empty()) {
++      // Removes this copy a little after it exits.
++      constexpr uint32_t kDeleteAfterMs = 10 * 1000;
++      installer::DeleteFileFromTempProcess(
++          base::PathService::CheckedGet(base::FILE_EXE), kDeleteAfterMs);
++    }
+   } else {
+     // If --uninstall option is not specified, we assume it is install case.
+     install_status = InstallProducts(original_state, setup_exe, cmd_line, prefs,
+diff --git a/chrome/installer/setup/setup_window.cc b/chrome/installer/setup/setup_window.cc
+new file mode 100644
+index 0000000000..108da5d7d9
+--- /dev/null
++++ b/chrome/installer/setup/setup_window.cc
+@@ -0,0 +1,1065 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/installer/setup/setup_window.h"
++
++#include <shobjidl.h>
++#include <windows.h>
++
++#include <commctrl.h>
++#include <dwmapi.h>
++#include <objidl.h>
++#include <uxtheme.h>
++#include <windowsx.h>
++#include <wrl/client.h>
++
++#include <algorithm>
++#include <array>
++#include <string>
++#include <vector>
++
++// GDI+ expects min and max without a namespace.
++namespace Gdiplus {
++using std::max;
++using std::min;
++}  // namespace Gdiplus
++#include <gdiplus.h>
++
++#include "base/command_line.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/logging.h"
++#include "base/memory/raw_ptr.h"
++#include "base/process/launch.h"
++#include "base/process/process.h"
++#include "base/process/process_iterator.h"
++#include "base/strings/strcat_win.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_number_conversions_win.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/time/time.h"
++#include "base/version.h"
++#include "base/version_info/version_info.h"
++#include "base/win/current_module.h"
++#include "base/win/registry.h"
++#include "base/win/scoped_co_mem.h"
++#include "base/win/scoped_gdi_object.h"
++#include "base/win/scoped_hdc.h"
++#include "base/win/windows_handle_util.h"
++#include "chrome/common/chrome_switches.h"
++#include "chrome/install_static/install_util.h"
++#include "chrome/installer/setup/install_location.h"
++#include "chrome/installer/setup/installer_state.h"
++#include "chrome/installer/setup/launch_chrome.h"
++#include "chrome/installer/setup/setup_resource.h"
++#include "chrome/installer/util/helper.h"
++#include "chrome/installer/util/util_constants.h"
++
++namespace installer {
++
++namespace {
++
++// Sizes in this file are for a screen at 100 %.
++constexpr int kWidth = 560;
++constexpr int kHeight = 376;
++constexpr int kMargin = 32;
++
++constexpr int kBrowseId = 103;
++constexpr int kShortcutId = 104;
++constexpr int kFolderId = 105;
++
++constexpr UINT_PTR kProgressTimer = 1;
++constexpr UINT_PTR kCheckTimer = 2;
++constexpr UINT_PTR kCloseTimer = 3;
++
++constexpr int kProgressRange = 10000;
++constexpr base::TimeDelta kCloseTimeout = base::Seconds(20);
++
++struct Colors {
++  COLORREF background = RGB(0x0B, 0x14, 0x30);
++  COLORREF field = RGB(0x13, 0x1F, 0x45);
++  COLORREF border = RGB(0x5C, 0x70, 0xB4);
++  COLORREF text = RGB(0xF2, 0xF5, 0xFF);
++  COLORREF muted = RGB(0xA9, 0xB6, 0xDC);
++  COLORREF accent = RGB(0x3B, 0x6B, 0xF0);
++  COLORREF accent_hot = RGB(0x2F, 0x5D, 0xE0);
++  COLORREF accent_text = RGB(0xFF, 0xFF, 0xFF);
++  COLORREF button = RGB(0x1D, 0x2C, 0x5C);
++  COLORREF button_hot = RGB(0x29, 0x3B, 0x75);
++  COLORREF warning = RGB(0xFF, 0xC6, 0x6D);
++};
++
++bool IsHighContrast() {
++  HIGHCONTRASTW contrast = {.cbSize = sizeof(contrast)};
++  return ::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast),
++                                 &contrast, 0) &&
++         (contrast.dwFlags & HCF_HIGHCONTRASTON);
++}
++
++Colors GetColors() {
++  Colors colors;
++  if (IsHighContrast()) {
++    colors.background = colors.field = ::GetSysColor(COLOR_WINDOW);
++    colors.border = colors.text = colors.muted = colors.warning =
++        ::GetSysColor(COLOR_WINDOWTEXT);
++    colors.accent = colors.accent_hot = colors.button_hot =
++        ::GetSysColor(COLOR_HIGHLIGHT);
++    colors.accent_text = ::GetSysColor(COLOR_HIGHLIGHTTEXT);
++    colors.button = ::GetSysColor(COLOR_WINDOW);
++  }
++  return colors;
++}
++
++Gdiplus::Color ToGdiplus(COLORREF color) {
++  return Gdiplus::Color(GetRValue(color), GetGValue(color), GetBValue(color));
++}
++
++void AddRoundedRect(Gdiplus::GraphicsPath& path,
++                    const RECT& rect,
++                    int inset,
++                    int radius) {
++  // GDI+ puts the middle of a pixel at whole numbers.
++  const float x = rect.left + inset - 0.5f, y = rect.top + inset - 0.5f;
++  const float w = rect.right - rect.left - 2 * inset;
++  const float h = rect.bottom - rect.top - 2 * inset;
++  const float d = 2.0f * std::max(radius - inset, 1);
++  path.AddArc(x, y, d, d, 180, 90);
++  path.AddArc(x + w - d, y, d, d, 270, 90);
++  path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
++  path.AddArc(x, y + h - d, d, d, 90, 90);
++  path.CloseFigure();
++}
++
++// Fills the outer and then the inner shape, which gives a sharper border than a
++// pen does.
++void DrawRoundedRect(HDC dc,
++                     const RECT& rect,
++                     int radius,
++                     COLORREF fill,
++                     COLORREF line,
++                     int line_width) {
++  Gdiplus::Graphics graphics(dc);
++  graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
++  const Gdiplus::SolidBrush line_brush(ToGdiplus(line));
++  Gdiplus::GraphicsPath outer;
++  AddRoundedRect(outer, rect, 0, radius);
++  graphics.FillPath(&line_brush, &outer);
++  if (fill != line) {
++    const Gdiplus::SolidBrush fill_brush(ToGdiplus(fill));
++    Gdiplus::GraphicsPath inner;
++    AddRoundedRect(inner, rect, line_width, radius);
++    graphics.FillPath(&fill_brush, &inner);
++  }
++}
++
++// Finds QuickWeb's processes that run from one folder.
++class RunningFrom : public base::ProcessFilter {
++ public:
++  explicit RunningFrom(const base::FilePath& target) : target_(target) {}
++
++  bool Includes(const base::ProcessEntry& entry) const override {
++    base::Process process = base::Process::OpenWithAccess(
++        entry.th32ProcessID, PROCESS_QUERY_LIMITED_INFORMATION);
++    std::array<wchar_t, 1024> path = {};
++    DWORD length = static_cast<DWORD>(path.size());
++    return process.IsValid() &&
++           ::QueryFullProcessImageNameW(process.Handle(), 0, path.data(),
++                                        &length) &&
++           base::FilePath::CompareEqualIgnoreCase(
++               base::FilePath(path.data()).DirName().value(), target_.value());
++  }
++
++ private:
++  const base::FilePath target_;
++};
++
++std::vector<DWORD> FindRunningBrowsers(const base::FilePath& target) {
++  std::vector<DWORD> ids;
++  RunningFrom filter(target);
++  base::NamedProcessIterator processes(kChromeExe, &filter);
++  while (const base::ProcessEntry* entry = processes.NextProcessEntry()) {
++    ids.push_back(entry->th32ProcessID);
++  }
++  return ids;
++}
++
++// Asks the browser to close the way Windows does when it shuts down, so that it
++// saves its tabs and settings first.
++void AskBrowsersToClose(std::vector<DWORD> ids) {
++  ::EnumWindows(
++      [](HWND window, LPARAM param) -> BOOL {
++        DWORD id = 0;
++        ::GetWindowThreadProcessId(window, &id);
++        if (std::ranges::contains(*reinterpret_cast<std::vector<DWORD>*>(param),
++                                  id)) {
++          ::PostMessageW(window, WM_ENDSESSION, TRUE, ENDSESSION_CLOSEAPP);
++        }
++        return TRUE;
++      },
++      reinterpret_cast<LPARAM>(&ids));
++}
++
++std::wstring FormatGigabytes(int64_t bytes) {
++  const int64_t tenths = bytes / (1024 * 1024 * 1024 / 10);
++  return tenths >= 100
++             ? base::StrCat({base::NumberToWString(tenths / 10), L" GB"})
++             : base::StrCat({base::NumberToWString(tenths / 10), L".",
++                             base::NumberToWString(tenths % 10), L" GB"});
++}
++
++std::wstring DescribeFailure(int exit_code) {
++  switch (exit_code) {
++    case HIGHER_VERSION_EXISTS:
++      return L"A newer QuickWeb is already installed. Nothing was changed.";
++    case SYSTEM_LEVEL_INSTALL_EXISTS:
++    case EXISTING_VERSION_LAUNCHED:
++      return L"QuickWeb is already installed for everyone on this PC.";
++    case OS_NOT_SUPPORTED:
++    case CPU_NOT_SUPPORTED:
++      return L"QuickWeb needs 64-bit Windows 10 or later and a newer "
++             L"processor.";
++    case TEMP_DIR_FAILED:
++      return L"Setup couldn't make files in this folder. Try another folder.";
++    case UNCOMPRESSION_FAILED:
++    case UNPACKING_FAILED:
++    case INVALID_ARCHIVE:
++      return L"The programs couldn't be unpacked. The drive may be full, or "
++             L"the download may be damaged: download QuickWebSetup.exe again.";
++    case IN_USE_UPDATED:
++    case SAME_VERSION_REPAIR_FAILED:
++      return L"QuickWeb was open, so its files couldn't be replaced. Close all "
++             L"its windows and try again.";
++    case SETUP_SINGLETON_ACQUISITION_FAILED:
++      return L"QuickWeb is already being installed or uninstalled. Wait for "
++             L"that to finish and try again.";
++  }
++  return base::StrCat({L"Something went wrong (code ",
++                       base::NumberToWString(exit_code),
++                       L"). Restart your PC and try again."});
++}
++
++class SetupWindow {
++ public:
++  SetupWindow(const base::FilePath& setup_exe,
++              const base::CommandLine& command_line)
++      : setup_exe_(setup_exe), command_line_(command_line) {
++    installed_ = GetInstalledDirectory(/*system_install=*/false);
++    if (!installed_.empty()) {
++      std::wstring version;
++      base::win::RegKey key(HKEY_CURRENT_USER,
++                            install_static::GetUninstallRegistryPath().c_str(),
++                            KEY_QUERY_VALUE | KEY_WOW64_32KEY);
++      if (key.Valid()) {
++        key.ReadValue(L"DisplayVersion", &version);
++      }
++      installed_version_ = base::Version(base::WideToUTF8(version));
++    }
++  }
++  SetupWindow(const SetupWindow&) = delete;
++  SetupWindow& operator=(const SetupWindow&) = delete;
++
++  int Run();
++
++ private:
++  enum class Page { kChoose, kRunning, kProgress, kDone, kFailed };
++
++  static LRESULT CALLBACK WindowProc(HWND window,
++                                     UINT message,
++                                     WPARAM wparam,
++                                     LPARAM lparam);
++  LRESULT OnMessage(UINT message, WPARAM wparam, LPARAM lparam);
++
++  int Scale(int value) const { return ::MulDiv(value, dpi_, 96); }
++  bool is_update() const { return !installed_.empty(); }
++  // The folder that "Application" is in.
++  base::FilePath folder() const;
++
++  void CreateControls();
++  HWND CreateControl(const wchar_t* type,
++                     const wchar_t* text,
++                     DWORD style,
++                     int id);
++  void Layout();
++  void ApplyColors();
++  void ShowPage(Page page);
++  void SetMessage(const std::wstring& text, bool is_warning);
++  void CheckFolder();
++  void Browse();
++  void OnPrimary();
++  void OnSecondary();
++  void StartInstall();
++  void WaitForBrowserToClose();
++  void OpenBrowser();
++  void UpdateProgress();
++  void Paint();
++  LRESULT DrawButton(const NMCUSTOMDRAW& draw);
++
++  const base::FilePath setup_exe_;
++  const base::CommandLine command_line_;
++  base::FilePath installed_;  // Empty when QuickWeb isn't installed.
++  base::Version installed_version_;
++  const std::wstring version_ =
++      base::UTF8ToWide(version_info::GetQuickWebVersion());
++
++  HWND window_ = nullptr;
++  HWND title_ = nullptr;
++  HWND subtitle_ = nullptr;
++  HWND label_ = nullptr;
++  HWND edit_ = nullptr;
++  HWND browse_ = nullptr;
++  HWND message_ = nullptr;
++  HWND shortcut_ = nullptr;
++  HWND bar_ = nullptr;
++  HWND primary_ = nullptr;
++  HWND secondary_ = nullptr;
++
++  int dpi_ = 96;
++  Colors colors_;
++  base::win::ScopedGDIObject<HFONT> font_;
++  base::win::ScopedGDIObject<HFONT> title_font_;
++  base::win::ScopedGDIObject<HBRUSH> background_;
++  base::win::ScopedGDIObject<HBRUSH> field_;
++  base::win::ScopedGDIObject<HICON> logo_;
++  RECT frame_ = {};
++  HWND last_focus_ = nullptr;
++
++  Page page_ = Page::kChoose;
++  bool message_is_warning_ = false;
++  base::Process installer_;
++  base::Time close_deadline_;
++  bool closed_browser_ = false;
++  double shown_ = 0;    // Progress shown, of 100.
++  double reached_ = 0;  // Progress the installation reported.
++  int exit_code_ = ERROR_CANCELLED;
++};
++
++base::FilePath SetupWindow::folder() const {
++  if (is_update()) {
++    return installed_.DirName();
++  }
++  std::wstring text(::GetWindowTextLengthW(edit_) + 1, L'\0');
++  text.resize(
++      ::GetWindowTextW(edit_, text.data(), static_cast<int>(text.size())));
++  return ParseInstallFolder(text);
++}
++
++HWND SetupWindow::CreateControl(const wchar_t* type,
++                                const wchar_t* text,
++                                DWORD style,
++                                int id) {
++  return ::CreateWindowExW(0, type, text, WS_CHILD | style, 0, 0, 0, 0, window_,
++                           reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
++                           CURRENT_MODULE(), nullptr);
++}
++
++void SetupWindow::CreateControls() {
++  // The order is the one for the Tab key, and screen readers name the edit
++  // field after the label before it.
++  title_ = CreateControl(WC_STATICW, L"", SS_NOPREFIX, -1);
++  subtitle_ = CreateControl(WC_STATICW, L"", SS_NOPREFIX, -1);
++  label_ = CreateControl(WC_STATICW, L"&Folder", 0, -1);
++  edit_ = CreateControl(WC_EDITW, L"", WS_TABSTOP | ES_AUTOHSCROLL, kFolderId);
++  browse_ = CreateControl(WC_BUTTONW, L"&Browse…", WS_TABSTOP, kBrowseId);
++  message_ = CreateControl(WC_STATICW, L"", SS_NOPREFIX, -1);
++  shortcut_ = CreateControl(WC_BUTTONW, L"Put a &shortcut on the desktop",
++                            WS_TABSTOP | BS_AUTOCHECKBOX, kShortcutId);
++  bar_ = CreateControl(PROGRESS_CLASSW, L"", PBS_SMOOTH, -1);
++  primary_ =
++      CreateControl(WC_BUTTONW, L"", WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK);
++  secondary_ = CreateControl(WC_BUTTONW, L"", WS_TABSTOP, IDCANCEL);
++
++  ::SendMessageW(edit_, EM_LIMITTEXT, 1000, 0);
++  ::SendMessageW(shortcut_, BM_SETCHECK, BST_CHECKED, 0);
++  ::SetWindowTheme(bar_, L"", L"");
++  ::SetWindowLongPtrW(bar_, GWL_EXSTYLE,
++                      ::GetWindowLongPtrW(bar_, GWL_EXSTYLE) &
++                          ~static_cast<LONG_PTR>(WS_EX_STATICEDGE));
++  ::SendMessageW(bar_, PBM_SETRANGE32, 0, kProgressRange);
++
++  base::FilePath target = installed_.DirName();
++  if (!is_update()) {
++    target = GetRequestedInstallFolder(command_line_);
++    if (target.empty()) {
++      target = GetDefaultInstallFolder();
++    }
++  }
++  ::SetWindowTextW(edit_, target.value().c_str());
++  ::SendMessageW(edit_, EM_SETREADONLY, is_update(), 0);
++}
++
++void SetupWindow::ApplyColors() {
++  colors_ = GetColors();
++  background_.reset(::CreateSolidBrush(colors_.background));
++  field_.reset(::CreateSolidBrush(colors_.field));
++  ::SendMessageW(bar_, PBM_SETBARCOLOR, 0, colors_.accent);
++  ::SendMessageW(bar_, PBM_SETBKCOLOR, 0, colors_.button);
++  // Windows 10 only knows the first, and older ones neither.
++  const BOOL dark = !IsHighContrast();
++  ::DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark,
++                          sizeof(dark));
++  const COLORREF caption = dark ? colors_.background : DWMWA_COLOR_DEFAULT;
++  ::DwmSetWindowAttribute(window_, DWMWA_CAPTION_COLOR, &caption,
++                          sizeof(caption));
++  ::RedrawWindow(window_, nullptr, nullptr,
++                 RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
++}
++
++void SetupWindow::Layout() {
++  const auto make_font = [&](int size, int weight) {
++    return ::CreateFontW(-Scale(size), 0, 0, 0, weight, FALSE, FALSE, FALSE,
++                         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
++                         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
++                         DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
++  };
++  base::win::ScopedGDIObject<HFONT> font(make_font(14, FW_NORMAL));
++  base::win::ScopedGDIObject<HFONT> title_font(make_font(24, FW_SEMIBOLD));
++  for (HWND control : {subtitle_, label_, edit_, browse_, message_, shortcut_,
++                       primary_, secondary_}) {
++    ::SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font.get()),
++                   TRUE);
++  }
++  ::SendMessageW(title_, WM_SETFONT, reinterpret_cast<WPARAM>(title_font.get()),
++                 TRUE);
++  font_ = std::move(font);
++  title_font_ = std::move(title_font);
++
++  HICON logo = nullptr;
++  ::LoadIconWithScaleDown(CURRENT_MODULE(), MAKEINTRESOURCEW(IDI_SETUP),
++                          Scale(56), Scale(56), &logo);
++  logo_.reset(logo);
++
++  const auto place = [&](HWND control, int x, int y, int width, int height) {
++    ::SetWindowPos(control, nullptr, Scale(x), Scale(y), Scale(width),
++                   Scale(height), SWP_NOZORDER | SWP_NOACTIVATE);
++  };
++  constexpr int kInner = kWidth - 2 * kMargin;
++  place(title_, 106, 28, kWidth - 106 - kMargin, 34);
++  place(subtitle_, 106, 64, kWidth - 106 - kMargin, 22);
++
++  const bool has_folder = page_ == Page::kChoose;
++  const int field_width = is_update() ? kInner : kInner - 112;
++  place(label_, kMargin, 114, kInner, 22);
++  frame_ = {Scale(kMargin), Scale(138), Scale(kMargin + field_width),
++            Scale(138 + 36)};
++  place(edit_, kMargin + 11, 146, field_width - 22, 20);
++  place(browse_, kWidth - kMargin - 100, 138, 100, 36);
++  place(message_, kMargin,
++        has_folder                 ? 184
++        : page_ == Page::kProgress ? 150
++                                   : 118,
++        kInner, has_folder ? 42 : 100);
++  place(shortcut_, kMargin, 234, kInner, 28);
++  place(bar_, kMargin, 184, kInner, 6);
++  // Rounds the ends of the bar.
++  ::SetWindowRgn(bar_,
++                 ::CreateRoundRectRgn(0, 0, Scale(kInner) + 1, Scale(6) + 1,
++                                      Scale(6), Scale(6)),
++                 TRUE);
++
++  const int primary_width = page_ == Page::kRunning ? 224 : 136;
++  constexpr int kButtonTop = kHeight - 28 - 36;
++  place(primary_, kWidth - kMargin - primary_width, kButtonTop, primary_width,
++        36);
++  place(secondary_, kWidth - kMargin - primary_width - 12 - 104, kButtonTop,
++        104, 36);
++  ::RedrawWindow(window_, nullptr, nullptr,
++                 RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
++}
++
++void SetupWindow::SetMessage(const std::wstring& text, bool is_warning) {
++  std::wstring old(::GetWindowTextLengthW(message_) + 1, L'\0');
++  old.resize(
++      ::GetWindowTextW(message_, old.data(), static_cast<int>(old.size())));
++  if (old == text && message_is_warning_ == is_warning) {
++    return;
++  }
++  message_is_warning_ = is_warning;
++  ::SetWindowTextW(message_, text.c_str());
++  ::InvalidateRect(message_, nullptr, TRUE);
++  if (is_warning) {
++    // Screen readers read it out.
++    ::NotifyWinEvent(EVENT_SYSTEM_ALERT, message_, OBJID_CLIENT, CHILDID_SELF);
++  }
++}
++
++void SetupWindow::ShowPage(Page page) {
++  page_ = page;
++  std::wstring title, subtitle, primary, secondary;
++  switch (page) {
++    case Page::kChoose: {
++      const base::Version ours(version_info::GetQuickWebVersion());
++      secondary = L"Cancel";
++      if (!is_update()) {
++        title = L"Install QuickWeb";
++        subtitle = base::StrCat(
++            {L"Version ", version_, L", for your Windows account only"});
++        primary = L"&Install";
++      } else if (installed_version_.IsValid() && installed_version_ != ours) {
++        const bool newer = ours > installed_version_;
++        title = newer ? L"Update QuickWeb" : L"Go back to an older QuickWeb";
++        subtitle = base::StrCat(
++            {L"From version ", base::UTF8ToWide(installed_version_.GetString()),
++             L" to ", version_});
++        primary = newer ? L"&Update" : L"&Install";
++      } else {
++        title = L"Reinstall QuickWeb";
++        subtitle =
++            base::StrCat({L"Version ", version_, L" is already installed"});
++        primary = L"&Reinstall";
++      }
++      break;
++    }
++    case Page::kRunning:
++      title = L"QuickWeb is open";
++      subtitle = L"It has to close before its files can be replaced";
++      primary = L"&Close QuickWeb and continue";
++      secondary = L"&Back";
++      SetMessage(
++          L"If you are writing something on a page, save it first. Your tabs "
++          L"come back when you open QuickWeb again.",
++          false);
++      break;
++    case Page::kProgress:
++      title = is_update() ? L"Updating QuickWeb…" : L"Installing QuickWeb…";
++      subtitle = base::StrCat({L"Version ", version_});
++      SetMessage(L"Unpacking and copying files", false);
++      break;
++    case Page::kDone:
++      title = is_update() ? L"QuickWeb is up to date" : L"QuickWeb is ready";
++      subtitle = base::StrCat({L"Version ", version_, L" is installed"});
++      primary = L"&Open QuickWeb";
++      secondary = L"&Close";
++      SetMessage(
++          base::StrCat({L"You can find it in the Start menu.\n\nIt is in ",
++                        folder().value()}),
++          false);
++      break;
++    case Page::kFailed:
++      title = is_update() ? L"QuickWeb wasn't updated"
++                          : L"QuickWeb wasn't installed";
++      primary = L"&Try again";
++      secondary = L"&Close";
++      SetMessage(DescribeFailure(exit_code_), true);
++      break;
++  }
++  ::SetWindowTextW(title_, title.c_str());
++  ::SetWindowTextW(subtitle_, subtitle.c_str());
++  ::SetWindowTextW(primary_, primary.c_str());
++  ::SetWindowTextW(secondary_, secondary.c_str());
++
++  const bool choose = page == Page::kChoose;
++  const bool progress = page == Page::kProgress;
++  const auto show = [](HWND control, bool visible) {
++    ::ShowWindow(control, visible ? SW_SHOWNA : SW_HIDE);
++  };
++  show(title_, true);
++  show(subtitle_, true);
++  show(message_, true);
++  show(label_, choose);
++  show(edit_, choose);
++  show(browse_, choose && !is_update());
++  // An update leaves the shortcuts as they are.
++  show(shortcut_, choose && !is_update());
++  show(bar_, progress);
++  show(primary_, !progress);
++  show(secondary_, !progress);
++  ::EnableWindow(primary_, TRUE);
++  ::EnableWindow(secondary_, TRUE);
++  ::EnableMenuItem(::GetSystemMenu(window_, FALSE), SC_CLOSE,
++                   MF_BYCOMMAND | (progress ? MF_GRAYED : MF_ENABLED));
++  Layout();
++  if (choose) {
++    CheckFolder();
++  }
++  ::SetFocus(progress ? window_ : primary_);
++}
++
++void SetupWindow::CheckFolder() {
++  const base::FilePath target = folder();
++  if (is_update()) {
++    SetMessage(
++        L"Your bookmarks, passwords and settings stay as they are. To move "
++        L"QuickWeb to another folder, uninstall it first.",
++        false);
++    return;
++  }
++  if (const auto problem = CheckInstallFolder(target);
++      problem != InstallFolderProblem::kNone) {
++    SetMessage(DescribeInstallFolderProblem(problem, target), true);
++    return;
++  }
++  SetMessage(base::StrCat({L"Needs ", FormatGigabytes(kInstallSpaceNeeded),
++                           L" while installing and 0.5 GB afterwards. ",
++                           FormatGigabytes(GetFreeSpaceFor(target)),
++                           L" is free on ", target.value().substr(0, 2)}),
++             false);
++}
++
++void SetupWindow::Browse() {
++  Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
++  FILEOPENDIALOGOPTIONS options = 0;
++  if (FAILED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr,
++                                CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))) ||
++      FAILED(dialog->GetOptions(&options))) {
++    return;
++  }
++  dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
++                     FOS_PATHMUSTEXIST);
++  dialog->SetTitle(L"Where should QuickWeb go?");
++  base::FilePath start = folder();
++  while (start.DirName() != start && !base::DirectoryExists(start)) {
++    start = start.DirName();
++  }
++  Microsoft::WRL::ComPtr<IShellItem> item;
++  if (SUCCEEDED(::SHCreateItemFromParsingName(start.value().c_str(), nullptr,
++                                              IID_PPV_ARGS(&item)))) {
++    dialog->SetFolder(item.Get());
++  }
++  item.Reset();
++  base::win::ScopedCoMem<wchar_t> path;
++  if (FAILED(dialog->Show(window_)) || FAILED(dialog->GetResult(&item)) ||
++      FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
++    return;
++  }
++  ::SetWindowTextW(
++      edit_, SuggestInstallFolder(base::FilePath(path.get())).value().c_str());
++  CheckFolder();
++}
++
++void SetupWindow::OnPrimary() {
++  switch (page_) {
++    case Page::kChoose: {
++      if (!is_update()) {
++        CheckFolder();
++        if (message_is_warning_) {
++          ::SetFocus(edit_);
++          ::MessageBeep(MB_ICONWARNING);
++          return;
++        }
++      }
++      const base::FilePath target = folder().Append(kInstallBinaryDir);
++      if (FindRunningBrowsers(target).empty()) {
++        StartInstall();
++      } else {
++        ShowPage(Page::kRunning);
++      }
++      return;
++    }
++    case Page::kRunning:
++      ::EnableWindow(primary_, FALSE);
++      ::EnableWindow(secondary_, FALSE);
++      SetMessage(L"Waiting for QuickWeb to close…", false);
++      AskBrowsersToClose(
++          FindRunningBrowsers(folder().Append(kInstallBinaryDir)));
++      close_deadline_ = base::Time::Now() + kCloseTimeout;
++      ::SetTimer(window_, kCloseTimer, 250, nullptr);
++      return;
++    case Page::kProgress:
++      return;
++    case Page::kDone:
++      OpenBrowser();
++      ::DestroyWindow(window_);
++      return;
++    case Page::kFailed:
++      ShowPage(Page::kChoose);
++      return;
++  }
++}
++
++void SetupWindow::OnSecondary() {
++  if (page_ == Page::kProgress) {
++    return;
++  }
++  if (page_ == Page::kRunning) {
++    if (::IsWindowEnabled(secondary_)) {
++      ShowPage(Page::kChoose);
++    }
++    return;
++  }
++  ::DestroyWindow(window_);
++}
++
++void SetupWindow::WaitForBrowserToClose() {
++  if (FindRunningBrowsers(folder().Append(kInstallBinaryDir)).empty()) {
++    ::KillTimer(window_, kCloseTimer);
++    closed_browser_ = true;
++    StartInstall();
++    return;
++  }
++  if (base::Time::Now() < close_deadline_) {
++    return;
++  }
++  ::KillTimer(window_, kCloseTimer);
++  ::EnableWindow(primary_, TRUE);
++  ::EnableWindow(secondary_, TRUE);
++  SetMessage(
++      L"QuickWeb is still open. Close its windows yourself, then continue.",
++      true);
++}
++
++void SetupWindow::OpenBrowser() {
++  base::CommandLine command =
++      GetPostInstallLaunchCommand(folder().Append(kInstallBinaryDir));
++  if (closed_browser_) {
++    // Brings back the tabs that were open when this window closed them.
++    command.AppendSwitch(::switches::kRestoreLastSession);
++  }
++  if (!base::LaunchProcess(command, base::LaunchOptions()).IsValid()) {
++    PLOG(ERROR) << "Failed to open QuickWeb";
++  }
++}
++
++void SetupWindow::StartInstall() {
++  base::CommandLine command(command_line_);
++  command.SetProgram(setup_exe_);
++  command.RemoveSwitch(switches::kInstallDir);
++  command.AppendSwitch(switches::kSilent);
++  command.AppendSwitch(switches::kDoNotLaunchChrome);
++  command.AppendSwitchASCII(
++      switches::kProgressWindow,
++      base::NumberToString(base::win::HandleToUint32(window_)));
++  if (!is_update()) {
++    command.AppendSwitchPath(switches::kInstallDir, folder());
++    if (::SendMessageW(shortcut_, BM_GETCHECK, 0, 0) != BST_CHECKED) {
++      command.AppendSwitch(switches::kNoDesktopShortcut);
++    }
++  }
++  shown_ = reached_ = 0;
++  ::SendMessageW(bar_, PBM_SETPOS, 0, 0);
++  installer_ = base::LaunchProcess(command, base::LaunchOptions());
++  if (!installer_.IsValid()) {
++    PLOG(ERROR) << "Failed to start the installation";
++    exit_code_ = OS_ERROR;
++    ShowPage(Page::kFailed);
++    return;
++  }
++  ShowPage(Page::kProgress);
++  ::SetTimer(window_, kProgressTimer, 30, nullptr);
++}
++
++void SetupWindow::UpdateProgress() {
++  int exit_code = 0;
++  if (installer_.WaitForExitWithTimeout(base::TimeDelta(), &exit_code)) {
++    ::KillTimer(window_, kProgressTimer);
++    installer_.Close();
++    exit_code_ = exit_code;
++    ShowPage(exit_code == 0 ? Page::kDone : Page::kFailed);
++    return;
++  }
++  // The installation reports about ten steps. Moves towards the next one in the
++  // meantime, slower the closer it gets, so that the bar never stands still.
++  const double next = std::min(reached_ + 25, 99.0);
++  shown_ += (reached_ > shown_) ? (reached_ - shown_) * 0.12
++                                : (next - shown_) * 0.004;
++  ::SendMessageW(bar_, PBM_SETPOS,
++                 static_cast<WPARAM>(shown_ * kProgressRange / 100), 0);
++}
++
++void SetupWindow::Paint() {
++  PAINTSTRUCT paint;
++  HDC screen = ::BeginPaint(window_, &paint);
++  RECT client;
++  ::GetClientRect(window_, &client);
++  HDC dc = nullptr;
++  const HPAINTBUFFER buffer = ::BeginBufferedPaint(
++      screen, &client, BPBF_COMPATIBLEBITMAP, nullptr, &dc);
++  if (!buffer) {
++    dc = screen;
++  }
++  ::FillRect(dc, &client, background_.get());
++  ::DrawIconEx(dc, Scale(kMargin), Scale(30), logo_.get(), Scale(56), Scale(56),
++               0, nullptr, DI_NORMAL);
++  if (page_ == Page::kChoose) {
++    const bool focused = ::GetFocus() == edit_;
++    DrawRoundedRect(dc, frame_, Scale(6), colors_.field,
++                    focused ? colors_.accent : colors_.border,
++                    Scale(focused ? 2 : 1));
++  }
++  if (buffer) {
++    ::EndBufferedPaint(buffer, TRUE);
++  }
++  ::EndPaint(window_, &paint);
++}
++
++LRESULT SetupWindow::DrawButton(const NMCUSTOMDRAW& draw) {
++  if (draw.dwDrawStage != CDDS_PREPAINT) {
++    return CDRF_DODEFAULT;
++  }
++  const HWND button = draw.hdr.hwndFrom;
++  const bool enabled = !(draw.uItemState & CDIS_DISABLED);
++  const bool hot = draw.uItemState & (CDIS_HOT | CDIS_SELECTED);
++  const bool focus_ring =
++      (draw.uItemState & CDIS_FOCUS) &&
++      !(::SendMessageW(button, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
++  const bool hide_prefix =
++      ::SendMessageW(button, WM_QUERYUISTATE, 0, 0) & UISF_HIDEACCEL;
++  RECT rect = draw.rc;
++  ::FillRect(draw.hdc, &rect, background_.get());
++
++  COLORREF text_color = colors_.text;
++  UINT format = DT_SINGLELINE | DT_VCENTER | (hide_prefix ? DT_HIDEPREFIX : 0);
++  if (button == shortcut_) {
++    const int size = Scale(18);
++    const int top = (rect.bottom - size) / 2;
++    const RECT box = {0, top, size, top + size};
++    const bool checked =
++        ::SendMessageW(button, BM_GETCHECK, 0, 0) == BST_CHECKED;
++    DrawRoundedRect(
++        draw.hdc, box, Scale(4), checked ? colors_.accent : colors_.field,
++        focus_ring || hot ? colors_.text
++                          : (checked ? colors_.accent : colors_.border),
++        Scale(focus_ring ? 2 : 1));
++    if (checked) {
++      Gdiplus::Graphics graphics(draw.hdc);
++      graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
++      Gdiplus::Pen pen(ToGdiplus(colors_.accent_text), Scale(2) * 0.9f);
++      const float unit = size / 18.0f;
++      const std::array<Gdiplus::PointF, 3> tick = {
++          Gdiplus::PointF(4.5f * unit, top + 9 * unit),
++          Gdiplus::PointF(7.5f * unit, top + 12 * unit),
++          Gdiplus::PointF(13 * unit, top + 5.5f * unit)};
++      graphics.DrawLines(&pen, tick.data(), static_cast<INT>(tick.size()));
++    }
++    rect.left = size + Scale(10);
++  } else {
++    const bool is_primary = button == primary_ && enabled;
++    const COLORREF fill = is_primary
++                              ? (hot ? colors_.accent_hot : colors_.accent)
++                              : (hot ? colors_.button_hot : colors_.button);
++    // In high contrast, a pointed-at button has the highlight colour.
++    text_color = !enabled                    ? colors_.muted
++                 : is_primary                ? colors_.accent_text
++                 : (hot && IsHighContrast()) ? colors_.accent_text
++                                             : colors_.text;
++    DrawRoundedRect(draw.hdc, rect, Scale(6), fill,
++                    focus_ring         ? colors_.text
++                    : IsHighContrast() ? colors_.border
++                                       : fill,
++                    Scale(focus_ring ? 2 : 1));
++    format |= DT_CENTER;
++  }
++
++  std::array<wchar_t, 128> text = {};
++  ::GetWindowTextW(button, text.data(), static_cast<int>(text.size()));
++  const HGDIOBJ old_font = ::SelectObject(draw.hdc, font_.get());
++  ::SetBkMode(draw.hdc, TRANSPARENT);
++  ::SetTextColor(draw.hdc, text_color);
++  ::DrawTextW(draw.hdc, text.data(), -1, &rect, format);
++  ::SelectObject(draw.hdc, old_font);
++  return CDRF_SKIPDEFAULT;
++}
++
++LRESULT SetupWindow::OnMessage(UINT message, WPARAM wparam, LPARAM lparam) {
++  switch (message) {
++    case WM_ERASEBKGND:
++      return 1;  // Paint() fills it.
++    case WM_PAINT:
++      Paint();
++      return 0;
++    case WM_CTLCOLORSTATIC:
++    case WM_CTLCOLOREDIT:
++    case WM_CTLCOLORBTN: {
++      const HDC dc = reinterpret_cast<HDC>(wparam);
++      const HWND control = reinterpret_cast<HWND>(lparam);
++      const bool in_field = control == edit_;
++      const bool quiet = control == subtitle_ ||
++                         (control == message_ && page_ == Page::kChoose) ||
++                         (in_field && is_update());
++      ::SetTextColor(dc, control == message_ && message_is_warning_
++                             ? colors_.warning
++                         : quiet ? colors_.muted
++                                 : colors_.text);
++      ::SetBkColor(dc, in_field ? colors_.field : colors_.background);
++      return reinterpret_cast<LRESULT>(in_field ? field_.get()
++                                                : background_.get());
++    }
++    case WM_NOTIFY: {
++      const NMHDR* header = reinterpret_cast<const NMHDR*>(lparam);
++      if (header->code == NM_CUSTOMDRAW && header->hwndFrom != bar_) {
++        return DrawButton(*reinterpret_cast<const NMCUSTOMDRAW*>(lparam));
++      }
++      return 0;
++    }
++    case WM_COMMAND:
++      switch (LOWORD(wparam)) {
++        case IDOK:
++          if (::IsWindowEnabled(primary_)) {
++            OnPrimary();
++          }
++          return 0;
++        case IDCANCEL:
++          OnSecondary();
++          return 0;
++        case kBrowseId:
++          Browse();
++          return 0;
++        case kFolderId:
++          if (HIWORD(wparam) == EN_CHANGE) {
++            ::SetTimer(window_, kCheckTimer, 300, nullptr);
++          } else if (HIWORD(wparam) == EN_SETFOCUS ||
++                     HIWORD(wparam) == EN_KILLFOCUS) {
++            ::InvalidateRect(window_, &frame_, FALSE);
++          }
++          return 0;
++      }
++      return 0;
++    case DM_GETDEFID:
++      // Lets the Enter key press the main button.
++      return MAKELRESULT(IDOK, DC_HASDEFID);
++    case WM_TIMER:
++      if (wparam == kProgressTimer) {
++        UpdateProgress();
++      } else if (wparam == kCloseTimer) {
++        WaitForBrowserToClose();
++      } else if (wparam == kCheckTimer) {
++        ::KillTimer(window_, kCheckTimer);
++        if (page_ == Page::kChoose) {
++          CheckFolder();
++        }
++      }
++      return 0;
++    case kSetupProgressMessage:
++      reached_ = std::clamp(static_cast<double>(wparam), reached_, 100.0);
++      return 0;
++    case WM_ACTIVATE:
++      // Remembers which control had the keyboard, as dialogs do.
++      if (LOWORD(wparam) == WA_INACTIVE) {
++        last_focus_ = ::GetFocus();
++      } else if (last_focus_ && ::IsWindowVisible(last_focus_)) {
++        ::SetFocus(last_focus_);
++        return 0;
++      }
++      break;
++    case WM_DPICHANGED: {
++      dpi_ = HIWORD(wparam);
++      const RECT* rect = reinterpret_cast<const RECT*>(lparam);
++      ::SetWindowPos(window_, nullptr, rect->left, rect->top,
++                     rect->right - rect->left, rect->bottom - rect->top,
++                     SWP_NOZORDER | SWP_NOACTIVATE);
++      Layout();
++      return 0;
++    }
++    case WM_SYSCOLORCHANGE:
++    case WM_SETTINGCHANGE:
++      ApplyColors();
++      break;
++    case WM_CLOSE:
++      if (page_ != Page::kProgress) {
++        ::DestroyWindow(window_);
++      }
++      return 0;
++    case WM_DESTROY:
++      ::PostQuitMessage(0);
++      return 0;
++  }
++  return ::DefWindowProcW(window_, message, wparam, lparam);
++}
++
++// static
++LRESULT CALLBACK SetupWindow::WindowProc(HWND window,
++                                         UINT message,
++                                         WPARAM wparam,
++                                         LPARAM lparam) {
++  SetupWindow* self = reinterpret_cast<SetupWindow*>(
++      ::GetWindowLongPtrW(window, GWLP_USERDATA));
++  // Nothing needs handling before the controls exist.
++  return self ? self->OnMessage(message, wparam, lparam)
++              : ::DefWindowProcW(window, message, wparam, lparam);
++}
++
++int SetupWindow::Run() {
++  // Someone who clicks twice gets the window that is already open.
++  if (const HWND other = ::FindWindowW(kSetupWindowClass, nullptr)) {
++    ::ShowWindow(other, SW_SHOWNORMAL);
++    ::SetForegroundWindow(other);
++    return ERROR_CANCELLED;
++  }
++
++  ::SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
++  const INITCOMMONCONTROLSEX controls = {
++      .dwSize = sizeof(controls),
++      .dwICC = ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS};
++  ::InitCommonControlsEx(&controls);
++
++  const HINSTANCE module = CURRENT_MODULE();
++  const WNDCLASSEXW window_class = {
++      .cbSize = sizeof(window_class),
++      .lpfnWndProc = &SetupWindow::WindowProc,
++      .hInstance = module,
++      .hIcon = ::LoadIconW(module, MAKEINTRESOURCEW(IDI_SETUP)),
++      .hCursor = ::LoadCursorW(nullptr, IDC_ARROW),
++      .lpszClassName = kSetupWindowClass,
++  };
++  constexpr DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
++                           WS_MINIMIZEBOX | WS_CLIPCHILDREN;
++  if (!::RegisterClassExW(&window_class)) {
++    return OS_ERROR;
++  }
++
++  // Opens in the middle of the screen the mouse is on.
++  POINT cursor = {};
++  ::GetCursorPos(&cursor);
++  const HMONITOR monitor = ::MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
++  MONITORINFO info = {.cbSize = sizeof(info)};
++  ::GetMonitorInfoW(monitor, &info);
++  window_ = ::CreateWindowExW(WS_EX_CONTROLPARENT, kSetupWindowClass,
++                              L"QuickWeb Setup", kStyle, info.rcWork.left,
++                              info.rcWork.top, 0, 0, nullptr, nullptr, module,
++                              nullptr);
++  if (!window_) {
++    return OS_ERROR;
++  }
++  dpi_ = static_cast<int>(::GetDpiForWindow(window_));
++  RECT rect = {0, 0, Scale(kWidth), Scale(kHeight)};
++  ::AdjustWindowRectExForDpi(&rect, kStyle, FALSE, WS_EX_CONTROLPARENT, dpi_);
++  const int width = rect.right - rect.left, height = rect.bottom - rect.top;
++  ::SetWindowPos(window_, nullptr,
++                 (info.rcWork.left + info.rcWork.right - width) / 2,
++                 std::max(info.rcWork.top,
++                          (info.rcWork.top + info.rcWork.bottom - height) / 2),
++                 width, height, SWP_NOZORDER | SWP_NOACTIVATE);
++
++  CreateControls();
++  ApplyColors();
++  ::SetWindowLongPtrW(window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
++  ShowPage(Page::kChoose);
++  // Keyboard hints appear once the keyboard is used.
++  ::SendMessageW(window_, WM_CHANGEUISTATE, UIS_INITIALIZE, 0);
++  ::ShowWindow(window_, SW_SHOWNORMAL);
++  ::SetForegroundWindow(window_);
++
++  MSG message;
++  while (::GetMessageW(&message, nullptr, 0, 0) > 0) {
++    if (!::IsDialogMessageW(window_, &message)) {
++      ::TranslateMessage(&message);
++      ::DispatchMessageW(&message);
++    }
++  }
++  return exit_code_;
++}
++
++}  // namespace
++
++bool ShouldShowSetupWindow(const base::CommandLine& command_line,
++                           const InstallerState& installer_state) {
++  return installer_state.operation() ==
++             InstallerState::SINGLE_INSTALL_OR_UPDATE &&
++         !installer_state.system_install() && !installer_state.is_msi() &&
++         !command_line.HasSwitch(switches::kSilent) &&
++         !command_line.HasSwitch(switches::kInstallerData);
++}
++
++int RunSetupWindow(const base::FilePath& setup_exe,
++                   const base::CommandLine& command_line) {
++  ULONG_PTR token = 0;
++  const Gdiplus::GdiplusStartupInput input;
++  if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) {
++    return OS_ERROR;
++  }
++  const int exit_code = SetupWindow(setup_exe, command_line).Run();
++  Gdiplus::GdiplusShutdown(token);
++  return exit_code;
++}
++
++}  // namespace installer
+diff --git a/chrome/installer/setup/setup_window.h b/chrome/installer/setup/setup_window.h
+new file mode 100644
+index 0000000000..1c01da280f
+--- /dev/null
++++ b/chrome/installer/setup/setup_window.h
+@@ -0,0 +1,29 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_INSTALLER_SETUP_SETUP_WINDOW_H_
++#define CHROME_INSTALLER_SETUP_SETUP_WINDOW_H_
++
++namespace base {
++class CommandLine;
++class FilePath;
++}  // namespace base
++
++namespace installer {
++
++class InstallerState;
++
++// Whether a person started setup and should see the window, rather than a
++// script, an uninstallation or an administrator's package.
++bool ShouldShowSetupWindow(const base::CommandLine& command_line,
++                           const InstallerState& installer_state);
++
++// Shows the window and returns the exit code for this process. The window only
++// collects choices: `setup_exe` is started again, without a window, to install.
++int RunSetupWindow(const base::FilePath& setup_exe,
++                   const base::CommandLine& command_line);
++
++}  // namespace installer
++
++#endif  // CHROME_INSTALLER_SETUP_SETUP_WINDOW_H_
+diff --git a/chrome/installer/setup/uninstall.cc b/chrome/installer/setup/uninstall.cc
+index b1e4235f60..765a6f1f81 100644
+--- a/chrome/installer/setup/uninstall.cc
++++ b/chrome/installer/setup/uninstall.cc
+@@ -12,6 +12,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include <array>
+ #include <initializer_list>
+ #include <memory>
+ #include <string>
+@@ -21,6 +22,7 @@
+ #include "base/base_paths.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "base/files/file.h"
+ #include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+@@ -33,6 +35,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/threading/platform_thread.h"
+ #include "base/win/registry.h"
+ #include "base/win/shortcut.h"
+ #include "build/branding_buildflags.h"
+@@ -43,6 +46,7 @@
+ #include "chrome/install_static/install_util.h"
+ #include "chrome/installer/setup/brand_behaviors.h"
+ #include "chrome/installer/setup/install.h"
++#include "chrome/installer/setup/install_location.h"
+ #include "chrome/installer/setup/install_worker.h"
+ #include "chrome/installer/setup/installer_state.h"
+ #include "chrome/installer/setup/launch_chrome.h"
+@@ -584,7 +588,10 @@ DeleteResult DeleteChromeDirectoriesIfEmpty(
+       result = DeleteEmptyDir(product_directory);
+       if (result == DELETE_SUCCEEDED) {
+         const base::FilePath vendor_directory(product_directory.DirName());
+-        if (!vendor_directory.empty()) {
++        // QuickWeb has no company folder: with an install location of the
++        // person's own choice, the next folder up is theirs.
++        if (!vendor_directory.empty() &&
++            install_static::GetChromeInstallSubDirectory().contains(L'\\')) {
+           result = DeleteEmptyDir(vendor_directory);
+         }
+       }
+@@ -627,8 +634,9 @@ bool DeleteChromeRegistrationKeys(const InstallerState& installer_state,
+                                     browser_entry_suffix);
+   DeleteSoftwareClassesSubkey(root, chrome_prog_id);
+ 
+-  // TODO(crbug.com/40384442): Delete ChromePDF ProgId once support for
+-  // PDF docs has landed.
++  // Delete {root}\Software\Classes\ChromePDF.
++  DeleteSoftwareClassesSubkey(
++      root, install_static::GetPDFProgIdPrefix() + browser_entry_suffix);
+ 
+   // Delete {root}\Software\Classes\<DirectLaunchUrlScheme> (e.g.,
+   // google-chrome, chromium).
+@@ -1156,7 +1164,7 @@ void CleanUpInstallationDirectoryAfterUninstall(
+ 
+   // In order to be able to remove the folder in which we're running, we need to
+   // move setup.exe out of the install folder.
+-  // TODO(tommi): What if the temp folder is on a different volume?
++  // ContinueUninstallFromCopy() deals with a temp folder on another volume.
+   MoveSetupOutOfInstallFolder(setup_exe);
+ 
+   // Remove files from "...\<product>\Application\<version>\Installer"
+@@ -1252,4 +1260,59 @@ bool MoveSetupOutOfInstallFolder(const base::FilePath& setup_exe) {
+   return true;
+ }
+ 
++bool ContinueUninstallFromCopy(const base::FilePath& setup_exe,
++                               const base::FilePath& target_path,
++                               const base::CommandLine& cmd_line) {
++  if (cmd_line.HasSwitch(switches::kSetupCopyOf) ||
++      !target_path.IsParent(base::MakeAbsoluteFilePath(setup_exe))) {
++    return false;
++  }
++  base::FilePath temp_dir;
++  std::array<wchar_t, MAX_PATH + 1> setup_volume = {};
++  std::array<wchar_t, MAX_PATH + 1> temp_volume = {};
++  if (!base::PathService::Get(::IsUserAnAdmin() ? int{base::DIR_SYSTEM_TEMP}
++                                                : int{base::DIR_TEMP},
++                              &temp_dir) ||
++      !::GetVolumePathNameW(setup_exe.value().c_str(), setup_volume.data(),
++                            static_cast<DWORD>(setup_volume.size())) ||
++      !::GetVolumePathNameW(temp_dir.value().c_str(), temp_volume.data(),
++                            static_cast<DWORD>(temp_volume.size())) ||
++      base::FilePath::CompareEqualIgnoreCase(setup_volume.data(),
++                                             temp_volume.data())) {
++    return false;
++  }
++
++  base::FilePath copy_dir;
++  if (!base::CreateTemporaryDirInDir(temp_dir, L"QuickWeb", &copy_dir)) {
++    PLOG(ERROR) << "Failed to make a folder for a copy of setup.exe";
++    return false;
++  }
++  const base::FilePath copy = copy_dir.Append(setup_exe.BaseName());
++  base::CommandLine command(cmd_line);
++  command.SetProgram(copy);
++  command.AppendSwitchPath(switches::kSetupCopyOf, setup_exe);
++  base::LaunchOptions options;
++  options.current_directory = temp_dir;
++  if (!base::CopyFile(setup_exe, copy) ||
++      !base::LaunchProcess(command, options).IsValid()) {
++    PLOG(ERROR) << "Failed to start a copy of setup.exe";
++    base::DeletePathRecursively(copy_dir);
++    return false;
++  }
++  return true;
++}
++
++void WaitForInstalledSetupToExit(const base::FilePath& installed_setup_exe) {
++  // A running program can't be opened for writing.
++  for (int i = 0; i < 100; ++i) {
++    if (base::File(installed_setup_exe,
++                   base::File::FLAG_OPEN | base::File::FLAG_WRITE)
++            .IsValid()) {
++      return;
++    }
++    base::PlatformThread::Sleep(base::Milliseconds(100));
++  }
++  LOG(ERROR) << "The installed setup.exe is still running";
++}
++
+ }  // namespace installer
+diff --git a/chrome/installer/setup/uninstall.h b/chrome/installer/setup/uninstall.h
+index 7ade68a444..75a8242833 100644
+--- a/chrome/installer/setup/uninstall.h
++++ b/chrome/installer/setup/uninstall.h
+@@ -87,6 +87,17 @@ void CleanUpInstallationDirectoryAfterUninstall(
+ // of the open handle.
+ bool MoveSetupOutOfInstallFolder(const base::FilePath& setup_exe);
+ 
++// Windows can't move a running program to another drive, so an installation that
++// isn't on the drive of the temporary folder can't remove its own setup.exe.
++// In that case, starts the uninstallation again from a copy of `setup_exe` in
++// the temporary folder and returns true: this process then has to exit.
++bool ContinueUninstallFromCopy(const base::FilePath& setup_exe,
++                               const base::FilePath& target_path,
++                               const base::CommandLine& cmd_line);
++
++// In the copy, waits until `installed_setup_exe` isn't running anymore.
++void WaitForInstalledSetupToExit(const base::FilePath& installed_setup_exe);
++
+ }  // namespace installer
+ 
+ #endif  // CHROME_INSTALLER_SETUP_UNINSTALL_H_

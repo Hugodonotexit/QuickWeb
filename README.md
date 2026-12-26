@@ -16,7 +16,7 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 - **Hidden tabs keep fewer pages.** The back button shows recent pages at once because they stay in memory. A minute after you leave a tab, it keeps only the last one; the others load again when you go back to them. In a test with 5 large pages, that took the memory from 406 to 172 MB.
 - **Inactive tabs come back faster.** A tab starts to load when the mouse rests on it. This follows Settings > Performance > Speed > Preload pages, and stops in Energy Saver.
 - **Ads and trackers are blocked,** using [EasyList and EasyPrivacy](https://easylist.to/). An icon in the address bar shows when something was blocked and can allow it on that site; Settings > Privacy and security > Site settings has the general switch. The lists come with each QuickWeb version. Ads inside a video stream, such as YouTube's, aren't blocked, and some pages show an empty space where an ad was.
-- **Tab islands.** A page and the tabs opened from its links are grouped automatically, and a click on the group folds it up. Closing all but one of the tabs ends the group; giving it a name keeps it, even after you close it. Settings > Appearance can turn this off. Incognito windows don't do it.
+- **Tab islands.** A page and the tabs opened from its links are grouped automatically, and a click on the line in front of the group folds it up. A folded group shows how many tabs it has. Closing all but one of the tabs ends the group; giving it a name keeps it, even after you close it. Settings > Appearance can turn this off. Incognito windows don't do it.
 - **Tab menu.** Right-click a tab to keep it always active, or to make it inactive now.
 - **Memory is really freed.** The processes of closed and inactive tabs end instead of being kept for reuse.
 - **Downloads use up to 6 connections,** also on sites with HTTP/2 or HTTP/3. When one finishes early, it takes over half of the largest part left.
@@ -70,7 +70,9 @@ This only helps when the server limits each connection. If one connection alread
 
 ## Install
 
-Download `QuickWebSetup.exe` from the [latest release](https://github.com/Hugodonotexit/QuickWeb/releases/latest) and run it. It needs 64-bit Windows 10 or later and installs for your account only, without administrator rights. The installer isn't signed, so Windows may warn about it: choose "More info", then "Run anyway".
+Download `QuickWebSetup.exe` from the [latest release](https://github.com/Hugodonotexit/QuickWeb/releases/latest) and run it. You can pick the folder and leave out the desktop shortcut. It needs 64-bit Windows 10 or later and installs for your account only, without administrator rights. The installer isn't signed, so Windows may warn about it: choose "More info", then "Run anyway".
+
+To update, run a newer one: it stays in the same folder, keeps your bookmarks and settings, and brings your tabs back if it had to close QuickWeb. Scripts can use `QuickWebSetup.exe --silent`, with `--install-dir="D:\Apps\QuickWeb"` and `--no-desktop-shortcut` if needed.
 
 ## Build
 

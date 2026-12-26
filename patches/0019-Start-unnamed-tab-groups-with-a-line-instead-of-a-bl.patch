@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 13:57:27 +1030
+Subject: [PATCH] Start unnamed tab groups with a line instead of a block
+
+A folded unnamed group shows its number of tabs.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../browser/ui/views/tabs/tab_group_header.cc | 35 ++++++++++++++++---
+ 1 file changed, 30 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/browser/ui/views/tabs/tab_group_header.cc b/chrome/browser/ui/views/tabs/tab_group_header.cc
+index 2792e02368..9fd9b0832c 100644
+--- a/chrome/browser/ui/views/tabs/tab_group_header.cc
++++ b/chrome/browser/ui/views/tabs/tab_group_header.cc
+@@ -12,6 +12,7 @@
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/i18n/break_iterator.h"
++#include "base/i18n/number_formatting.h"
+ #include "base/i18n/rtl.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -73,6 +74,7 @@
+ #include "ui/views/interaction/element_tracker_views.h"
+ #include "ui/views/layout/flex_layout.h"
+ #include "ui/views/layout/flex_layout_types.h"
++#include "ui/views/painter.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_class_properties.h"
+ 
+@@ -85,6 +87,11 @@
+ 
+ namespace {
+ 
++// A group without a name starts with a line instead of a block. The view around
++// the line is wider, so that it's easy to click.
++constexpr int kUnnamedGroupLineThickness = 4;
++constexpr int kUnnamedGroupLineViewWidth = 12;
++
+ // The amount of padding between the label and the sync icon.
+ constexpr int kSyncIconPaddingFromLabel = 2;
+ 
+@@ -475,7 +482,7 @@ views::BubbleBorder::Arrow TabGroupHeader::GetAnchorPosition() const {
+ void TabGroupHeader::OnGroupContentsChanged() {
+   UpdateAccessibleName();
+   TabGroup* tab_group = tab_slot_controller_->GetTabGroup(group().value());
+-  if (tab_group && tab_group->is_ephemeral()) {
++  if (tab_group && (tab_group->is_ephemeral() || is_collapsed_)) {
+     VisualsChanged();
+   }
+ }
+@@ -577,6 +584,12 @@ void TabGroupHeader::VisualsChanged() {
+     }
+   } else {
+     group_title_ = tab_slot_controller_->GetGroupTitle(tab_group_id);
++    if (group_title_.empty() && tab_group &&
++        tab_slot_controller_->IsGroupCollapsed(tab_group_id)) {
++      // Only the header is left of a collapsed group, so it says how many tabs
++      // are in it.
++      group_title_ = base::FormatNumber(tab_group->tab_count());
++    }
+     color_ = tab_slot_controller_->GetPaintedGroupColor(
+         tab_slot_controller_->GetGroupColorId(tab_group_id));
+   }
+@@ -776,12 +789,24 @@ void TabGroupHeader::CreateHeaderWithoutTitle() {
+   const gfx::RoundedCornersF radii =
+       is_focused ? gfx::RoundedCornersF(2.0f, radius, radius, 2.0f)
+                  : gfx::RoundedCornersF(radius);
++  const bool is_line = !is_focused && !should_show_header_icon_;
+ 
+   title_chip_->SetBounds(empty_origin.x() + GetUnfocusChipWidthWithGap(),
+-                         chip_y, empty_width, chip_height);
+-  title_chip_->SetBackground(
+-      is_focused ? views::CreateRoundedRectBackground(color_, radii)
+-                 : group_style_->GetEmptyTitleChipBackground(color_));
++                         chip_y,
++                         is_line ? kUnnamedGroupLineViewWidth : empty_width,
++                         chip_height);
++  if (is_line) {
++    constexpr int kInset =
++        (kUnnamedGroupLineViewWidth - kUnnamedGroupLineThickness) / 2;
++    title_chip_->SetBackground(views::CreateBackgroundFromPainter(
++        views::Painter::CreateSolidRoundRectPainter(
++            color_, kUnnamedGroupLineThickness / 2.0f,
++            gfx::Insets::VH(0, kInset))));
++  } else {
++    title_chip_->SetBackground(
++        is_focused ? views::CreateRoundedRectBackground(color_, radii)
++                   : group_style_->GetEmptyTitleChipBackground(color_));
++  }
+ 
+   const int sync_icon_width = group_style_->GetSyncIconWidth();
+ 
