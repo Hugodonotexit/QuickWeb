@@ -8,3 +8,5 @@ check.cmd
 bench/diag*.mjs
 bench/results/
 QuickWebSetup.exe
+quickweb-update.txt
+*.pem

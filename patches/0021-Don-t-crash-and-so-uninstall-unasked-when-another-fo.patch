@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:19:17 +1030
+Subject: [PATCH] Don't crash, and so uninstall unasked, when another folder's
+ browser is open
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/chrome_main_delegate.cc | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index 2a95c14be1..cfd47661fa 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -200,7 +200,6 @@
+ #if BUILDFLAG(IS_WIN)
+ #include "chrome/browser/chrome_browser_main_win.h"  // nogncheck
+ #include "chrome/browser/first_run/upgrade_util.h"   // nogncheck
+-#include "chrome/browser/win/browser_util.h"  // nogncheck
+ #include "chrome/browser/win/isolated_browser/isolated_browser_support.h"  // nogncheck
+ #include "chrome/chrome_elf/chrome_elf_main.h"
+ #endif  // BUILDFLAG(IS_WIN)
+@@ -925,7 +924,11 @@ std::optional<int> ChromeMainDelegate::PostEarlyInitialization(
+       // Ensure there is an instance of ResourceBundle that is initialized
+       // for localized string resource accesses.
+       ui::ScopedStartupResourceBundle startup_resource_bundle;
+-      return DoUninstallTasks(browser_util::IsBrowserAlreadyRunning());
++      // The browser that has the profile open may be installed in another
++      // folder, which IsBrowserAlreadyRunning() doesn't see. It still has to be
++      // closed, and it's too early here to show the uninstall confirmation:
++      // that crashes, which setup.exe takes for a confirmation.
++      return DoUninstallTasks(/*chrome_still_running=*/true);
+     }
+ #endif
+ 

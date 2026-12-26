@@ -1,0 +1,2777 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:19:19 +1030
+Subject: [PATCH] Update from GitHub releases at the next sign-in, with a
+ switch in Settings
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/settings_strings.grdp              |  14 +
+ chrome/browser/BUILD.gn                       |   2 +
+ chrome/browser/chrome_browser_main_win.cc     |  67 +++-
+ chrome/browser/chrome_browser_main_win.h      |   7 +
+ .../api/settings_private/prefs_util.cc        |   6 +
+ chrome/browser/prefs/BUILD.gn                 |   1 +
+ chrome/browser/prefs/browser_prefs.cc         |   2 +
+ chrome/browser/quickweb_update/BUILD.gn       |  43 +++
+ .../quickweb_update/quickweb_update_prefs.cc  |  17 +
+ .../quickweb_update/quickweb_update_prefs.h   |  23 ++
+ .../quickweb_update_service.cc                | 363 ++++++++++++++++++
+ .../quickweb_update/quickweb_update_service.h | 110 ++++++
+ .../quickweb_update_startup.cc                | 120 ++++++
+ .../quickweb_update/quickweb_update_startup.h |  29 ++
+ .../settings/about_page/about_page.html.ts    |   8 +
+ .../settings/about_page/about_page.ts         |  11 +-
+ chrome/browser/ui/webui/help/BUILD.gn         |   7 +-
+ .../ui/webui/help/version_updater_quickweb.cc |  85 ++++
+ .../settings_localized_strings_provider.cc    |   4 +
+ .../mini_installer_exe_version.rc.version     |   1 +
+ chrome/installer/setup/BUILD.gn               |   3 +
+ chrome/installer/setup/install.cc             |   3 +
+ chrome/installer/setup/setup_main.cc          |   8 +
+ chrome/installer/setup/setup_window.cc        |  76 ++--
+ chrome/installer/setup/setup_window.h         |  11 +-
+ .../installer/setup/staged_update_install.cc  | 148 +++++++
+ .../installer/setup/staged_update_install.h   |  23 ++
+ .../installer/setup/staged_update_unittest.cc | 235 ++++++++++++
+ chrome/installer/setup/uninstall.cc           |  13 +-
+ chrome/installer/util/BUILD.gn                |   4 +
+ .../installer/util/duplicate_tree_detector.cc |  15 +-
+ chrome/installer/util/staged_update.cc        | 335 ++++++++++++++++
+ chrome/installer/util/staged_update.h         | 115 ++++++
+ chrome/installer/util/update_manifest.cc      |  98 +++++
+ chrome/installer/util/update_manifest.h       |  50 +++
+ 35 files changed, 1990 insertions(+), 67 deletions(-)
+ create mode 100644 chrome/browser/quickweb_update/BUILD.gn
+ create mode 100644 chrome/browser/quickweb_update/quickweb_update_prefs.cc
+ create mode 100644 chrome/browser/quickweb_update/quickweb_update_prefs.h
+ create mode 100644 chrome/browser/quickweb_update/quickweb_update_service.cc
+ create mode 100644 chrome/browser/quickweb_update/quickweb_update_service.h
+ create mode 100644 chrome/browser/quickweb_update/quickweb_update_startup.cc
+ create mode 100644 chrome/browser/quickweb_update/quickweb_update_startup.h
+ create mode 100644 chrome/browser/ui/webui/help/version_updater_quickweb.cc
+ create mode 100644 chrome/installer/setup/staged_update_install.cc
+ create mode 100644 chrome/installer/setup/staged_update_install.h
+ create mode 100644 chrome/installer/setup/staged_update_unittest.cc
+ create mode 100644 chrome/installer/util/staged_update.cc
+ create mode 100644 chrome/installer/util/staged_update.h
+ create mode 100644 chrome/installer/util/update_manifest.cc
+ create mode 100644 chrome/installer/util/update_manifest.h
+
+diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
+index 7d5b768cda..fb34ea11bc 100644
+--- a/chrome/app/settings_strings.grdp
++++ b/chrome/app/settings_strings.grdp
+@@ -351,6 +351,20 @@
+     <message name="IDS_SETTINGS_VERTICAL_TABS_EXPAND_ON_HOVER" desc="Title for the side panel section. Allows the user to toggle whether or not the vertical tab strip expands on hover.">
+       Auto expand tabs on hover
+     </message>
++    <if expr="is_win">
++      <message name="IDS_SETTINGS_AUTO_UPDATE" desc="Label for the toggle that turns automatic updates on.">
++        Update QuickWeb automatically
++      </message>
++      <message name="IDS_SETTINGS_AUTO_UPDATE_DESCRIPTION" desc="Description of the toggle that turns automatic updates on.">
++        Downloads new versions in the background and installs them the next time Windows starts
++      </message>
++      <message name="IDS_SETTINGS_UPDATE_STAGED" desc="Says on the About page that a new version is downloaded.">
++        QuickWeb <ph name="VERSION">$1<ex>1.0.0</ex></ph> is ready. It will be installed the next time Windows starts.
++      </message>
++      <message name="IDS_SETTINGS_UPDATE_FAILED" desc="Says on the About page that looking for or downloading a new version failed.">
++        Couldn't get the latest version of QuickWeb. It will try again later.
++      </message>
++    </if>
+     <message name="IDS_SETTINGS_TAB_ISLANDS" desc="Label for the toggle that groups a page with the tabs opened from its links.">
+       Group tabs opened from the same page
+     </message>
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 9c6091c859..d61a4b20da 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1735,6 +1735,8 @@ source_set("core") {
+       "//chrome/browser/install_verification:impl",
+       "//chrome/browser/os_crypt",
+       "//chrome/browser/platform_experience:prefs",
++      "//chrome/browser/quickweb_update",
++      "//chrome/browser/quickweb_update:prefs",
+       "//chrome/browser/shortcuts",
+       "//chrome/browser/startup",
+       "//chrome/browser/ui:accessibility_util",
+diff --git a/chrome/browser/chrome_browser_main_win.cc b/chrome/browser/chrome_browser_main_win.cc
+index b2624fb1f1..a797ba2ebd 100644
+--- a/chrome/browser/chrome_browser_main_win.cc
++++ b/chrome/browser/chrome_browser_main_win.cc
+@@ -2,7 +2,6 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-
+ #include "chrome/browser/chrome_browser_main_win.h"
+ 
+ // windows.h must be included before shellapi.h
+@@ -68,6 +67,9 @@
+ #include "chrome/browser/platform_experience/prefs.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/profiles/profile_shortcut_manager.h"
++#include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
++#include "chrome/browser/quickweb_update/quickweb_update_service.h"
++#include "chrome/browser/quickweb_update/quickweb_update_startup.h"
+ #include "chrome/browser/shell_integration_win.h"
+ #include "chrome/browser/ui/accessibility_util.h"
+ #include "chrome/browser/ui/simple_message_box.h"
+@@ -124,6 +126,7 @@
+ #include "sandbox/win/src/sandbox_factory.h"
+ #include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"
+ #include "services/device/public/cpp/geolocation/system_geolocation_source_win.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/l10n/l10n_util_win.h"
+ #include "ui/base/ui_base_switches.h"
+@@ -142,7 +145,7 @@ namespace {
+ 
+ constexpr base::TimeDelta kCacheBiometricsAvailabilityDelay = base::Seconds(30);
+ 
+-typedef HRESULT (STDAPICALLTYPE* RegisterApplicationRestartProc)(
++typedef HRESULT(STDAPICALLTYPE* RegisterApplicationRestartProc)(
+     const wchar_t* command_line,
+     DWORD flags);
+ 
+@@ -249,8 +252,9 @@ void HandleModuleLoadEventWithoutTimeDateStamp(base::FilePath module_path,
+   got_time_date_stamp = got_time_date_stamp && size_of_image == module_size;
+ 
+   // Drop the load event if it's not possible to get the time date stamp.
+-  if (!got_time_date_stamp)
++  if (!got_time_date_stamp) {
+     return;
++  }
+ 
+   ModuleDatabase::HandleModuleLoadEvent(content::PROCESS_TYPE_BROWSER,
+                                         std::move(module_path), module_size,
+@@ -277,8 +281,9 @@ DWORD FilterAccessViolation(DWORD exception_code,
+                             const EXCEPTION_POINTERS* exception_information,
+                             void* module_load_address,
+                             uint32_t size_of_image) {
+-  if (exception_code != EXCEPTION_ACCESS_VIOLATION)
++  if (exception_code != EXCEPTION_ACCESS_VIOLATION) {
+     return EXCEPTION_CONTINUE_SEARCH;
++  }
+ 
+   // To make sure an unrelated exception is not swallowed by the exception
+   // handler, the address where the exception happened is verified.
+@@ -319,11 +324,12 @@ bool TryGetModuleTimeDateStamp(void* module_load_address,
+                                                          module_file_name)) {
+       return false;
+     }
+-    if (size_of_image != GetModuleSizeOfImage(module_load_address))
++    if (size_of_image != GetModuleSizeOfImage(module_load_address)) {
+       return false;
++    }
+ 
+     *time_date_stamp = GetModuleTimeDateStamp(module_load_address);
+-  } __except(FilterAccessViolation(GetExceptionCode(),
++  } __except (FilterAccessViolation(GetExceptionCode(),
+                                     GetExceptionInformation(),
+                                     module_load_address, size_of_image)) {
+     return false;
+@@ -348,8 +354,9 @@ void UpdatePwaLaunchersForProfile(const base::FilePath& profile_dir) {
+     return;
+   }
+   auto* provider = web_app::WebAppProvider::GetForWebApps(profile);
+-  if (!provider)
++  if (!provider) {
+     return;
++  }
+   web_app::WebAppRegistrar& registrar = provider->registrar_unsafe();
+ 
+   // Create a vector of all PWA-launcher paths in |profile_dir|.
+@@ -715,7 +722,11 @@ int ChromeBrowserMainPartsWin::PostCreateThreads() {
+   // - It runs BEFORE PostCreateThreadsImpl() can launch child processes, so
+   // that creation of child processes that are doomed to fail don't race with
+   // the rename and shutdown of this browser process.
+-  if (upgrade_util::DoUpgradeTasks(command_line)) {
++  // - It also runs before this process uses files that an update replaces.
++  if (quickweb_update::StepAsideForUpdate(
++          command_line, g_browser_process->local_state()->GetBoolean(
++                            quickweb_update::kAutoUpdate)) ||
++      upgrade_util::DoUpgradeTasks(command_line)) {
+     return CHROME_RESULT_CODE_NORMAL_EXIT_UPGRADE_RELAUNCHED;
+   }
+ 
+@@ -725,6 +736,7 @@ int ChromeBrowserMainPartsWin::PostCreateThreads() {
+ }
+ 
+ void ChromeBrowserMainPartsWin::PostMainMessageLoopRun() {
++  update_service_.reset();
+   base::ImportantFileWriterCleaner::GetInstance().Stop();
+ 
+   ChromeBrowserMainParts::PostMainMessageLoopRun();
+@@ -762,8 +774,9 @@ void ChromeBrowserMainPartsWin::PostProfileInit(Profile* profile,
+   ChromeBrowserMainParts::PostProfileInit(profile, is_initial_profile);
+ 
+   // The setup below is intended to run for only the initial profile.
+-  if (!is_initial_profile)
++  if (!is_initial_profile) {
+     return;
++  }
+ 
+   // If Chrome was launched by a Progressive Web App launcher that needs to be
+   // updated, update all launchers for this profile.
+@@ -785,6 +798,13 @@ void ChromeBrowserMainPartsWin::PostBrowserStart() {
+ 
+   InitializeChromeElf();
+ 
++  if (quickweb_update::IsUpdatableBrowser(
++          *base::CommandLine::ForCurrentProcess())) {
++    update_service_ = std::make_unique<quickweb_update::QuickWebUpdateService>(
++        g_browser_process->local_state(),
++        g_browser_process->shared_url_loader_factory());
++  }
++
+ #if BUILDFLAG(USE_GOOGLE_UPDATE_INTEGRATION)
+   if constexpr (kShouldRecordActiveUse) {
+     did_run_updater_.emplace();
+@@ -966,20 +986,22 @@ bool ChromeBrowserMainPartsWin::CheckMachineLevelInstall() {
+         // TODO(gab): Instead of having callers of Active Setup think about
+         // other callers, have Active Setup itself register when it ran and
+         // no-op otherwise (http://crbug.com/40353153).
+-        if (!first_run::IsChromeFirstRun())
++        if (!first_run::IsChromeFirstRun()) {
+           uninstall_cmd.AppendSwitch(installer::switches::kTriggerActiveSetup);
++        }
+ 
+         const base::FilePath setup_exe(uninstall_cmd.GetProgram());
+         const std::wstring params(uninstall_cmd.GetArgumentsString());
+ 
+-        SHELLEXECUTEINFO sei = { sizeof(sei) };
++        SHELLEXECUTEINFO sei = {sizeof(sei)};
+         sei.fMask = SEE_MASK_NOASYNC;
+         sei.nShow = SW_SHOWNORMAL;
+         sei.lpFile = setup_exe.value().c_str();
+         sei.lpParameters = params.c_str();
+ 
+-        if (!::ShellExecuteEx(&sei))
++        if (!::ShellExecuteEx(&sei)) {
+           DPCHECK(false);
++        }
+       }
+       return true;
+     }
+@@ -993,16 +1015,17 @@ std::wstring TranslationDelegate::GetLocalizedString(int installer_string_id) {
+     // HANDLE_STRING is used by the DO_STRING_MAPPING macro which is in the
+     // generated header installer_util_strings.h.
+ #define HANDLE_STRING(base_id, chrome_id) \
+-  case base_id: \
+-    resource_id = chrome_id; \
++  case base_id:                           \
++    resource_id = chrome_id;              \
+     break;
+     DO_STRING_MAPPING
+ #undef HANDLE_STRING
+-  default:
+-    NOTREACHED();
++    default:
++      NOTREACHED();
+   }
+-  if (resource_id)
++  if (resource_id) {
+     return base::UTF16ToWide(l10n_util::GetStringUTF16(resource_id));
++  }
+   return std::wstring();
+ }
+ 
+@@ -1029,15 +1052,18 @@ base::CommandLine ChromeBrowserMainPartsWin::GetRestartCommandLine(
+   switches.erase(switches::kIsolated);
+ 
+   // Add remaining switches, but not non-switch arguments.
+-  for (const auto& it : switches)
++  for (const auto& it : switches) {
+     restart_command.AppendSwitchNative(it.first, it.second);
++  }
+ 
+-  if (!command_line.HasSwitch(switches::kRestoreLastSession))
++  if (!command_line.HasSwitch(switches::kRestoreLastSession)) {
+     restart_command.AppendSwitch(switches::kRestoreLastSession);
++  }
+ 
+   // This is used when recording launch mode metric.
+-  if (!command_line.HasSwitch(switches::kRestart))
++  if (!command_line.HasSwitch(switches::kRestart)) {
+     restart_command.AppendSwitch(switches::kRestart);
++  }
+ 
+   // TODO(crbug.com/41459588): Remove other unneeded switches, including
+   // duplicates, perhaps harmonize with switches::RemoveSwitchesForAutostart.
+@@ -1102,4 +1128,3 @@ void ChromeBrowserMainPartsWin::SetupModuleDatabase(
+   *module_watcher = ModuleWatcher::Create(base::BindRepeating(
+       &ChromeBrowserMainPartsWin::OnModuleEvent, base::Unretained(this)));
+ }
+-
+diff --git a/chrome/browser/chrome_browser_main_win.h b/chrome/browser/chrome_browser_main_win.h
+index 1a5e998076..e24848d132 100644
+--- a/chrome/browser/chrome_browser_main_win.h
++++ b/chrome/browser/chrome_browser_main_win.h
+@@ -20,6 +20,10 @@
+ #include "chrome/browser/google/did_run_updater_win.h"
+ #endif
+ 
++namespace quickweb_update {
++class QuickWebUpdateService;
++}
++
+ namespace base {
+ class CommandLine;
+ }
+@@ -98,6 +102,9 @@ class ChromeBrowserMainPartsWin : public ChromeBrowserMainParts {
+ 
+   // Watches module load events and forwards them to the ModuleDatabase.
+   std::unique_ptr<ModuleWatcher> module_watcher_;
++
++  // Null if this copy of QuickWeb can't be updated.
++  std::unique_ptr<quickweb_update::QuickWebUpdateService> update_service_;
+ };
+ 
+ #endif  // CHROME_BROWSER_CHROME_BROWSER_MAIN_WIN_H_
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index bdccb2c831..10de9dd4bf 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -83,6 +83,10 @@
+ #include "extensions/browser/management_policy.h"
+ #include "extensions/common/extension.h"
+ 
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "ash/constants/ash_login_pref_names.h"
+ #include "ash/constants/ash_pref_names.h"
+@@ -1240,6 +1244,8 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   (*s_allowlist)[::prefs::kHardwareAccelerationModeEnabled] =
+       settings_api::PrefType::kBoolean;
+ #if BUILDFLAG(IS_WIN)
++  (*s_allowlist)[quickweb_update::kAutoUpdate] =
++      settings_api::PrefType::kBoolean;
+   (*s_allowlist)[::prefs::kForegroundLaunchOnLogin] =
+       settings_api::PrefType::kBoolean;
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
+index fd4a1c2e20..dcbb287944 100644
+--- a/chrome/browser/prefs/BUILD.gn
++++ b/chrome/browser/prefs/BUILD.gn
+@@ -366,6 +366,7 @@ source_set("impl") {
+     deps += [
+       "//chrome/browser:font_prewarmer_tab_helper",
+       "//chrome/browser/os_crypt",
++      "//chrome/browser/quickweb_update:prefs",
+       "//chrome/browser/ui:network_profile_bubble",
+       "//chrome/browser/webnn",
+       "//chrome/browser/win",
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index 4d70dcc519..d85d7c83c0 100644
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -528,6 +528,7 @@
+ #include "chrome/browser/media/cdm_pref_service_helper.h"
+ #include "chrome/browser/media/media_foundation_service_monitor.h"
+ #include "chrome/browser/os_crypt/app_bound_encryption_provider_win.h"
++#include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
+ #include "chrome/browser/webnn/webnn_prefs.h"
+ #include "components/os_crypt/async/browser/dpapi_key_provider.h"
+ #include "components/os_crypt/async/browser/os_crypt_win.h"
+@@ -2030,6 +2031,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+   webnn::RegisterLocalPrefs(registry);
+   registry->RegisterStringPref(prefs::kPreviousIsolationState, std::string());
+   registry->RegisterBooleanPref(prefs::kForegroundLaunchOnLogin, false);
++  quickweb_update::RegisterLocalStatePrefs(registry);
+   registry->RegisterBooleanPref(prefs::kStartupLaunchInfobarAccepted, false);
+   registry->RegisterTimePref(prefs::kStartupLaunchInfobarLastDeclinedTime,
+                              base::Time());
+diff --git a/chrome/browser/quickweb_update/BUILD.gn b/chrome/browser/quickweb_update/BUILD.gn
+new file mode 100644
+index 0000000000..b695ddd6f1
+--- /dev/null
++++ b/chrome/browser/quickweb_update/BUILD.gn
+@@ -0,0 +1,43 @@
++# Copyright 2026 The QuickWeb Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++assert(is_win, "QuickWeb's updates are only for Windows")
++
++source_set("prefs") {
++  sources = [
++    "quickweb_update_prefs.cc",
++    "quickweb_update_prefs.h",
++  ]
++
++  deps = [
++    "//base",
++    "//components/prefs",
++  ]
++}
++
++source_set("quickweb_update") {
++  sources = [
++    "quickweb_update_service.cc",
++    "quickweb_update_service.h",
++    "quickweb_update_startup.cc",
++    "quickweb_update_startup.h",
++  ]
++
++  public_deps = [
++    "//base",
++    "//chrome/installer/util:with_no_strings",
++    "//components/prefs",
++  ]
++
++  deps = [
++    ":prefs",
++    "//chrome/common:constants",
++    "//chrome/common:non_code_constants",
++    "//components/version_info",
++    "//net",
++    "//services/network/public/cpp",
++    "//services/network/public/mojom",
++    "//url",
++  ]
++}
+diff --git a/chrome/browser/quickweb_update/quickweb_update_prefs.cc b/chrome/browser/quickweb_update/quickweb_update_prefs.cc
+new file mode 100644
+index 0000000000..a3afb60187
+--- /dev/null
++++ b/chrome/browser/quickweb_update/quickweb_update_prefs.cc
+@@ -0,0 +1,17 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
++
++#include "base/time/time.h"
++#include "components/prefs/pref_registry_simple.h"
++
++namespace quickweb_update {
++
++void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
++  registry->RegisterBooleanPref(kAutoUpdate, true);
++  registry->RegisterTimePref(kLastCheck, base::Time());
++}
++
++}  // namespace quickweb_update
+diff --git a/chrome/browser/quickweb_update/quickweb_update_prefs.h b/chrome/browser/quickweb_update/quickweb_update_prefs.h
+new file mode 100644
+index 0000000000..898ecf5c79
+--- /dev/null
++++ b/chrome/browser/quickweb_update/quickweb_update_prefs.h
+@@ -0,0 +1,23 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_UPDATE_QUICKWEB_UPDATE_PREFS_H_
++#define CHROME_BROWSER_QUICKWEB_UPDATE_QUICKWEB_UPDATE_PREFS_H_
++
++class PrefRegistrySimple;
++
++namespace quickweb_update {
++
++// Whether QuickWeb downloads new versions and installs them when the person
++// signs in to Windows. In the local state.
++inline constexpr char kAutoUpdate[] = "quickweb_update.enabled";
++
++// When QuickWeb last found out what the latest version is.
++inline constexpr char kLastCheck[] = "quickweb_update.last_check";
++
++void RegisterLocalStatePrefs(PrefRegistrySimple* registry);
++
++}  // namespace quickweb_update
++
++#endif  // CHROME_BROWSER_QUICKWEB_UPDATE_QUICKWEB_UPDATE_PREFS_H_
+diff --git a/chrome/browser/quickweb_update/quickweb_update_service.cc b/chrome/browser/quickweb_update/quickweb_update_service.cc
+new file mode 100644
+index 0000000000..84863018e2
+--- /dev/null
++++ b/chrome/browser/quickweb_update/quickweb_update_service.cc
+@@ -0,0 +1,363 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_update/quickweb_update_service.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "base/check.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/strings/string_util.h"
++#include "base/task/thread_pool.h"
++#include "base/version_info/version_info.h"
++#include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
++#include "chrome/installer/util/staged_update.h"
++#include "components/prefs/pref_service.h"
++#include "net/base/load_flags.h"
++#include "net/base/network_change_notifier.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "services/network/public/cpp/simple_url_loader.h"
++#include "services/network/public/mojom/fetch_api.mojom.h"
++#include "url/gurl.h"
++
++namespace quickweb_update {
++
++namespace {
++
++constexpr char kManifestUrl[] =
++    "https://github.com/Hugodonotexit/QuickWeb/releases/latest/download/"
++    "quickweb-update.txt";
++constexpr size_t kMaxManifestSize = 16 * 1024;
++
++// The first look stays out of the way of the start.
++constexpr base::TimeDelta kFirstLook = base::Minutes(1);
++constexpr base::TimeDelta kLookInterval = base::Hours(1);
++constexpr base::TimeDelta kCheckInterval = base::Hours(20);
++constexpr base::TimeDelta kRetryInterval = base::Hours(4);
++
++QuickWebUpdateService* g_service = nullptr;
++
++constexpr net::NetworkTrafficAnnotationTag kTrafficAnnotation =
++    net::DefineNetworkTrafficAnnotation("quickweb_update", R"(
++      semantics {
++        sender: "QuickWeb Update"
++        description:
++          "Asks GitHub for the latest version of QuickWeb, and downloads it if "
++          "it is newer than this one. It is installed the next time the person "
++          "signs in to Windows."
++        trigger:
++          "About once a day while QuickWeb runs, and when the person opens "
++          "Settings > About QuickWeb."
++        data: "None. No cookies are sent."
++        destination: OTHER
++        destination_other: "GitHub, which hosts QuickWeb's releases."
++        internal {
++          contacts { email: "161391891+Hugodonotexit@users.noreply.github.com" }
++        }
++        user_data { type: NONE }
++        last_reviewed: "2026-12-26"
++      }
++      policy {
++        cookies_allowed: NO
++        setting:
++          "Settings > About QuickWeb > Update QuickWeb automatically."
++        policy_exception_justification: "Not implemented."
++      })");
++
++std::unique_ptr<network::SimpleURLLoader> CreateLoader(const GURL& url) {
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = url;
++  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++  request->load_flags = net::LOAD_DISABLE_CACHE;
++  auto loader =
++      network::SimpleURLLoader::Create(std::move(request), kTrafficAnnotation);
++  loader->SetRetryOptions(2, network::SimpleURLLoader::RETRY_ON_NETWORK_CHANGE);
++  return loader;
++}
++
++base::Version ThisVersion() {
++  return base::Version(version_info::GetQuickWebVersion());
++}
++
++// Tidies up after earlier runs. Returns the update that is still to install.
++base::Version InspectStagedUpdate() {
++  const std::optional<installer::StagedUpdate> update =
++      installer::GetStagedUpdate();
++  if (update && update->version > ThisVersion() &&
++      update->attempts < installer::kMaxUpdateAttempts &&
++      installer::IsExpectedInstaller(installer::GetStagedInstaller(),
++                                     update->size, update->sha256) &&
++      installer::ScheduleStagedUpdate()) {
++    return update->version;
++  }
++  installer::GiveUpAfterLastAttempt();
++  installer::ClearStagedUpdate();
++  return base::Version();
++}
++
++// Makes the folder to download to. Returns the hash of an installer that
++// failed.
++std::string PrepareDownload() {
++  const base::FilePath folder = installer::GetUpdateFolder();
++  if (folder.empty() || !base::CreateDirectory(folder)) {
++    PLOG(ERROR) << "Can't make the folder for the update";
++  }
++  return installer::GetFailedUpdateSha256();
++}
++
++// Returns the update that is staged now: this one, or if something is wrong
++// with it, maybe an earlier one.
++base::Version CheckAndStage(
++    const base::FilePath& download,
++    const installer::UpdateManifest& manifest,
++    scoped_refptr<base::RefCountedData<base::AtomicFlag>> cancelled) {
++  if (!installer::IsExpectedInstaller(download, manifest.size,
++                                      manifest.sha256)) {
++    LOG(ERROR) << "The downloaded update isn't the one that was signed";
++    base::DeleteFile(download);
++  } else if (base::ReplaceFile(download, installer::GetStagedInstaller(),
++                               nullptr)) {
++    installer::StageUpdate({manifest.version, manifest.size, manifest.sha256});
++    // The setting was turned off meanwhile. If the browser is closing, no other
++    // task would clean up.
++    if (cancelled->data.IsSet()) {
++      installer::ClearStagedUpdate();
++    }
++  }
++  const std::optional<installer::StagedUpdate> update =
++      installer::GetStagedUpdate();
++  return update ? update->version : base::Version();
++}
++
++}  // namespace
++
++QuickWebUpdateService::QuickWebUpdateService(
++    PrefService* local_state,
++    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory)
++    : local_state_(local_state),
++      url_loader_factory_(std::move(url_loader_factory)),
++      task_runner_(base::ThreadPool::CreateSequencedTaskRunner(
++          {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
++           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN})) {
++  CHECK(!g_service);
++  g_service = this;
++  registrar_.Init(local_state);
++  registrar_.Add(kAutoUpdate,
++                 base::BindRepeating(&QuickWebUpdateService::OnSettingChanged,
++                                     base::Unretained(this)));
++  OnSettingChanged();
++}
++
++QuickWebUpdateService::~QuickWebUpdateService() {
++  g_service = nullptr;
++}
++
++// static
++QuickWebUpdateService* QuickWebUpdateService::Get() {
++  return g_service;
++}
++
++base::CallbackListSubscription QuickWebUpdateService::AddCallback(
++    base::RepeatingClosure callback) {
++  return callbacks_.Add(std::move(callback));
++}
++
++void QuickWebUpdateService::OnSettingChanged() {
++  // Drops everything that is going on.
++  if (cancelled_) {
++    cancelled_->data.Set();
++  }
++  cancelled_ = base::MakeRefCounted<base::RefCountedData<base::AtomicFlag>>();
++  weak_factory_.InvalidateWeakPtrs();
++  loader_.reset();
++  staged_version_ = base::Version();
++  last_failure_ = base::Time();
++  if (local_state_->GetBoolean(kAutoUpdate)) {
++    SetState(State::kIdle);
++    timer_.Start(FROM_HERE, kFirstLook, this, &QuickWebUpdateService::OnTimer);
++  } else {
++    timer_.Stop();
++    SetState(State::kOff);
++    local_state_->ClearPref(kLastCheck);
++    // Right now, as the browser may close before the task, which deletes the
++    // files, runs.
++    installer::CancelStagedUpdate();
++    task_runner_->PostTask(FROM_HERE,
++                           base::BindOnce(&installer::ClearStagedUpdate));
++  }
++}
++
++void QuickWebUpdateService::OnTimer() {
++  if (timer_.GetCurrentDelay() != kLookInterval) {
++    timer_.Start(FROM_HERE, kLookInterval, this,
++                 &QuickWebUpdateService::OnTimer);
++    by_person_ = false;
++    Inspect();
++    return;
++  }
++  Check(/*by_person=*/false);
++}
++
++void QuickWebUpdateService::CheckNow() {
++  if (state_ == State::kIdle) {
++    by_person_ = true;
++    Inspect();
++  } else {
++    Check(/*by_person=*/true);
++  }
++}
++
++void QuickWebUpdateService::Inspect() {
++  if (state_ != State::kIdle) {
++    return;
++  }
++  SetState(State::kChecking);
++  task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&InspectStagedUpdate),
++      base::BindOnce(&QuickWebUpdateService::OnInspected,
++                     weak_factory_.GetWeakPtr()));
++}
++
++void QuickWebUpdateService::OnInspected(base::Version staged) {
++  staged_version_ = std::move(staged);
++  SetState(staged_version_.IsValid() ? State::kStaged : State::kIdle);
++  Check(by_person_);
++}
++
++void QuickWebUpdateService::Check(bool by_person) {
++  if (state_ == State::kOff || state_ == State::kChecking ||
++      state_ == State::kDownloading) {
++    return;
++  }
++  const base::Time now = base::Time::Now();
++  const auto is_recent = [&](base::Time time, base::TimeDelta interval) {
++    return time <= now && now - time < interval;
++  };
++  if (!by_person &&
++      (is_recent(local_state_->GetTime(kLastCheck), kCheckInterval) ||
++       is_recent(last_failure_, kRetryInterval))) {
++    return;
++  }
++  by_person_ = by_person;
++  SetState(State::kChecking);
++  loader_ = CreateLoader(GURL(kManifestUrl));
++  loader_->SetTimeoutDuration(base::Minutes(1));
++  loader_->DownloadToString(url_loader_factory_.get(),
++                            base::BindOnce(&QuickWebUpdateService::OnManifest,
++                                           weak_factory_.GetWeakPtr()),
++                            kMaxManifestSize);
++}
++
++void QuickWebUpdateService::OnManifest(std::optional<std::string> text) {
++  loader_.reset();
++  std::optional<installer::UpdateManifest> manifest;
++  if (text) {
++    manifest =
++        installer::ReadUpdateManifest(*text, installer::kUpdatePublicKey);
++  }
++  if (!manifest) {
++    LOG(WARNING) << "Can't find out what the latest version of QuickWeb is";
++    Fail();
++    return;
++  }
++  if (!installer::IsNewerRelease(
++          *manifest,
++          staged_version_.IsValid() ? staged_version_ : ThisVersion(),
++          base::Version(version_info::GetVersionNumber()))) {
++    local_state_->SetTime(kLastCheck, base::Time::Now());
++    SetState(staged_version_.IsValid() ? State::kStaged : State::kUpToDate);
++    return;
++  }
++  task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&PrepareDownload),
++      base::BindOnce(&QuickWebUpdateService::OnPrepared,
++                     weak_factory_.GetWeakPtr(), std::move(*manifest)));
++}
++
++void QuickWebUpdateService::OnPrepared(installer::UpdateManifest manifest,
++                                       std::string failed) {
++  if (base::EqualsCaseInsensitiveASCII(failed, manifest.sha256)) {
++    // It didn't install several times. Waits for another one.
++    local_state_->SetTime(kLastCheck, base::Time::Now());
++    Fail();
++    return;
++  }
++  if (!by_person_ && net::NetworkChangeNotifier::GetConnectionCost() ==
++                         net::NetworkChangeNotifier::CONNECTION_COST_METERED) {
++    Fail();
++    return;
++  }
++  Download(manifest);
++}
++
++void QuickWebUpdateService::Download(
++    const installer::UpdateManifest& manifest) {
++  const base::FilePath folder = installer::GetUpdateFolder();
++  if (folder.empty()) {
++    Fail();
++    return;
++  }
++  SetState(State::kDownloading);
++  loader_ = CreateLoader(GURL(manifest.url));
++  loader_->SetOnDownloadProgressCallback(
++      base::BindRepeating(&QuickWebUpdateService::OnProgress,
++                          weak_factory_.GetWeakPtr(), manifest.size));
++  loader_->DownloadToFile(url_loader_factory_.get(),
++                          base::BindOnce(&QuickWebUpdateService::OnDownloaded,
++                                         weak_factory_.GetWeakPtr(), manifest),
++                          folder.Append(L"download.tmp"), manifest.size);
++}
++
++void QuickWebUpdateService::OnProgress(int64_t size, uint64_t current) {
++  const int percent =
++      static_cast<int>(std::min<uint64_t>(current * 100 / size, 99));
++  if (percent != percent_) {
++    SetState(State::kDownloading, percent);
++  }
++}
++
++void QuickWebUpdateService::OnDownloaded(
++    const installer::UpdateManifest& manifest,
++    base::FilePath file) {
++  loader_.reset();
++  if (file.empty()) {
++    LOG(WARNING) << "The download of the update failed";
++    Fail();
++    return;
++  }
++  task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&CheckAndStage, file, manifest, cancelled_),
++      base::BindOnce(&QuickWebUpdateService::OnStaged,
++                     weak_factory_.GetWeakPtr(), manifest.version));
++}
++
++void QuickWebUpdateService::OnStaged(const base::Version& wanted,
++                                     base::Version staged) {
++  staged_version_ = std::move(staged);
++  if (!staged_version_.IsValid() || staged_version_ != wanted) {
++    Fail();
++    return;
++  }
++  local_state_->SetTime(kLastCheck, base::Time::Now());
++  SetState(State::kStaged);
++}
++
++void QuickWebUpdateService::Fail() {
++  last_failure_ = base::Time::Now();
++  // An earlier update that is ready is still installed.
++  SetState(staged_version_.IsValid() ? State::kStaged : State::kFailed);
++}
++
++void QuickWebUpdateService::SetState(State state, int percent) {
++  state_ = state;
++  percent_ = percent;
++  callbacks_.Notify();
++}
++
++}  // namespace quickweb_update
+diff --git a/chrome/browser/quickweb_update/quickweb_update_service.h b/chrome/browser/quickweb_update/quickweb_update_service.h
+new file mode 100644
+index 0000000000..10600e9b72
+--- /dev/null
++++ b/chrome/browser/quickweb_update/quickweb_update_service.h
+@@ -0,0 +1,110 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_UPDATE_QUICKWEB_UPDATE_SERVICE_H_
++#define CHROME_BROWSER_QUICKWEB_UPDATE_QUICKWEB_UPDATE_SERVICE_H_
++
++#include <stdint.h>
++
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "base/callback_list.h"
++#include "base/files/file_path.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/ref_counted.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/synchronization/atomic_flag.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "base/version.h"
++#include "chrome/installer/util/update_manifest.h"
++#include "components/prefs/pref_change_registrar.h"
++
++class PrefService;
++
++namespace network {
++class SharedURLLoaderFactory;
++class SimpleURLLoader;
++}  // namespace network
++
++namespace quickweb_update {
++
++// Looks for a new QuickWeb about once a day, downloads it, and stages it for
++// the next time the person signs in to Windows. See staged_update.h.
++class QuickWebUpdateService {
++ public:
++  enum class State {
++    kOff,          // Turned off in Settings.
++    kIdle,         // Didn't look yet.
++    kChecking,     // Asks for the latest version.
++    kDownloading,  // Downloads it.
++    kUpToDate,     // This is the latest version.
++    kStaged,       // Installs the update at the next sign-in.
++    kFailed,       // Tries again later.
++  };
++
++  QuickWebUpdateService(
++      PrefService* local_state,
++      scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory);
++  QuickWebUpdateService(const QuickWebUpdateService&) = delete;
++  QuickWebUpdateService& operator=(const QuickWebUpdateService&) = delete;
++  ~QuickWebUpdateService();
++
++  // The one of this browser. Null if this browser can't be updated.
++  static QuickWebUpdateService* Get();
++
++  // Looks for an update now, unless that is going on or one is staged. Also
++  // downloads it if the connection costs money by the amount.
++  void CheckNow();
++
++  State state() const { return state_; }
++  int percent() const { return percent_; }
++  const base::Version& staged_version() const { return staged_version_; }
++
++  // Runs `callback` when any of the above changed.
++  base::CallbackListSubscription AddCallback(base::RepeatingClosure callback);
++
++ private:
++  void OnSettingChanged();
++  void OnTimer();
++  void Inspect();
++  void OnInspected(base::Version staged);
++  void Check(bool by_person);
++  void OnManifest(std::optional<std::string> text);
++  void OnPrepared(installer::UpdateManifest manifest, std::string failed);
++  void Download(const installer::UpdateManifest& manifest);
++  void OnProgress(int64_t size, uint64_t current);
++  void OnDownloaded(const installer::UpdateManifest& manifest,
++                    base::FilePath file);
++  void OnStaged(const base::Version& wanted, base::Version staged);
++  void Fail();
++  void SetState(State state, int percent = 0);
++
++  const raw_ptr<PrefService> local_state_;
++  const scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
++  // Touches the files and the registry, one thing at a time.
++  const scoped_refptr<base::SequencedTaskRunner> task_runner_;
++
++  State state_ = State::kOff;
++  int percent_ = 0;
++  base::Version staged_version_;
++  bool by_person_ = false;
++  base::Time last_failure_;
++
++  PrefChangeRegistrar registrar_;
++  base::RepeatingTimer timer_;
++  std::unique_ptr<network::SimpleURLLoader> loader_;
++  // Tells the task runner that the setting changed since a task was posted.
++  scoped_refptr<base::RefCountedData<base::AtomicFlag>> cancelled_;
++  base::RepeatingClosureList callbacks_;
++  base::WeakPtrFactory<QuickWebUpdateService> weak_factory_{this};
++};
++
++}  // namespace quickweb_update
++
++#endif  // CHROME_BROWSER_QUICKWEB_UPDATE_QUICKWEB_UPDATE_SERVICE_H_
+diff --git a/chrome/browser/quickweb_update/quickweb_update_startup.cc b/chrome/browser/quickweb_update/quickweb_update_startup.cc
+new file mode 100644
+index 0000000000..a26b12b293
+--- /dev/null
++++ b/chrome/browser/quickweb_update/quickweb_update_startup.cc
+@@ -0,0 +1,120 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_update/quickweb_update_startup.h"
++
++#include <optional>
++
++#include "base/base_paths.h"
++#include "base/command_line.h"
++#include "base/files/file_path.h"
++#include "base/logging.h"
++#include "base/path_service.h"
++#include "base/process/launch.h"
++#include "base/process/process.h"
++#include "base/time/time.h"
++#include "base/version.h"
++#include "base/version_info/version_info.h"
++#include "chrome/common/chrome_switches.h"
++#include "chrome/installer/util/helper.h"
++#include "chrome/installer/util/staged_update.h"
++
++namespace quickweb_update {
++
++namespace {
++
++// Starts the staged installer with a window that shows the progress. Returns
++// false if it doesn't get as far as setup.exe, which opens the browser again.
++bool RunInstaller(const installer::StagedUpdate& update) {
++  const base::FilePath file = installer::GetStagedInstaller();
++  if (!installer::IsExpectedInstaller(file, update.size, update.sha256)) {
++    LOG(ERROR) << "The downloaded update is damaged";
++    installer::ClearStagedUpdate();
++    return false;
++  }
++  base::CommandLine command(file);
++  command.AppendSwitch(installer::switches::kStagedUpdate);
++  command.AppendSwitch(installer::switches::kStagedUpdateWindow);
++  base::LaunchOptions options;
++  options.current_directory = file.DirName();
++  installer::RecordUpdateAttempt();
++  const base::Process process = base::LaunchProcess(command, options);
++  if (!process.IsValid()) {
++    PLOG(ERROR) << "Can't start the installer of the update";
++    return false;
++  }
++  installer::SetUpdateInstalling(process.Pid());
++
++  // The disk may be full, or a virus scanner may stop it. It normally takes a
++  // second or two.
++  constexpr base::TimeDelta kUnpackTimeout = base::Minutes(1);
++  const base::TimeTicks deadline = base::TimeTicks::Now() + kUnpackTimeout;
++  while (!installer::IsSetupInstallingUpdate()) {
++    if (process.WaitForExitWithTimeout(base::Milliseconds(50), nullptr)) {
++      LOG(ERROR) << "The installer of the update stopped early";
++      return false;
++    }
++    if (base::TimeTicks::Now() > deadline) {
++      return true;
++    }
++  }
++  return true;
++}
++
++}  // namespace
++
++bool IsUpdatableBrowser(const base::CommandLine& command_line) {
++  for (const char* name :
++       {::switches::kUserDataDir, "headless", "enable-automation", "test-type",
++        // Setup waits for the answer of these.
++        ::switches::kUninstall, ::switches::kHideIcons, ::switches::kShowIcons,
++        ::switches::kMakeDefaultBrowser}) {
++    if (command_line.HasSwitch(name)) {
++      return false;
++    }
++  }
++  base::FilePath folder;
++  return base::PathService::Get(base::DIR_EXE, &folder) &&
++         base::FilePath::CompareEqualIgnoreCase(
++             folder.value(),
++             installer::GetInstalledDirectory(/*system_install=*/false)
++                 .value());
++}
++
++bool StepAsideForUpdate(const base::CommandLine& command_line,
++                        bool auto_update) {
++  const installer::UpdateSession session = installer::GetUpdateSession();
++  if (session == installer::UpdateSession::kStaged ||
++      !IsUpdatableBrowser(command_line)) {
++    return false;
++  }
++
++  const std::wstring arguments = command_line.GetArgumentsString();
++  if (session == installer::UpdateSession::kInstalling) {
++    // If setup finished in the meantime, it may not have seen this one.
++    return installer::AddPendingOpen(arguments) &&
++           (installer::GetUpdateSession() ==
++                installer::UpdateSession::kInstalling ||
++            !installer::RemovePendingOpen());
++  }
++
++  const std::optional<installer::StagedUpdate> update =
++      installer::GetStagedUpdate();
++  if (!update || !auto_update ||
++      update->attempts >= installer::kMaxUpdateAttempts ||
++      update->version <= base::Version(version_info::GetQuickWebVersion())) {
++    return false;  // The service cleans up.
++  }
++  if (!installer::AddPendingOpen(arguments)) {
++    return false;
++  }
++  if (RunInstaller(*update)) {
++    return true;
++  }
++  // Tries again after the next sign-in, not at every start.
++  installer::SetUpdateNotInstalling();
++  return !installer::RemovePendingOpen();
++}
++
++}  // namespace quickweb_update
+diff --git a/chrome/browser/quickweb_update/quickweb_update_startup.h b/chrome/browser/quickweb_update/quickweb_update_startup.h
+new file mode 100644
+index 0000000000..ebeea568da
+--- /dev/null
++++ b/chrome/browser/quickweb_update/quickweb_update_startup.h
+@@ -0,0 +1,29 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_UPDATE_QUICKWEB_UPDATE_STARTUP_H_
++#define CHROME_BROWSER_QUICKWEB_UPDATE_QUICKWEB_UPDATE_STARTUP_H_
++
++namespace base {
++class CommandLine;
++}
++
++namespace quickweb_update {
++
++// Whether this is the installed browser with the person's own profiles, rather
++// than a build in another folder, a test, a second user data folder or a helper
++// of setup.
++bool IsUpdatableBrowser(const base::CommandLine& command_line);
++
++// Called early in the start of the first browser process. If an update is being
++// installed, or was staged before the person signed in and isn't installed yet,
++// returns true: this process has to exit, and setup opens the browser again
++// with the same command line. `auto_update` is the setting; if it's off, this
++// doesn't start an installation.
++bool StepAsideForUpdate(const base::CommandLine& command_line,
++                        bool auto_update);
++
++}  // namespace quickweb_update
++
++#endif  // CHROME_BROWSER_QUICKWEB_UPDATE_QUICKWEB_UPDATE_STARTUP_H_
+diff --git a/chrome/browser/resources/settings/about_page/about_page.html.ts b/chrome/browser/resources/settings/about_page/about_page.html.ts
+index f736b23b36..11eab68cd6 100644
+--- a/chrome/browser/resources/settings/about_page/about_page.html.ts
++++ b/chrome/browser/resources/settings/about_page/about_page.html.ts
+@@ -36,11 +36,13 @@ export function getHtml(this: SettingsAboutPageElement) {
+         <div role="alert" aria-live="polite"
+             .innerHTML="${this.getUpdateStatusMessage_()}">
+         </div>
++<if expr="not is_win">
+         <a ?hidden="${!this.shouldShowLearnMoreLink_()}" target="_blank"
+             href="https://support.google.com/chrome?p=update_error"
+             aria-label="$i18nPolymer{aboutLearnMoreUpdatingErrors}">
+           $i18n{learnMore}
+         </a>
++</if>
+       </div>
+       <span id="deprecationWarning"
+           ?hidden="${!this.obsoleteSystemInfo_.obsolete}">
+@@ -83,6 +85,12 @@ export function getHtml(this: SettingsAboutPageElement) {
+       </cr-icon-button>
+     </div>
+   ` : ''}
++</if>
++<if expr="is_win">
++  <settings-toggle-button class="hr" id="autoUpdate"
++      pref-key="quickweb_update.enabled" label="$i18n{aboutAutoUpdate}"
++      sub-label="$i18n{aboutAutoUpdateDescription}">
++  </settings-toggle-button>
+ </if>
+   <cr-link-row class="hr" id="help" @click="${this.onHelpClick_}"
+       label="$i18n{aboutGetHelpUsingChrome}" external>
+diff --git a/chrome/browser/resources/settings/about_page/about_page.ts b/chrome/browser/resources/settings/about_page/about_page.ts
+index 0390827104..0809529d19 100644
+--- a/chrome/browser/resources/settings/about_page/about_page.ts
++++ b/chrome/browser/resources/settings/about_page/about_page.ts
+@@ -10,6 +10,9 @@
+ // <if expr="not is_chromeos">
+ import '../relaunch_confirmation_dialog.js';
+ // </if>
++// <if expr="is_win">
++import '../controls/settings_toggle_button.js';
++// </if>
+ import '../settings_page/settings_section.js';
+ import 'chrome://resources/cr_elements/cr_button/cr_button.js';
+ import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
+@@ -162,7 +165,9 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+     }
+ 
+     if (changedPrivateProperties.has('currentUpdateStatusEvent_')) {
+-      this.showRelaunch_ = this.checkStatus_(UpdateStatus.NEARLY_UPDATED);
++      // A message says that the update waits for the next Windows sign-in.
++      this.showRelaunch_ = this.checkStatus_(UpdateStatus.NEARLY_UPDATED) &&
++          !this.currentUpdateStatusEvent_!.message;
+     }
+ 
+     if (changedPrivateProperties.has('showRelaunch_')) {
+@@ -252,7 +257,9 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+       case UpdateStatus.NEED_PERMISSION_TO_UPDATE:
+         return this.i18nAdvanced('aboutUpgradeCheckStarted');
+       case UpdateStatus.NEARLY_UPDATED:
+-        return this.i18nAdvanced('aboutUpgradeRelaunch');
++        return this.currentUpdateStatusEvent_!.message ?
++            sanitizeInnerHtml(this.currentUpdateStatusEvent_!.message) :
++            this.i18nAdvanced('aboutUpgradeRelaunch');
+       case UpdateStatus.UPDATED:
+         return this.i18nAdvanced('aboutUpgradeUpToDate');
+       case UpdateStatus.UPDATING:
+diff --git a/chrome/browser/ui/webui/help/BUILD.gn b/chrome/browser/ui/webui/help/BUILD.gn
+index 45aa60407f..d0d884c5cb 100644
+--- a/chrome/browser/ui/webui/help/BUILD.gn
++++ b/chrome/browser/ui/webui/help/BUILD.gn
+@@ -66,7 +66,12 @@ source_set("help") {
+         "//ui/gfx",
+       ]
+     } else {
+-      sources = [ "version_updater_basic.cc" ]
++      sources = [ "version_updater_quickweb.cc" ]
++      deps += [
++        "//chrome/app:generated_resources_grit",
++        "//chrome/browser/quickweb_update",
++        "//ui/base",
++      ]
+     }
+   }
+ 
+diff --git a/chrome/browser/ui/webui/help/version_updater_quickweb.cc b/chrome/browser/ui/webui/help/version_updater_quickweb.cc
+new file mode 100644
+index 0000000000..693b6651d7
+--- /dev/null
++++ b/chrome/browser/ui/webui/help/version_updater_quickweb.cc
+@@ -0,0 +1,85 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include <memory>
++#include <string>
++#include <utility>
++
++#include "base/callback_list.h"
++#include "base/functional/bind.h"
++#include "base/memory/raw_ptr.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/quickweb_update/quickweb_update_service.h"
++#include "chrome/browser/ui/webui/help/version_updater.h"
++#include "chrome/grit/generated_resources.h"
++#include "ui/base/l10n/l10n_util.h"
++
++namespace {
++
++using quickweb_update::QuickWebUpdateService;
++
++// Shows the state of the QuickWebUpdateService on the About page.
++class VersionUpdaterQuickWeb : public VersionUpdater {
++ public:
++  VersionUpdaterQuickWeb() = default;
++  VersionUpdaterQuickWeb(const VersionUpdaterQuickWeb&) = delete;
++  VersionUpdaterQuickWeb& operator=(const VersionUpdaterQuickWeb&) = delete;
++  ~VersionUpdaterQuickWeb() override = default;
++
++  // VersionUpdater:
++  void CheckForUpdate(StatusCallback callback, PromoteCallback) override {
++    callback_ = std::move(callback);
++    if (auto* service = QuickWebUpdateService::Get()) {
++      // Unretained is safe, because the subscription ends with this object.
++      subscription_ = service->AddCallback(base::BindRepeating(
++          &VersionUpdaterQuickWeb::Report, base::Unretained(this)));
++      service->CheckNow();
++    }
++    Report();
++  }
++
++ private:
++  void Report() {
++    const auto* service = QuickWebUpdateService::Get();
++    Status status = DISABLED;
++    int percent = 0;
++    std::u16string message;
++    switch (service ? service->state() : QuickWebUpdateService::State::kOff) {
++      case QuickWebUpdateService::State::kOff:
++      case QuickWebUpdateService::State::kIdle:
++        break;
++      case QuickWebUpdateService::State::kChecking:
++        status = CHECKING;
++        break;
++      case QuickWebUpdateService::State::kDownloading:
++        status = UPDATING;
++        percent = service->percent();
++        break;
++      case QuickWebUpdateService::State::kUpToDate:
++        status = UPDATED;
++        break;
++      case QuickWebUpdateService::State::kStaged:
++        status = NEARLY_UPDATED;
++        message = l10n_util::GetStringFUTF16(
++            IDS_SETTINGS_UPDATE_STAGED,
++            base::UTF8ToUTF16(service->staged_version().GetString()));
++        break;
++      case QuickWebUpdateService::State::kFailed:
++        status = FAILED;
++        message = l10n_util::GetStringUTF16(IDS_SETTINGS_UPDATE_FAILED);
++        break;
++    }
++    callback_.Run(status, percent, false, false, std::string(), 0, message);
++  }
++
++  StatusCallback callback_;
++  base::CallbackListSubscription subscription_;
++};
++
++}  // namespace
++
++std::unique_ptr<VersionUpdater> VersionUpdater::Create(
++    content::WebContents* web_contents) {
++  return std::make_unique<VersionUpdaterQuickWeb>();
++}
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index a8b1bc49f6..66858e1fd3 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -332,6 +332,10 @@ void AddAboutStrings(content::WebUIDataSource* html_source, Profile* profile) {
+       {"aboutPrivacyPolicy", IDS_SETTINGS_ABOUT_PAGE_PRIVACY_POLICY},
+ #endif
+       {"aboutRelaunch", IDS_SETTINGS_ABOUT_PAGE_RELAUNCH},
++#if BUILDFLAG(IS_WIN)
++      {"aboutAutoUpdate", IDS_SETTINGS_AUTO_UPDATE},
++      {"aboutAutoUpdateDescription", IDS_SETTINGS_AUTO_UPDATE_DESCRIPTION},
++#endif
+       {"aboutUpgradeCheckStarted", IDS_SETTINGS_ABOUT_UPGRADE_CHECK_STARTED},
+       {"aboutUpgradeRelaunch", IDS_SETTINGS_UPGRADE_SUCCESSFUL_RELAUNCH},
+       {"aboutUpgradeUpdating", IDS_SETTINGS_UPGRADE_UPDATING},
+diff --git a/chrome/installer/mini_installer/mini_installer_exe_version.rc.version b/chrome/installer/mini_installer/mini_installer_exe_version.rc.version
+index 2862d6b50a..952a255bf0 100644
+--- a/chrome/installer/mini_installer/mini_installer_exe_version.rc.version
++++ b/chrome/installer/mini_installer/mini_installer_exe_version.rc.version
+@@ -33,6 +33,7 @@ BEGIN
+             VALUE "ProductVersion", "@MAJOR@.@MINOR@.@BUILD@.@PATCH@"
+             VALUE "CompanyShortName", "@COMPANY_SHORTNAME@"
+             VALUE "ProductShortName", "@PRODUCT_INSTALLER_SHORTNAME@"
++            VALUE "QuickWebVersion", "@QUICKWEB_VERSION@"
+             VALUE "LastChange", "@LASTCHANGE@"
+             VALUE "Official Build", "@OFFICIAL_BUILD@"
+         END
+diff --git a/chrome/installer/setup/BUILD.gn b/chrome/installer/setup/BUILD.gn
+index a4f9abbd3f..87ddd9af4c 100644
+--- a/chrome/installer/setup/BUILD.gn
++++ b/chrome/installer/setup/BUILD.gn
+@@ -17,6 +17,8 @@ if (is_win) {
+       "setup_resource.h",
+       "setup_window.cc",
+       "setup_window.h",
++      "staged_update_install.cc",
++      "staged_update_install.h",
+       "uninstall.cc",
+       "uninstall.h",
+     ]
+@@ -187,6 +189,7 @@ if (is_win) {
+       "setup_singleton_unittest.cc",
+       "setup_util_unittest.cc",
+       "setup_util_unittest.h",
++      "staged_update_unittest.cc",
+       "taskbar_util_unittest.cc",
+       "unpack_archive_unittest.cc",
+       "update_active_setup_version_work_item_unittest.cc",
+diff --git a/chrome/installer/setup/install.cc b/chrome/installer/setup/install.cc
+index 4d2f216d74..1468f07826 100644
+--- a/chrome/installer/setup/install.cc
++++ b/chrome/installer/setup/install.cc
+@@ -42,6 +42,7 @@
+ #include "chrome/installer/util/initial_preferences_constants.h"
+ #include "chrome/installer/util/install_util.h"
+ #include "chrome/installer/util/installation_state.h"
++#include "chrome/installer/util/staged_update.h"
+ #include "chrome/installer/util/taskbar_util.h"
+ #include "chrome/installer/util/util_constants.h"
+ #include "chrome/installer/util/work_item.h"
+@@ -494,6 +495,8 @@ InstallStatus InstallOrUpdateProduct(const InstallParams& install_params,
+       // product is being added to the current install.
+       install_operation = INSTALL_SHORTCUT_CREATE_ALL;
+     } else if (result == INSTALL_REPAIRED &&
++               !base::CommandLine::ForCurrentProcess()->HasSwitch(
++                   switches::kKeepShortcuts) &&
+                InstallUtil::IsRunningAsInteractiveUser()) {
+       // If the install was a user initiated repair, create the shortcuts.
+       VLOG(1) << "User initiated repair, will create shortcuts.";
+diff --git a/chrome/installer/setup/setup_main.cc b/chrome/installer/setup/setup_main.cc
+index db9ab3406d..e413728d92 100644
+--- a/chrome/installer/setup/setup_main.cc
++++ b/chrome/installer/setup/setup_main.cc
+@@ -89,6 +89,7 @@
+ #include "chrome/installer/setup/setup_singleton.h"
+ #include "chrome/installer/setup/setup_util.h"
+ #include "chrome/installer/setup/setup_window.h"
++#include "chrome/installer/setup/staged_update_install.h"
+ #include "chrome/installer/setup/uninstall.h"
+ #include "chrome/installer/setup/unpack_archive.h"
+ #include "chrome/installer/util/app_command.h"
+@@ -112,6 +113,7 @@
+ #include "chrome/installer/util/move_tree_work_item.h"
+ #include "chrome/installer/util/self_cleaning_temp_dir.h"
+ #include "chrome/installer/util/shell_util.h"
++#include "chrome/installer/util/staged_update.h"
+ #include "chrome/installer/util/util_constants.h"
+ #include "components/crash/core/app/crash_switches.h"
+ #include "components/crash/core/app/run_as_crashpad_handler_win.h"
+@@ -1695,6 +1697,12 @@ int SetupMain() {
+     }
+   }
+ 
++  if (!is_uninstall && !system_install &&
++      cmd_line.HasSwitch(installer::switches::kStagedUpdate)) {
++    persistent_histogram_storage.Disable();
++    return installer::InstallStagedUpdate(setup_exe, cmd_line);
++  }
++
+   if (installer::ShouldShowSetupWindow(cmd_line, installer_state)) {
+     persistent_histogram_storage.Disable();
+     return installer::RunSetupWindow(setup_exe, cmd_line);
+diff --git a/chrome/installer/setup/setup_window.cc b/chrome/installer/setup/setup_window.cc
+index 108da5d7d9..adfda994a8 100644
+--- a/chrome/installer/setup/setup_window.cc
++++ b/chrome/installer/setup/setup_window.cc
+@@ -42,18 +42,17 @@ using std::min;
+ #include "base/version.h"
+ #include "base/version_info/version_info.h"
+ #include "base/win/current_module.h"
+-#include "base/win/registry.h"
+ #include "base/win/scoped_co_mem.h"
+ #include "base/win/scoped_gdi_object.h"
+ #include "base/win/scoped_hdc.h"
+ #include "base/win/windows_handle_util.h"
+ #include "chrome/common/chrome_switches.h"
+-#include "chrome/install_static/install_util.h"
+ #include "chrome/installer/setup/install_location.h"
+ #include "chrome/installer/setup/installer_state.h"
+ #include "chrome/installer/setup/launch_chrome.h"
+ #include "chrome/installer/setup/setup_resource.h"
+ #include "chrome/installer/util/helper.h"
++#include "chrome/installer/util/staged_update.h"
+ #include "chrome/installer/util/util_constants.h"
+ 
+ namespace installer {
+@@ -174,16 +173,6 @@ class RunningFrom : public base::ProcessFilter {
+   const base::FilePath target_;
+ };
+ 
+-std::vector<DWORD> FindRunningBrowsers(const base::FilePath& target) {
+-  std::vector<DWORD> ids;
+-  RunningFrom filter(target);
+-  base::NamedProcessIterator processes(kChromeExe, &filter);
+-  while (const base::ProcessEntry* entry = processes.NextProcessEntry()) {
+-    ids.push_back(entry->th32ProcessID);
+-  }
+-  return ids;
+-}
+-
+ // Asks the browser to close the way Windows does when it shuts down, so that it
+ // saves its tabs and settings first.
+ void AskBrowsersToClose(std::vector<DWORD> ids) {
+@@ -242,18 +231,14 @@ std::wstring DescribeFailure(int exit_code) {
+ class SetupWindow {
+  public:
+   SetupWindow(const base::FilePath& setup_exe,
+-              const base::CommandLine& command_line)
+-      : setup_exe_(setup_exe), command_line_(command_line) {
++              const base::CommandLine& command_line,
++              bool automatic)
++      : setup_exe_(setup_exe),
++        command_line_(command_line),
++        automatic_(automatic) {
+     installed_ = GetInstalledDirectory(/*system_install=*/false);
+     if (!installed_.empty()) {
+-      std::wstring version;
+-      base::win::RegKey key(HKEY_CURRENT_USER,
+-                            install_static::GetUninstallRegistryPath().c_str(),
+-                            KEY_QUERY_VALUE | KEY_WOW64_32KEY);
+-      if (key.Valid()) {
+-        key.ReadValue(L"DisplayVersion", &version);
+-      }
+-      installed_version_ = base::Version(base::WideToUTF8(version));
++      installed_version_ = GetInstalledQuickWebVersion();
+     }
+   }
+   SetupWindow(const SetupWindow&) = delete;
+@@ -292,11 +277,13 @@ class SetupWindow {
+   void WaitForBrowserToClose();
+   void OpenBrowser();
+   void UpdateProgress();
++  void ShowResult();
+   void Paint();
+   LRESULT DrawButton(const NMCUSTOMDRAW& draw);
+ 
+   const base::FilePath setup_exe_;
+   const base::CommandLine command_line_;
++  const bool automatic_;      // Installs an update without questions.
+   base::FilePath installed_;  // Empty when QuickWeb isn't installed.
+   base::Version installed_version_;
+   const std::wstring version_ =
+@@ -714,11 +701,16 @@ void SetupWindow::StartInstall() {
+   base::CommandLine command(command_line_);
+   command.SetProgram(setup_exe_);
+   command.RemoveSwitch(switches::kInstallDir);
++  command.RemoveSwitch(switches::kStagedUpdate);
++  command.RemoveSwitch(switches::kStagedUpdateWindow);
+   command.AppendSwitch(switches::kSilent);
+   command.AppendSwitch(switches::kDoNotLaunchChrome);
+   command.AppendSwitchASCII(
+       switches::kProgressWindow,
+       base::NumberToString(base::win::HandleToUint32(window_)));
++  if (automatic_) {
++    command.AppendSwitch(switches::kKeepShortcuts);
++  }
+   if (!is_update()) {
+     command.AppendSwitchPath(switches::kInstallDir, folder());
+     if (::SendMessageW(shortcut_, BM_GETCHECK, 0, 0) != BST_CHECKED) {
+@@ -731,20 +723,29 @@ void SetupWindow::StartInstall() {
+   if (!installer_.IsValid()) {
+     PLOG(ERROR) << "Failed to start the installation";
+     exit_code_ = OS_ERROR;
+-    ShowPage(Page::kFailed);
++    ShowResult();
+     return;
+   }
+   ShowPage(Page::kProgress);
+   ::SetTimer(window_, kProgressTimer, 30, nullptr);
+ }
+ 
++void SetupWindow::ShowResult() {
++  if (automatic_) {
++    // The browser opens next, updated or not.
++    ::DestroyWindow(window_);
++    return;
++  }
++  ShowPage(exit_code_ == 0 ? Page::kDone : Page::kFailed);
++}
++
+ void SetupWindow::UpdateProgress() {
+   int exit_code = 0;
+   if (installer_.WaitForExitWithTimeout(base::TimeDelta(), &exit_code)) {
+     ::KillTimer(window_, kProgressTimer);
+     installer_.Close();
+     exit_code_ = exit_code;
+-    ShowPage(exit_code == 0 ? Page::kDone : Page::kFailed);
++    ShowResult();
+     return;
+   }
+   // The installation reports about ten steps. Moves towards the next one in the
+@@ -1023,11 +1024,17 @@ int SetupWindow::Run() {
+   CreateControls();
+   ApplyColors();
+   ::SetWindowLongPtrW(window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+-  ShowPage(Page::kChoose);
++  if (automatic_) {
++    StartInstall();
++  } else {
++    ShowPage(Page::kChoose);
++  }
+   // Keyboard hints appear once the keyboard is used.
+   ::SendMessageW(window_, WM_CHANGEUISTATE, UIS_INITIALIZE, 0);
+-  ::ShowWindow(window_, SW_SHOWNORMAL);
+-  ::SetForegroundWindow(window_);
++  if (::IsWindow(window_)) {
++    ::ShowWindow(window_, SW_SHOWNORMAL);
++    ::SetForegroundWindow(window_);
++  }
+ 
+   MSG message;
+   while (::GetMessageW(&message, nullptr, 0, 0) > 0) {
+@@ -1041,6 +1048,16 @@ int SetupWindow::Run() {
+ 
+ }  // namespace
+ 
++std::vector<DWORD> FindRunningBrowsers(const base::FilePath& target) {
++  std::vector<DWORD> ids;
++  RunningFrom filter(target);
++  base::NamedProcessIterator processes(kChromeExe, &filter);
++  while (const base::ProcessEntry* entry = processes.NextProcessEntry()) {
++    ids.push_back(entry->th32ProcessID);
++  }
++  return ids;
++}
++
+ bool ShouldShowSetupWindow(const base::CommandLine& command_line,
+                            const InstallerState& installer_state) {
+   return installer_state.operation() ==
+@@ -1051,13 +1068,14 @@ bool ShouldShowSetupWindow(const base::CommandLine& command_line,
+ }
+ 
+ int RunSetupWindow(const base::FilePath& setup_exe,
+-                   const base::CommandLine& command_line) {
++                   const base::CommandLine& command_line,
++                   bool automatic) {
+   ULONG_PTR token = 0;
+   const Gdiplus::GdiplusStartupInput input;
+   if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) {
+     return OS_ERROR;
+   }
+-  const int exit_code = SetupWindow(setup_exe, command_line).Run();
++  const int exit_code = SetupWindow(setup_exe, command_line, automatic).Run();
+   Gdiplus::GdiplusShutdown(token);
+   return exit_code;
+ }
+diff --git a/chrome/installer/setup/setup_window.h b/chrome/installer/setup/setup_window.h
+index 1c01da280f..5473ce010a 100644
+--- a/chrome/installer/setup/setup_window.h
++++ b/chrome/installer/setup/setup_window.h
+@@ -5,6 +5,10 @@
+ #ifndef CHROME_INSTALLER_SETUP_SETUP_WINDOW_H_
+ #define CHROME_INSTALLER_SETUP_SETUP_WINDOW_H_
+ 
++#include <windows.h>
++
++#include <vector>
++
+ namespace base {
+ class CommandLine;
+ class FilePath;
+@@ -21,8 +25,13 @@ bool ShouldShowSetupWindow(const base::CommandLine& command_line,
+ 
+ // Shows the window and returns the exit code for this process. The window only
+ // collects choices: `setup_exe` is started again, without a window, to install.
++// If `automatic`, it asks nothing, and only shows the progress of an update.
+ int RunSetupWindow(const base::FilePath& setup_exe,
+-                   const base::CommandLine& command_line);
++                   const base::CommandLine& command_line,
++                   bool automatic = false);
++
++// The processes of browsers that run from `target`, the "Application" folder.
++std::vector<DWORD> FindRunningBrowsers(const base::FilePath& target);
+ 
+ }  // namespace installer
+ 
+diff --git a/chrome/installer/setup/staged_update_install.cc b/chrome/installer/setup/staged_update_install.cc
+new file mode 100644
+index 0000000000..2488a4561e
+--- /dev/null
++++ b/chrome/installer/setup/staged_update_install.cc
+@@ -0,0 +1,148 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/installer/setup/staged_update_install.h"
++
++#include <windows.h>
++
++#include <optional>
++#include <string>
++
++#include "base/command_line.h"
++#include "base/files/file_path.h"
++#include "base/logging.h"
++#include "base/process/launch.h"
++#include "base/process/process.h"
++#include "base/process/process_handle.h"
++#include "base/strings/strcat_win.h"
++#include "base/threading/platform_thread.h"
++#include "base/time/time.h"
++#include "base/version.h"
++#include "base/version_info/version_info.h"
++#include "base/win/scoped_handle.h"
++#include "chrome/installer/setup/install_location.h"
++#include "chrome/installer/setup/setup_window.h"
++#include "chrome/installer/util/helper.h"
++#include "chrome/installer/util/staged_update.h"
++#include "chrome/installer/util/util_constants.h"
++
++namespace installer {
++
++namespace {
++
++// A browser that steps aside needs a moment to exit.
++bool WaitForBrowsersToExit(const base::FilePath& target) {
++  constexpr base::TimeDelta kTimeout = base::Seconds(15);
++  const base::TimeTicks deadline = base::TimeTicks::Now() + kTimeout;
++  while (!FindRunningBrowsers(target).empty()) {
++    if (base::TimeTicks::Now() > deadline) {
++      return false;
++    }
++    base::PlatformThread::Sleep(base::Milliseconds(100));
++  }
++  return true;
++}
++
++int InstallWithoutWindow(const base::FilePath& setup_exe,
++                         const base::CommandLine& command_line) {
++  base::CommandLine command(command_line);
++  command.SetProgram(setup_exe);
++  command.RemoveSwitch(switches::kStagedUpdate);
++  command.RemoveSwitch(switches::kStagedUpdateWindow);
++  command.AppendSwitch(switches::kSilent);
++  command.AppendSwitch(switches::kDoNotLaunchChrome);
++  command.AppendSwitch(switches::kKeepShortcuts);
++  const base::Process process =
++      base::LaunchProcess(command, base::LaunchOptions());
++  int exit_code = OS_ERROR;
++  if (!process.IsValid() || !process.WaitForExit(&exit_code)) {
++    PLOG(ERROR) << "Failed to run the installation of the update";
++    return OS_ERROR;
++  }
++  return exit_code;
++}
++
++int InstallIfPossible(const base::FilePath& setup_exe,
++                      const base::CommandLine& command_line) {
++  const bool browsers_exited =
++      WaitForBrowsersToExit(GetInstalledDirectory(/*system_install=*/false));
++  // Meanwhile, someone may have removed QuickWeb or installed another version.
++  const std::optional<StagedUpdate> update = GetStagedUpdate();
++  if (!update || GetInstalledDirectory(/*system_install=*/false).empty()) {
++    LOG(ERROR) << "There is no update to install";
++    return ERROR_CANCELLED;
++  }
++  if (const base::Version installed = GetInstalledQuickWebVersion();
++      installed.IsValid() && installed >= update->version) {
++    // Someone installed it, or a later one, by hand.
++    ClearStagedUpdate();
++    return 0;
++  }
++  if (!browsers_exited) {
++    // The browser schedules it for the next sign-in.
++    LOG(WARNING) << "QuickWeb is open, so the update has to wait";
++    return IN_USE_UPDATED;
++  }
++  // The browser that shows the window has counted this attempt.
++  if (!command_line.HasSwitch(switches::kStagedUpdateWindow)) {
++    if (update->attempts >= kMaxUpdateAttempts) {
++      GiveUpAfterLastAttempt();
++      return ERROR_CANCELLED;
++    }
++    RecordUpdateAttempt();
++  }
++  // If the PC is turned off halfway, the browser may be unable to start, so
++  // Windows has to try again.
++  ScheduleStagedUpdate();
++  int exit_code = OS_ERROR;
++  if (update->version != base::Version(version_info::GetQuickWebVersion())) {
++    // Installing it would leave the staged version forever newer.
++    LOG(ERROR) << "This isn't version " << update->version;
++  } else if (command_line.HasSwitch(switches::kStagedUpdateWindow)) {
++    exit_code = RunSetupWindow(setup_exe, command_line, /*automatic=*/true);
++  } else {
++    exit_code = InstallWithoutWindow(setup_exe, command_line);
++  }
++  if (exit_code == 0) {
++    ClearStagedUpdate();
++  } else {
++    LOG(ERROR) << "The update failed with code " << exit_code;
++    GiveUpAfterLastAttempt();
++  }
++  return exit_code;
++}
++
++}  // namespace
++
++int InstallStagedUpdate(const base::FilePath& setup_exe,
++                        const base::CommandLine& command_line) {
++  const HANDLE handle = ::CreateMutexW(nullptr, FALSE, kStagedUpdateMutex);
++  const bool is_first = handle && ::GetLastError() != ERROR_ALREADY_EXISTS;
++  const base::win::ScopedHandle mutex(handle);
++  if (!is_first) {
++    // The other one opens the browser.
++    return SETUP_SINGLETON_ACQUISITION_FAILED;
++  }
++  SetUpdateInstalling(base::GetCurrentProcId());
++
++  const int exit_code = InstallIfPossible(setup_exe, command_line);
++
++  // From here on a browser starts by itself. This has to come first: one that
++  // leaves its command line later than the next lines notices and goes on.
++  SetUpdateNotInstalling();
++  const base::FilePath target = GetInstalledDirectory(/*system_install=*/false);
++  for (const std::wstring& arguments : TakePendingOpens()) {
++    if (!target.empty() &&
++        !base::LaunchProcess(
++             base::StrCat(
++                 {L"\"", target.Append(kChromeExe).value(), L"\" ", arguments}),
++             base::LaunchOptions())
++             .IsValid()) {
++      PLOG(ERROR) << "Failed to open QuickWeb";
++    }
++  }
++  return exit_code;
++}
++
++}  // namespace installer
+diff --git a/chrome/installer/setup/staged_update_install.h b/chrome/installer/setup/staged_update_install.h
+new file mode 100644
+index 0000000000..eefd72de76
+--- /dev/null
++++ b/chrome/installer/setup/staged_update_install.h
+@@ -0,0 +1,23 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_INSTALLER_SETUP_STAGED_UPDATE_INSTALL_H_
++#define CHROME_INSTALLER_SETUP_STAGED_UPDATE_INSTALL_H_
++
++namespace base {
++class CommandLine;
++class FilePath;
++}  // namespace base
++
++namespace installer {
++
++// Installs the update that the browser staged, if this is it, and opens the
++// browsers that stepped aside for it, whether it worked or not. Never closes a
++// browser. Returns the exit code for this process.
++int InstallStagedUpdate(const base::FilePath& setup_exe,
++                        const base::CommandLine& command_line);
++
++}  // namespace installer
++
++#endif  // CHROME_INSTALLER_SETUP_STAGED_UPDATE_INSTALL_H_
+diff --git a/chrome/installer/setup/staged_update_unittest.cc b/chrome/installer/setup/staged_update_unittest.cc
+new file mode 100644
+index 0000000000..99dc461f71
+--- /dev/null
++++ b/chrome/installer/setup/staged_update_unittest.cc
+@@ -0,0 +1,235 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/installer/util/staged_update.h"
++
++#include <windows.h>
++
++#include <string>
++#include <vector>
++
++#include "base/base64.h"
++#include "base/base_paths.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/process/process_handle.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_util.h"
++#include "base/test/scoped_path_override.h"
++#include "base/test/test_reg_util_win.h"
++#include "base/win/registry.h"
++#include "base/win/scoped_handle.h"
++#include "chrome/installer/util/duplicate_tree_detector.h"
++#include "chrome/installer/util/update_manifest.h"
++#include "crypto/keypair.h"
++#include "crypto/sign.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace installer {
++
++namespace {
++
++// SHA-256 of "abc".
++constexpr char kAbc[] =
++    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
++
++class StagedUpdateTest : public testing::Test {
++ public:
++  void SetUp() override {
++    ASSERT_NO_FATAL_FAILURE(registry_.OverrideRegistry(HKEY_CURRENT_USER));
++    ASSERT_TRUE(base::CreateDirectory(GetUpdateFolder()));
++    ASSERT_TRUE(base::WriteFile(GetStagedInstaller(), "abc"));
++  }
++
++  static std::wstring RunOnce() {
++    std::wstring value;
++    base::win::RegKey(HKEY_CURRENT_USER,
++                      L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
++                      KEY_QUERY_VALUE)
++        .ReadValue(L"QuickWebUpdate", &value);
++    return value;
++  }
++
++  static StagedUpdate Update() { return {base::Version("1.2.3"), 3, kAbc}; }
++
++ private:
++  base::ScopedPathOverride local_app_data_{base::DIR_LOCAL_APP_DATA};
++  registry_util::RegistryOverrideManager registry_;
++};
++
++std::string Sign(const crypto::keypair::PrivateKey& key, std::string json) {
++  return base::StrCat({base::Base64Encode(crypto::sign::Sign(
++                           crypto::sign::ED25519, key,
++                           base::as_byte_span("QuickWeb update\n" + json))),
++                       "\n", json});
++}
++
++}  // namespace
++
++TEST_F(StagedUpdateTest, StagesAndClears) {
++  EXPECT_FALSE(GetStagedUpdate());
++  ASSERT_TRUE(StageUpdate(Update()));
++  const auto update = GetStagedUpdate();
++  ASSERT_TRUE(update);
++  EXPECT_EQ("1.2.3", update->version.GetString());
++  EXPECT_EQ(3, update->size);
++  EXPECT_EQ(kAbc, update->sha256);
++  EXPECT_EQ(0, update->attempts);
++  EXPECT_EQ(L"\"" + GetStagedInstaller().value() + L"\" --staged-update",
++            RunOnce());
++  // Not before the next sign-in.
++  EXPECT_EQ(UpdateSession::kStaged, GetUpdateSession());
++
++  ClearStagedUpdate();
++  EXPECT_FALSE(GetStagedUpdate());
++  EXPECT_EQ(L"", RunOnce());
++  EXPECT_FALSE(base::PathExists(GetUpdateFolder()));
++}
++
++TEST_F(StagedUpdateTest, ChecksTheFile) {
++  EXPECT_TRUE(IsExpectedInstaller(GetStagedInstaller(), 3, kAbc));
++  EXPECT_FALSE(IsExpectedInstaller(GetStagedInstaller(), 4, kAbc));
++  ASSERT_TRUE(base::WriteFile(GetStagedInstaller(), "abd"));
++  EXPECT_FALSE(IsExpectedInstaller(GetStagedInstaller(), 3, kAbc));
++  EXPECT_FALSE(IsExpectedInstaller(GetUpdateFolder().Append(L"x"), 3, kAbc));
++}
++
++TEST_F(StagedUpdateTest, GivesUp) {
++  ASSERT_TRUE(StageUpdate(Update()));
++  for (int i = 1; i < kMaxUpdateAttempts; ++i) {
++    RecordUpdateAttempt();
++    GiveUpAfterLastAttempt();
++    ASSERT_TRUE(GetStagedUpdate());
++    EXPECT_EQ(i, GetStagedUpdate()->attempts);
++  }
++  EXPECT_EQ("", GetFailedUpdateSha256());
++  RecordUpdateAttempt();
++  GiveUpAfterLastAttempt();
++  EXPECT_FALSE(GetStagedUpdate());
++  EXPECT_EQ(L"", RunOnce());
++  EXPECT_EQ(kAbc, GetFailedUpdateSha256());
++}
++
++TEST_F(StagedUpdateTest, KnowsWhetherTheInstallerRuns) {
++  EXPECT_EQ(UpdateSession::kNone, GetUpdateSession());
++  SetUpdateInstalling(base::GetCurrentProcId());
++  EXPECT_EQ(UpdateSession::kInstalling, GetUpdateSession());
++  SetUpdateNotInstalling();
++  EXPECT_EQ(UpdateSession::kStaged, GetUpdateSession());
++
++  // A process that is gone, or whose number was given to another one.
++  SetUpdateInstalling(0xFFFFFFF0);
++  EXPECT_EQ(UpdateSession::kStaged, GetUpdateSession());
++  // But setup.exe may have taken over.
++  {
++    const base::win::ScopedHandle mutex(
++        ::CreateMutexW(nullptr, FALSE, kStagedUpdateMutex));
++    EXPECT_EQ(UpdateSession::kInstalling, GetUpdateSession());
++  }
++  EXPECT_EQ(UpdateSession::kStaged, GetUpdateSession());
++}
++
++TEST_F(StagedUpdateTest, DoesNotWaitForever) {
++  SetUpdateInstalling(base::GetCurrentProcId());
++  base::win::RegKey key(HKEY_CURRENT_USER,
++                        L"Software\\QuickWeb\\Update\\Session",
++                        KEY_QUERY_VALUE | KEY_SET_VALUE);
++  int64_t seen = 0;
++  ASSERT_EQ(ERROR_SUCCESS, key.ReadInt64(L"InstallerSeen", &seen));
++  seen -= int64_t{11} * 60 * 1000 * 1000;
++  key.WriteValue(L"InstallerSeen", &seen, sizeof(seen), REG_QWORD);
++  EXPECT_EQ(UpdateSession::kStaged, GetUpdateSession());
++}
++
++TEST_F(StagedUpdateTest, PassesCommandLinesOn) {
++  EXPECT_TRUE(TakePendingOpens().empty());
++  EXPECT_FALSE(RemovePendingOpen());
++  ASSERT_TRUE(AddPendingOpen(L"\"C:\\a b.html\" --x=1"));
++  EXPECT_EQ(std::vector<std::wstring>{L"\"C:\\a b.html\" --x=1"},
++            TakePendingOpens());
++  EXPECT_FALSE(RemovePendingOpen());
++  EXPECT_TRUE(TakePendingOpens().empty());
++  ASSERT_TRUE(AddPendingOpen(L""));
++  EXPECT_TRUE(RemovePendingOpen());
++  ASSERT_TRUE(AddPendingOpen(L""));
++  EXPECT_EQ(std::vector<std::wstring>{L""}, TakePendingOpens());
++
++  // Someone who clicks several times gets one window.
++  base::win::RegKey key(HKEY_CURRENT_USER, L"Software\\QuickWeb\\Update\\Open",
++                        KEY_SET_VALUE);
++  key.WriteValue(L"1", L"a");
++  key.WriteValue(L"2", L"b");
++  key.WriteValue(L"3", L"a");
++  EXPECT_EQ(2u, TakePendingOpens().size());
++  EXPECT_TRUE(TakePendingOpens().empty());
++}
++
++TEST(UpdateManifestTest, ReadsOnlyWhatIsSigned) {
++  const auto key = crypto::keypair::PrivateKey::GenerateEd25519();
++  const auto public_key = key.ToEd25519PublicKey();
++  const std::string json = base::StrCat(
++      {R"({"version":"1.2.3","chromium":"159.0.1.2","size":5,)",
++       R"("url":"https://example.com/a.exe","sha256":")", kAbc, "\"}"});
++  const auto manifest = ReadUpdateManifest(Sign(key, json), public_key);
++  ASSERT_TRUE(manifest);
++  EXPECT_EQ("1.2.3", manifest->version.GetString());
++  EXPECT_EQ("159.0.1.2", manifest->chromium_version.GetString());
++  EXPECT_EQ("https://example.com/a.exe", manifest->url);
++  EXPECT_EQ(5, manifest->size);
++  EXPECT_EQ(kAbc, manifest->sha256);
++
++  // Another key, changed text, no signature, or nothing at all.
++  EXPECT_FALSE(ReadUpdateManifest(Sign(key, json), kUpdatePublicKey));
++  std::string changed = Sign(key, json);
++  base::ReplaceSubstringsAfterOffset(&changed, 0, "1.2.3", "1.2.4");
++  EXPECT_FALSE(ReadUpdateManifest(changed, public_key));
++  EXPECT_FALSE(ReadUpdateManifest("\n" + json, public_key));
++  EXPECT_FALSE(ReadUpdateManifest(json, public_key));
++  EXPECT_FALSE(ReadUpdateManifest("", public_key));
++
++  // Signed, but unusable.
++  for (const auto& [from, to] :
++       std::vector<std::pair<std::string, std::string>>{
++           {"https:", "http:"},
++           {"1.2.3", "x"},
++           {"\"size\":5", "\"size\":0"},
++           {"\"size\":5", "\"size\":1e12"},
++           {"ba78", "zz78"},
++           {"ba78", ""},
++           {"\"url\"", "\"link\""},
++           {"}", ""}}) {
++    std::string bad = json;
++    base::ReplaceSubstringsAfterOffset(&bad, 0, from, to);
++    EXPECT_FALSE(ReadUpdateManifest(Sign(key, bad), public_key)) << bad;
++  }
++}
++
++// Two versions of QuickWeb can have the same folder name and file sizes.
++TEST(DuplicateTreeTest, ComparesContents) {
++  base::ScopedTempDir a, b;
++  ASSERT_TRUE(a.CreateUniqueTempDir());
++  ASSERT_TRUE(b.CreateUniqueTempDir());
++  ASSERT_TRUE(base::WriteFile(a.GetPath().Append(L"chrome.dll"), "0.0.2"));
++  ASSERT_TRUE(base::WriteFile(b.GetPath().Append(L"chrome.dll"), "0.0.2"));
++  EXPECT_TRUE(IsIdenticalFileHierarchy(a.GetPath(), b.GetPath()));
++  ASSERT_TRUE(base::WriteFile(b.GetPath().Append(L"chrome.dll"), "0.0.3"));
++  EXPECT_FALSE(IsIdenticalFileHierarchy(a.GetPath(), b.GetPath()));
++}
++
++TEST(UpdateManifestTest, NeverGoesBack) {
++  UpdateManifest manifest;
++  manifest.version = base::Version("0.0.10");
++  manifest.chromium_version = base::Version("159.0.2.0");
++  const auto newer = [&](const char* version, const char* chromium) {
++    return IsNewerRelease(manifest, base::Version(version),
++                          base::Version(chromium));
++  };
++  EXPECT_TRUE(newer("0.0.9", "159.0.2.0"));
++  EXPECT_TRUE(newer("0.0.9", "159.0.1.0"));
++  EXPECT_FALSE(newer("0.0.10", "159.0.2.0"));
++  EXPECT_FALSE(newer("0.1.0", "159.0.2.0"));
++  EXPECT_FALSE(newer("0.0.9", "160.0.0.0"));
++}
++
++}  // namespace installer
+diff --git a/chrome/installer/setup/uninstall.cc b/chrome/installer/setup/uninstall.cc
+index 765a6f1f81..c00f92308a 100644
+--- a/chrome/installer/setup/uninstall.cc
++++ b/chrome/installer/setup/uninstall.cc
+@@ -67,6 +67,7 @@
+ #include "chrome/installer/util/registry_util.h"
+ #include "chrome/installer/util/self_cleaning_temp_dir.h"
+ #include "chrome/installer/util/shell_util.h"
++#include "chrome/installer/util/staged_update.h"
+ #include "chrome/installer/util/util_constants.h"
+ #include "chrome/installer/util/work_item.h"
+ #include "chrome/windows_services/elevated_tracing_service/service_integration.h"
+@@ -372,6 +373,7 @@ InstallStatus IsChromeActiveOrUserCancelled(
+   // code is NOT one of the following:
+   // - UNINSTALL_CHROME_ALIVE - chrome.exe is currently running
+   // - UNINSTALL_USER_CANCEL - User cancelled uninstallation
++  // - NORMAL_EXIT_UPGRADE_RELAUNCHED - chrome.exe was updated and asked nothing
+   // - HUNG - chrome.exe was killed by HuntForZombieProcesses() (until we can
+   //          give this method some brains and not kill chrome.exe launched
+   //          by us, we will not uninstall if we get this return code).
+@@ -381,6 +383,7 @@ InstallStatus IsChromeActiveOrUserCancelled(
+             << exit_code;
+     if ((exit_code == CHROME_RESULT_CODE_UNINSTALL_CHROME_ALIVE) ||
+         (exit_code == CHROME_RESULT_CODE_UNINSTALL_USER_CANCEL) ||
++        (exit_code == CHROME_RESULT_CODE_NORMAL_EXIT_UPGRADE_RELAUNCHED) ||
+         (exit_code == content::RESULT_CODE_HUNG)) {
+       return installer::UNINSTALL_CANCELLED;
+     }
+@@ -994,6 +997,10 @@ InstallStatus UninstallProduct(const ModifyParams& modify_params,
+   // the browser's Clients key.
+   std::wstring distribution_data(GetDistributionData());
+ 
++  if (!installer_state.system_install()) {
++    ClearStagedUpdate();
++  }
++
+   // Remove Control Panel uninstall link.
+   DeleteRegistryKey(reg_root, install_static::GetUninstallRegistryPath(),
+                     KEY_WOW64_32KEY);
+@@ -1270,9 +1277,9 @@ bool ContinueUninstallFromCopy(const base::FilePath& setup_exe,
+   base::FilePath temp_dir;
+   std::array<wchar_t, MAX_PATH + 1> setup_volume = {};
+   std::array<wchar_t, MAX_PATH + 1> temp_volume = {};
+-  if (!base::PathService::Get(::IsUserAnAdmin() ? int{base::DIR_SYSTEM_TEMP}
+-                                                : int{base::DIR_TEMP},
+-                              &temp_dir) ||
++  if (!base::PathService::Get(
++          ::IsUserAnAdmin() ? int{base::DIR_SYSTEM_TEMP} : int{base::DIR_TEMP},
++          &temp_dir) ||
+       !::GetVolumePathNameW(setup_exe.value().c_str(), setup_volume.data(),
+                             static_cast<DWORD>(setup_volume.size())) ||
+       !::GetVolumePathNameW(temp_dir.value().c_str(), temp_volume.data(),
+diff --git a/chrome/installer/util/BUILD.gn b/chrome/installer/util/BUILD.gn
+index d0dc85a334..7d5ed59548 100644
+--- a/chrome/installer/util/BUILD.gn
++++ b/chrome/installer/util/BUILD.gn
+@@ -162,10 +162,14 @@ static_library("with_no_strings") {
+       "scoped_token_privilege.h",
+       "shell_util.cc",
+       "shell_util.h",
++      "staged_update.cc",
++      "staged_update.h",
+       "system_tracing_util.cc",
+       "system_tracing_util.h",
+       "taskbar_util.cc",
+       "taskbar_util.h",
++      "update_manifest.cc",
++      "update_manifest.h",
+     ]
+ 
+     public_deps += [
+diff --git a/chrome/installer/util/duplicate_tree_detector.cc b/chrome/installer/util/duplicate_tree_detector.cc
+index e65e861ced..ceff766aa8 100644
+--- a/chrome/installer/util/duplicate_tree_detector.cc
++++ b/chrome/installer/util/duplicate_tree_detector.cc
+@@ -37,23 +37,18 @@ bool IsIdenticalFileHierarchy(const base::FilePath& src_path,
+   }
+ 
+   if (!src_info.is_directory) {
+-    // Two files are "identical" if the file sizes are equivalent.
++    // The size is the quickest thing to compare.
+     if (src_info.size != dest_info.size) {
+       VLOG(1) << "Files differ in size: " << src_path << "(" << src_info.size
+               << ") vs " << dest_path << "(" << dest_info.size << ")";
+       return false;
+     }
+-#if !defined(OFFICIAL_BUILD)
+-    // For developer builds, also check last modification time (to make sure
+-    // version dir DLLs are replaced on over-install even if the tested change
+-    // doesn't happen to change a given DLL's size).
+-    if (src_info.last_modified != dest_info.last_modified) {
+-      VLOG(1) << "Files differ in modification time: " << src_path << "("
+-              << src_info.last_modified << ")  vs " << dest_path << "("
+-              << dest_info.last_modified << ")";
++    // Versions of QuickWeb can share a version of Chromium, and so a folder.
++    // Their files often have the same size.
++    if (!base::ContentsEqual(src_path, dest_path)) {
++      VLOG(1) << "Files differ: " << src_path << " vs " << dest_path;
+       return false;
+     }
+-#endif
+     // The files are identical.
+     return true;
+   }
+diff --git a/chrome/installer/util/staged_update.cc b/chrome/installer/util/staged_update.cc
+new file mode 100644
+index 0000000000..ab9d4fba88
+--- /dev/null
++++ b/chrome/installer/util/staged_update.cc
+@@ -0,0 +1,335 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/installer/util/staged_update.h"
++
++#include <windows.h>
++
++#include <algorithm>
++#include <array>
++#include <utility>
++
++#include "base/base_paths.h"
++#include "base/containers/span.h"
++#include "base/files/file.h"
++#include "base/files/file_util.h"
++#include "base/logging.h"
++#include "base/path_service.h"
++#include "base/process/process.h"
++#include "base/strings/strcat_win.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_number_conversions_win.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/time/time.h"
++#include "base/win/registry.h"
++#include "base/win/scoped_handle.h"
++#include "chrome/install_static/install_util.h"
++#include "crypto/hash.h"
++
++namespace installer {
++
++namespace {
++
++constexpr wchar_t kRunOnceKey[] =
++    L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
++constexpr wchar_t kRunOnceName[] = L"QuickWebUpdate";
++
++constexpr wchar_t kVersion[] = L"Version";
++constexpr wchar_t kSize[] = L"Size";
++constexpr wchar_t kSha256[] = L"SHA256";
++constexpr wchar_t kAttempts[] = L"Attempts";
++constexpr wchar_t kFailedSha256[] = L"FailedSHA256";
++constexpr wchar_t kInstaller[] = L"Installer";
++constexpr wchar_t kInstallerCreated[] = L"InstallerCreated";
++constexpr wchar_t kInstallerSeen[] = L"InstallerSeen";
++
++// A browser never waits longer than this for an installer that hangs.
++constexpr base::TimeDelta kInstallTimeout = base::Minutes(10);
++
++std::wstring GetUpdateKey() {
++  return install_static::GetRegistryPath() + L"\\Update";
++}
++
++std::wstring GetSessionKey() {
++  return GetUpdateKey() + L"\\Session";
++}
++
++std::wstring GetPendingKey() {
++  return GetUpdateKey() + L"\\Open";
++}
++
++// Opens or makes a key that Windows forgets at sign-out.
++base::win::RegKey CreateVolatileKey(const std::wstring& path) {
++  // The parent can't be volatile.
++  base::win::RegKey parent(HKEY_CURRENT_USER, GetUpdateKey().c_str(),
++                           KEY_SET_VALUE);
++  HKEY key = nullptr;
++  if (::RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr,
++                        REG_OPTION_VOLATILE, KEY_SET_VALUE | KEY_QUERY_VALUE,
++                        nullptr, &key, nullptr) != ERROR_SUCCESS) {
++    LOG(ERROR) << "Can't remember the state of the update";
++    return base::win::RegKey();
++  }
++  return base::win::RegKey(key);
++}
++
++base::win::RegKey CreateSessionKey() {
++  return CreateVolatileKey(GetSessionKey());
++}
++
++int64_t CreationTime(const base::Process& process) {
++  return process.CreationTime().ToDeltaSinceWindowsEpoch().InMicroseconds();
++}
++
++// In microseconds. Doesn't count sleep, and nobody can set this clock.
++int64_t Now() {
++  ULONGLONG time = 0;
++  ::QueryUnbiasedInterruptTime(&time);
++  return static_cast<int64_t>(time / 10);
++}
++
++}  // namespace
++
++base::Version GetInstalledQuickWebVersion() {
++  std::wstring version;
++  base::win::RegKey key(HKEY_CURRENT_USER,
++                        install_static::GetUninstallRegistryPath().c_str(),
++                        KEY_QUERY_VALUE | KEY_WOW64_32KEY);
++  if (key.Valid()) {
++    key.ReadValue(L"DisplayVersion", &version);
++  }
++  return base::Version(base::WideToUTF8(version));
++}
++
++base::FilePath GetUpdateFolder() {
++  base::FilePath folder;
++  if (!base::PathService::Get(base::DIR_LOCAL_APP_DATA, &folder)) {
++    return base::FilePath();
++  }
++  return folder.Append(L"QuickWeb").Append(L"Update");
++}
++
++base::FilePath GetStagedInstaller() {
++  const base::FilePath folder = GetUpdateFolder();
++  return folder.empty() ? folder : folder.Append(L"QuickWebSetup.exe");
++}
++
++bool IsExpectedInstaller(const base::FilePath& path,
++                         int64_t size,
++                         const std::string& sha256) {
++  base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ |
++                            base::File::FLAG_WIN_SEQUENTIAL_SCAN);
++  if (!file.IsValid() || file.GetLength() != size) {
++    return false;
++  }
++  std::array<uint8_t, crypto::hash::kSha256Size> hash;
++  return crypto::hash::HashFile(crypto::hash::kSha256, &file, hash) &&
++         base::EqualsCaseInsensitiveASCII(base::HexEncode(hash), sha256);
++}
++
++std::optional<StagedUpdate> GetStagedUpdate() {
++  base::win::RegKey key(HKEY_CURRENT_USER, GetUpdateKey().c_str(),
++                        KEY_QUERY_VALUE);
++  std::wstring version, sha256;
++  int64_t size = 0;
++  DWORD attempts = 0;
++  if (!key.Valid() || key.ReadValue(kVersion, &version) != ERROR_SUCCESS ||
++      key.ReadValue(kSha256, &sha256) != ERROR_SUCCESS ||
++      key.ReadInt64(kSize, &size) != ERROR_SUCCESS) {
++    return std::nullopt;
++  }
++  key.ReadValueDW(kAttempts, &attempts);
++  StagedUpdate update{base::Version(base::WideToUTF8(version)), size,
++                      base::WideToUTF8(sha256), static_cast<int>(attempts)};
++  return update.version.IsValid() ? std::make_optional(std::move(update))
++                                  : std::nullopt;
++}
++
++bool StageUpdate(const StagedUpdate& update) {
++  // Without this, the next browser to start would install the update.
++  SetUpdateNotInstalling();
++  base::win::RegKey key(HKEY_CURRENT_USER, GetUpdateKey().c_str(),
++                        KEY_SET_VALUE);
++  if (GetUpdateSession() != UpdateSession::kStaged || !key.Valid() ||
++      key.WriteValue(kSha256, base::UTF8ToWide(update.sha256).c_str()) !=
++          ERROR_SUCCESS ||
++      key.WriteValue(kSize, &update.size, sizeof(update.size), REG_QWORD) !=
++          ERROR_SUCCESS ||
++      key.WriteValue(kAttempts, static_cast<DWORD>(update.attempts)) !=
++          ERROR_SUCCESS ||
++      key.WriteValue(kVersion,
++                     base::UTF8ToWide(update.version.GetString()).c_str()) !=
++          ERROR_SUCCESS ||
++      !ScheduleStagedUpdate()) {
++    ClearStagedUpdate();
++    return false;
++  }
++  return true;
++}
++
++bool ScheduleStagedUpdate() {
++  const std::wstring command =
++      base::StrCat({L"\"", GetStagedInstaller().value(), L"\" --",
++                    base::ASCIIToWide(switches::kStagedUpdate)});
++  // Windows ignores longer commands.
++  constexpr size_t kMaxRunOnceLength = 260;
++  if (command.size() > kMaxRunOnceLength) {
++    LOG(ERROR) << "The path of the update is too long";
++    return false;
++  }
++  base::win::RegKey key(HKEY_CURRENT_USER, kRunOnceKey, KEY_SET_VALUE);
++  return key.Valid() &&
++         key.WriteValue(kRunOnceName, command.c_str()) == ERROR_SUCCESS;
++}
++
++void CancelStagedUpdate() {
++  base::win::RegKey run_once(HKEY_CURRENT_USER, kRunOnceKey, KEY_SET_VALUE);
++  if (run_once.Valid()) {
++    run_once.DeleteValue(kRunOnceName);
++  }
++  base::win::RegKey key(HKEY_CURRENT_USER, GetUpdateKey().c_str(),
++                        KEY_SET_VALUE);
++  if (key.Valid()) {
++    for (const wchar_t* name : {kVersion, kSize, kSha256, kAttempts}) {
++      key.DeleteValue(name);
++    }
++  }
++}
++
++void ClearStagedUpdate() {
++  CancelStagedUpdate();
++  const base::FilePath folder = GetUpdateFolder();
++  if (!folder.empty()) {
++    base::DeletePathRecursively(folder);
++  }
++}
++
++void RecordUpdateAttempt() {
++  base::win::RegKey key(HKEY_CURRENT_USER, GetUpdateKey().c_str(),
++                        KEY_SET_VALUE | KEY_QUERY_VALUE);
++  if (key.Valid()) {
++    DWORD attempts = 0;
++    key.ReadValueDW(kAttempts, &attempts);
++    key.WriteValue(kAttempts, attempts + 1);
++  }
++}
++
++void GiveUpAfterLastAttempt() {
++  const std::optional<StagedUpdate> update = GetStagedUpdate();
++  if (!update || update->attempts < kMaxUpdateAttempts) {
++    return;
++  }
++  LOG(ERROR) << "Giving up on the update to " << update->version;
++  base::win::RegKey key(HKEY_CURRENT_USER, GetUpdateKey().c_str(),
++                        KEY_SET_VALUE);
++  if (key.Valid()) {
++    key.WriteValue(kFailedSha256, base::UTF8ToWide(update->sha256).c_str());
++  }
++  ClearStagedUpdate();
++}
++
++std::string GetFailedUpdateSha256() {
++  base::win::RegKey key(HKEY_CURRENT_USER, GetUpdateKey().c_str(),
++                        KEY_QUERY_VALUE);
++  std::wstring sha256;
++  if (key.Valid()) {
++    key.ReadValue(kFailedSha256, &sha256);
++  }
++  return base::WideToUTF8(sha256);
++}
++
++UpdateSession GetUpdateSession() {
++  base::win::RegKey key(HKEY_CURRENT_USER, GetSessionKey().c_str(),
++                        KEY_QUERY_VALUE);
++  if (!key.Valid()) {
++    return UpdateSession::kNone;
++  }
++  int64_t seen = 0;
++  if (key.ReadInt64(kInstallerSeen, &seen) != ERROR_SUCCESS || seen > Now() ||
++      Now() - seen > kInstallTimeout.InMicroseconds()) {
++    return UpdateSession::kStaged;
++  }
++  if (IsSetupInstallingUpdate()) {
++    return UpdateSession::kInstalling;
++  }
++  // Until setup.exe is unpacked, only its installer runs.
++  DWORD id = 0;
++  int64_t created = 0;
++  key.ReadValueDW(kInstaller, &id);
++  key.ReadInt64(kInstallerCreated, &created);
++  const base::Process installer = base::Process::OpenWithAccess(
++      id, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE);
++  return installer.IsValid() && installer.IsRunning() &&
++                 CreationTime(installer) == created
++             ? UpdateSession::kInstalling
++             : UpdateSession::kStaged;
++}
++
++void SetUpdateInstalling(base::ProcessId id) {
++  base::win::RegKey key = CreateSessionKey();
++  if (!key.Valid()) {
++    return;
++  }
++  const base::Process installer =
++      base::Process::OpenWithAccess(id, PROCESS_QUERY_LIMITED_INFORMATION);
++  const int64_t created = installer.IsValid() ? CreationTime(installer) : 0;
++  const int64_t now = Now();
++  key.WriteValue(kInstaller, static_cast<DWORD>(id));
++  key.WriteValue(kInstallerCreated, &created, sizeof(created), REG_QWORD);
++  key.WriteValue(kInstallerSeen, &now, sizeof(now), REG_QWORD);
++}
++
++bool IsSetupInstallingUpdate() {
++  return base::win::ScopedHandle(
++             ::OpenMutexW(SYNCHRONIZE, FALSE, kStagedUpdateMutex))
++      .is_valid();
++}
++
++void SetUpdateNotInstalling() {
++  base::win::RegKey key = CreateSessionKey();
++  if (key.Valid()) {
++    key.DeleteValue(kInstallerSeen);
++  }
++}
++
++bool AddPendingOpen(const std::wstring& arguments) {
++  base::win::RegKey key = CreateVolatileKey(GetPendingKey());
++  return key.Valid() &&
++         key.WriteValue(base::NumberToWString(::GetCurrentProcessId()).c_str(),
++                        arguments.c_str()) == ERROR_SUCCESS;
++}
++
++bool RemovePendingOpen() {
++  base::win::RegKey key(HKEY_CURRENT_USER, GetPendingKey().c_str(),
++                        KEY_SET_VALUE | KEY_QUERY_VALUE);
++  const std::wstring name = base::NumberToWString(::GetCurrentProcessId());
++  return key.Valid() && key.HasValue(name.c_str()) &&
++         key.DeleteValue(name.c_str()) == ERROR_SUCCESS;
++}
++
++std::vector<std::wstring> TakePendingOpens() {
++  std::vector<std::wstring> names, result;
++  for (base::win::RegistryValueIterator it(HKEY_CURRENT_USER,
++                                           GetPendingKey().c_str());
++       it.Valid(); ++it) {
++    names.emplace_back(it.Name());
++  }
++  base::win::RegKey key(HKEY_CURRENT_USER, GetPendingKey().c_str(),
++                        KEY_SET_VALUE | KEY_QUERY_VALUE);
++  for (const std::wstring& name : names) {
++    std::wstring arguments;
++    // A browser that goes on by itself deletes its value too. Only one of the
++    // two succeeds.
++    if (key.Valid() &&
++        key.ReadValue(name.c_str(), &arguments) == ERROR_SUCCESS &&
++        key.DeleteValue(name.c_str()) == ERROR_SUCCESS &&
++        !std::ranges::contains(result, arguments)) {
++      result.push_back(std::move(arguments));
++    }
++  }
++  return result;
++}
++
++}  // namespace installer
+diff --git a/chrome/installer/util/staged_update.h b/chrome/installer/util/staged_update.h
+new file mode 100644
+index 0000000000..957268ceb6
+--- /dev/null
++++ b/chrome/installer/util/staged_update.h
+@@ -0,0 +1,115 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// An update that the browser downloaded and that is installed the next time the
++// person signs in to Windows. The browser and setup.exe share this state.
++//
++// Windows starts the downloaded installer once at sign-in (RunOnce). QuickWeb
++// itself may start at sign-in too, and its files can't be replaced while it
++// runs. A browser that starts before or during the installation therefore
++// leaves its command line here and exits, and setup opens it again afterwards.
++
++#ifndef CHROME_INSTALLER_UTIL_STAGED_UPDATE_H_
++#define CHROME_INSTALLER_UTIL_STAGED_UPDATE_H_
++
++#include <stdint.h>
++
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/process/process_handle.h"
++#include "base/version.h"
++
++namespace installer {
++
++namespace switches {
++
++// Installs the staged update. Never installs QuickWeb where it isn't already.
++inline constexpr char kStagedUpdate[] = "staged-update";
++
++// Shows the progress of the staged update, for a person who waits for it.
++inline constexpr char kStagedUpdateWindow[] = "staged-update-window";
++
++// For the setup.exe that does the work: nobody asked for it, so shortcuts that
++// were deleted stay so.
++inline constexpr char kKeepShortcuts[] = "keep-shortcuts";
++
++}  // namespace switches
++
++// Held by the setup.exe that installs the staged update.
++inline constexpr wchar_t kStagedUpdateMutex[] = L"Local\\QuickWebStagedUpdate";
++
++// An update that fails this often isn't tried again.
++inline constexpr int kMaxUpdateAttempts = 3;
++
++struct StagedUpdate {
++  base::Version version;
++  int64_t size = 0;
++  std::string sha256;  // Lowercase hexadecimal.
++  int attempts = 0;
++};
++
++// The version of QuickWeb that is installed for this person. Not valid if there
++// is none.
++base::Version GetInstalledQuickWebVersion();
++
++// The folder of the staged installer, and the installer.
++base::FilePath GetUpdateFolder();
++base::FilePath GetStagedInstaller();
++
++// Whether `file` is what the signed manifest describes. Reads the whole file.
++bool IsExpectedInstaller(const base::FilePath& file,
++                         int64_t size,
++                         const std::string& sha256);
++
++std::optional<StagedUpdate> GetStagedUpdate();
++
++// Remembers the update whose installer is at GetStagedInstaller(), and arranges
++// for it to be installed at the next sign-in.
++bool StageUpdate(const StagedUpdate& update);
++
++// Arranges for another attempt at the next sign-in.
++bool ScheduleStagedUpdate();
++
++// Forgets the staged update and deletes its files. A file that is in use stays
++// until the next call.
++void ClearStagedUpdate();
++
++// Unschedules the staged update at once. ClearStagedUpdate() deletes the files.
++void CancelStagedUpdate();
++
++// Counts an attempt, before it starts: the installer may not survive it.
++void RecordUpdateAttempt();
++
++// Clears the update and remembers its hash if that was the last attempt.
++void GiveUpAfterLastAttempt();
++
++// The hash of the last installer that didn't work, or an empty string.
++std::string GetFailedUpdateSha256();
++
++// What happens to the staged update in this sign-in session. Windows forgets
++// this state when the person signs out.
++enum class UpdateSession {
++  kNone,        // Nothing yet: the update is due if it was staged before.
++  kStaged,      // It was staged or tried in this session: wait for the next.
++  kInstalling,  // Its installer is running.
++};
++UpdateSession GetUpdateSession();
++void SetUpdateInstalling(base::ProcessId installer);
++void SetUpdateNotInstalling();
++// Whether setup.exe is at it, rather than the installer that unpacks it.
++bool IsSetupInstallingUpdate();
++
++// Command lines (without the program) to open the browser with afterwards.
++bool AddPendingOpen(const std::wstring& arguments);
++// Removes the one that this process added. Returns false if setup has taken it.
++bool RemovePendingOpen();
++// Takes them all, without duplicates: people click again when nothing happens.
++std::vector<std::wstring> TakePendingOpens();
++
++}  // namespace installer
++
++#endif  // CHROME_INSTALLER_UTIL_STAGED_UPDATE_H_
+diff --git a/chrome/installer/util/update_manifest.cc b/chrome/installer/util/update_manifest.cc
+new file mode 100644
+index 0000000000..6921fc5315
+--- /dev/null
++++ b/chrome/installer/util/update_manifest.cc
+@@ -0,0 +1,98 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/installer/util/update_manifest.h"
++
++#include <algorithm>
++#include <utility>
++#include <vector>
++
++#include "base/base64.h"
++#include "base/json/json_reader.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "base/values.h"
++#include "crypto/keypair.h"
++#include "crypto/sign.h"
++
++namespace installer {
++
++namespace {
++
++// Keeps a signature from being valid for anything else the key may sign.
++constexpr std::string_view kSignedPrefix = "QuickWeb update\n";
++
++constexpr int64_t kMaxInstallerSize = int64_t{1} << 30;
++
++}  // namespace
++
++const std::array<uint8_t, 32> kUpdatePublicKey = {
++    0xbe, 0x5e, 0xd2, 0xbe, 0xd3, 0x4b, 0xd0, 0x48, 0x68, 0xba, 0x65,
++    0xc3, 0x13, 0x0d, 0xc4, 0x31, 0x4c, 0xa9, 0x87, 0x0d, 0xbd, 0x0a,
++    0x6e, 0x52, 0x6e, 0x81, 0xa1, 0x3d, 0x78, 0x25, 0x78, 0xe1};
++
++UpdateManifest::UpdateManifest() = default;
++UpdateManifest::UpdateManifest(const UpdateManifest&) = default;
++UpdateManifest& UpdateManifest::operator=(const UpdateManifest&) = default;
++UpdateManifest::~UpdateManifest() = default;
++
++std::optional<UpdateManifest> ReadUpdateManifest(
++    std::string_view text,
++    base::span<const uint8_t, 32> public_key) {
++  const auto parts = base::SplitStringOnce(text, '\n');
++  if (!parts) {
++    return std::nullopt;
++  }
++  const auto [signature_text, json] = *parts;
++  const std::optional<std::vector<uint8_t>> signature = base::Base64Decode(
++      base::TrimWhitespaceASCII(signature_text, base::TRIM_ALL));
++  if (!signature ||
++      !crypto::sign::Verify(
++          crypto::sign::ED25519,
++          crypto::keypair::PublicKey::FromEd25519PublicKey(public_key),
++          base::as_byte_span(base::StrCat({kSignedPrefix, json})),
++          *signature)) {
++    return std::nullopt;
++  }
++
++  const std::optional<base::DictValue> dict =
++      base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
++  if (!dict) {
++    return std::nullopt;
++  }
++  const std::string* version = dict->FindString("version");
++  const std::string* chromium = dict->FindString("chromium");
++  const std::string* url = dict->FindString("url");
++  const std::string* sha256 = dict->FindString("sha256");
++  const std::optional<double> size = dict->FindDouble("size");
++  if (!version || !chromium || !url || !sha256 || !size) {
++    return std::nullopt;
++  }
++  UpdateManifest manifest;
++  manifest.version = base::Version(*version);
++  manifest.chromium_version = base::Version(*chromium);
++  manifest.url = *url;
++  manifest.sha256 = *sha256;
++  if (!manifest.version.IsValid() || !manifest.chromium_version.IsValid() ||
++      !manifest.url.starts_with("https://") || sha256->size() != 64 ||
++      !std::ranges::all_of(*sha256, base::IsHexDigit<char>) || *size < 1 ||
++      *size > kMaxInstallerSize) {
++    return std::nullopt;
++  }
++  manifest.size = static_cast<int64_t>(*size);
++  return manifest;
++}
++
++bool IsNewerRelease(const UpdateManifest& manifest,
++                    const base::Version& version,
++                    const base::Version& chromium_version) {
++  // setup.exe refuses to go back to an older Chromium.
++  return version.IsValid() && chromium_version.IsValid() &&
++         manifest.version > version &&
++         manifest.chromium_version >= chromium_version;
++}
++
++}  // namespace installer
+diff --git a/chrome/installer/util/update_manifest.h b/chrome/installer/util/update_manifest.h
+new file mode 100644
+index 0000000000..ee738cee56
+--- /dev/null
++++ b/chrome/installer/util/update_manifest.h
+@@ -0,0 +1,50 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_INSTALLER_UTIL_UPDATE_MANIFEST_H_
++#define CHROME_INSTALLER_UTIL_UPDATE_MANIFEST_H_
++
++#include <stdint.h>
++
++#include <array>
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/containers/span.h"
++#include "base/version.h"
++
++namespace installer {
++
++// Describes the latest release of QuickWeb. release.mjs writes and signs it.
++struct UpdateManifest {
++  UpdateManifest();
++  UpdateManifest(const UpdateManifest&);
++  UpdateManifest& operator=(const UpdateManifest&);
++  ~UpdateManifest();
++
++  base::Version version;           // Of QuickWeb.
++  base::Version chromium_version;  // That it's based on.
++  std::string url;                 // Of the installer; always https.
++  int64_t size = 0;
++  std::string sha256;
++};
++
++// The key whose private half signs the releases.
++extern const std::array<uint8_t, 32> kUpdatePublicKey;
++
++// Reads a manifest: a line with the base64 of an Ed25519 signature, and then
++// the JSON it's for. Returns nothing unless `public_key` signed it.
++std::optional<UpdateManifest> ReadUpdateManifest(
++    std::string_view text,
++    base::span<const uint8_t, 32> public_key);
++
++// Whether to go from the running version to `manifest`. Never goes back.
++bool IsNewerRelease(const UpdateManifest& manifest,
++                    const base::Version& version,
++                    const base::Version& chromium_version);
++
++}  // namespace installer
++
++#endif  // CHROME_INSTALLER_UTIL_UPDATE_MANIFEST_H_

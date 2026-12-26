@@ -14,7 +14,7 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 - **Active tab limit.** At most 5 tabs stay loaded; the least recently used ones become inactive and reload when you return to them. Change it in Settings > Performance > Memory. A dotted ring around the icon marks a tab that is inactive, and a small lightning bolt marks one that you chose to keep always active.
 - **Minimized windows use less memory.** After 30 seconds, only the current tab and tabs playing music or video stay active, besides those that are pinned, kept always active or have unsaved input. The graphics process also releases its caches when no page can be seen. Settings > Performance > Memory can turn off the first part.
 - **Hidden tabs keep fewer pages.** The back button shows recent pages at once because they stay in memory. A minute after you leave a tab, it keeps only the last one; the others load again when you go back to them. In a test with 5 large pages, that took the memory from 406 to 172 MB.
-- **Inactive tabs come back faster.** A tab starts to load when the mouse rests on it. This follows Settings > Performance > Speed > Preload pages, and stops in Energy Saver.
+- **Inactive tabs come back faster.** A tab starts to load when the mouse rests on it, unless you made it inactive yourself. This follows Settings > Performance > Speed > Preload pages, and stops in Energy Saver.
 - **Ads and trackers are blocked,** using [EasyList and EasyPrivacy](https://easylist.to/). An icon in the address bar shows when something was blocked and can allow it on that site; Settings > Privacy and security > Site settings has the general switch. The lists come with each QuickWeb version. Ads inside a video stream, such as YouTube's, aren't blocked, and some pages show an empty space where an ad was.
 - **Tab islands.** A page and the tabs opened from its links are grouped automatically, and a click on the line in front of the group folds it up. A folded group shows how many tabs it has. Closing all but one of the tabs ends the group; giving it a name keeps it, even after you close it. Settings > Appearance can turn this off. Incognito windows don't do it.
 - **Tab menu.** Right-click a tab to keep it always active, or to make it inactive now.
@@ -72,7 +72,9 @@ This only helps when the server limits each connection. If one connection alread
 
 Download `QuickWebSetup.exe` from the [latest release](https://github.com/Hugodonotexit/QuickWeb/releases/latest) and run it. You can pick the folder and leave out the desktop shortcut. It needs 64-bit Windows 10 or later and installs for your account only, without administrator rights. The installer isn't signed, so Windows may warn about it: choose "More info", then "Run anyway".
 
-To update, run a newer one: it stays in the same folder, keeps your bookmarks and settings, and brings your tabs back if it had to close QuickWeb. Scripts can use `QuickWebSetup.exe --silent`, with `--install-dir="D:\Apps\QuickWeb"` and `--no-desktop-shortcut` if needed.
+QuickWeb updates itself from version 0.0.2 on. It looks for a new release about once a day, downloads it in the background, checks its signature, and installs it the next time you sign in to Windows. Turn this off in Settings > About QuickWeb. It asks GitHub for the release and sends nothing about you.
+
+You can also update by running a newer installer: it stays in the same folder, keeps your bookmarks and settings, and brings your tabs back if it had to close QuickWeb. Scripts can use `QuickWebSetup.exe --silent`, with `--install-dir="D:\Apps\QuickWeb"` and `--no-desktop-shortcut` if needed.
 
 ## Build
 
@@ -85,7 +87,9 @@ build.cmd
 
 The path to this folder must not contain spaces. Set `vs2026_install` first if Visual Studio isn't in its default location. The browser is `chromium\src\out\Baseline\quickweb.exe`. `progress.cmd` shows how far a build is.
 
-`installer.cmd` then makes `QuickWebSetup.exe`, which installs QuickWeb for the current Windows user. It isn't signed, so Windows may warn about an unknown publisher. To update, run a newer one; to remove QuickWeb, use Windows Settings.
+`installer.cmd` then makes `QuickWebSetup.exe`, which installs QuickWeb for the current Windows user. It isn't signed, so Windows may warn about an unknown publisher. To remove QuickWeb, use Windows Settings.
+
+To publish a release, raise `QUICKWEB_VERSION` in `chrome/app/theme/chromium/BRANDING`, run `installer.cmd` and `node release.mjs`, and upload `QuickWebSetup.exe` and `quickweb-update.txt` to the GitHub release `v<version>`. `release.mjs` signs the update with a key that is kept outside this repository; installed copies refuse anything else. A fork needs its own key (`node release.mjs --new-key`) and its own address in `quickweb_update_service.cc`.
 
 `build.cmd Baseline 8` limits the build to 8 parallel jobs. Allow about 1 GB of memory for each.
 
@@ -106,6 +110,7 @@ node ads_test.mjs
 node islands_test.mjs
 node minimize_test.mjs
 node hover_test.mjs
+node inactive_test.mjs
 node background_memory.mjs
 node gpu_memory.mjs
 node install_test.mjs
@@ -125,7 +130,7 @@ The HTTP/3 downloads need Python with `aioquic`, given as `PYTHON=path\to\python
 
 ## Security
 
-QuickWeb doesn't update itself. `update.cmd` brings in Google's security fixes for Chromium 159, then rebuilds and tests the browser; `update.cmd check` only looks for them. Google stops fixing version 159 once version 160 replaces it. From then on, each fix has to be brought over by hand until QuickWeb moves to a newer base, so don't rely on QuickWeb for sensitive accounts.
+`update.cmd` brings in Google's security fixes for Chromium 159, then rebuilds and tests the browser; `update.cmd check` only looks for them. Google stops fixing version 159 once version 160 replaces it. From then on, each fix has to be brought over by hand until QuickWeb moves to a newer base, so don't rely on QuickWeb for sensitive accounts.
 
 ## License
 

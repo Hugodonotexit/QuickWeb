@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:19:16 +1030
+Subject: [PATCH] Keep a tab inactive under the mouse if it was made inactive
+ by hand
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../hovercard/tab_hover_card_controller.cc     | 18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
+index 3c699a67db..8886c54c3b 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
++++ b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
+@@ -17,6 +17,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/performance_manager/policies/active_tab_limit_policy.h"
++#include "chrome/browser/performance_manager/public/user_tuning/user_performance_tuning_manager.h"
+ #include "chrome/browser/preloading/preloading_prefs.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -392,8 +393,7 @@ void TabHoverCardController::PreloadTabSoon(
+   }
+ }
+ 
+-void TabHoverCardController::PreloadTab(
+-    base::WeakPtr<tabs::TabInterface> tab) {
++void TabHoverCardController::PreloadTab(base::WeakPtr<tabs::TabInterface> tab) {
+   if (!tab || tab->IsActivated() || !tab->GetContents() ||
+       tab->GetContents()->IsLoading()) {
+     return;
+@@ -405,13 +405,23 @@ void TabHoverCardController::PreloadTab(
+   if (!is_discarded && !controller.NeedsReload()) {
+     return;
+   }
++  // The mouse is still over a tab that was just made inactive from its menu. A
++  // tab that someone made inactive stays so until it's opened.
++  using PreDiscardResourceUsage = performance_manager::user_tuning::
++      UserPerformanceTuningManager::PreDiscardResourceUsage;
++  if (const auto* usage =
++          PreDiscardResourceUsage::FromWebContents(tab->GetContents());
++      is_discarded && usage &&
++      usage->discard_reason() == mojom::LifecycleUnitDiscardReason::EXTERNAL) {
++    return;
++  }
+   // Follows the "Preload pages" setting, and Battery Saver.
+   if (prefetch::IsSomePreloadingEnabled(*tab->GetProfile()->GetPrefs()) !=
+       content::PreloadingEligibility::kEligible) {
+     return;
+   }
+-  if (auto* policy = performance_manager::policies::ActiveTabLimitPolicy::
+-          GetInstance()) {
++  if (auto* policy =
++          performance_manager::policies::ActiveTabLimitPolicy::GetInstance()) {
+     policy->WillPreloadTab();
+   }
+   if (is_discarded) {
