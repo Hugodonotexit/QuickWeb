@@ -1,0 +1,50 @@
+<!DOCTYPE html><meta charset=utf-8><title>micro</title><body><div id=root></div><script>
+// Things real pages do that Speedometer hardly covers. Each case returns the milliseconds of one round. See micro.mjs.
+const root = document.getElementById('root'), layout = () => document.body.offsetHeight;
+const clean = () => { root.textContent = ''; document.adoptedStyleSheets = []; for (const s of document.querySelectorAll('style')) s.remove(); layout(); };
+const time = f => { layout(); const t = performance.now(); f(); layout(); return performance.now() - t; };
+const props = i => `color:rgb(${i % 256},${i % 101},9);padding:${i % 7}px ${i % 5}px;margin:0 ${i % 3}px;border:1px solid #${(i % 900) + 100};font-size:${10 + i % 9}px;line-height:1.4;display:flex;background:linear-gradient(red,blue)`;
+let serial = 0;
+const CASES = {
+  insertRule() { // CSS-in-JS: every new component adds a rule, then its elements are created
+    clean(); const st = document.createElement('style'); document.head.append(st); for (let i = 0; i < 300; i++) st.sheet.insertRule(`.c${i}{${props(i)}}`, i);
+    const html = Array.from({length: 600}, (_, i) => `<div class="c${i % 300}"><span class="c${(i * 7) % 300}">a</span></div>`).join('');
+    return time(() => { for (let r = 0; r < 20; r++) { st.sheet.insertRule(`.n${++serial}{color:red}`, st.sheet.cssRules.length); root.innerHTML = html; layout(); } });
+  },
+  appendStyles() { // <style> elements arriving one by one
+    clean(); root.innerHTML = '<p>text</p>'.repeat(50);
+    return time(() => { for (let i = 0; i < 300; i++) { const s = document.createElement('style'); let t = ''; for (let k = 0; k < 20; k++) t += `.a${i}_${k} .b${k}:hover>.c${i}{${props(k)}}`; s.textContent = t; document.head.append(s); layout(); } });
+  },
+  components() { // web components that share a sheet, added one by one
+    clean(); const big = new CSSStyleSheet; let t = ''; for (let k = 0; k < 400; k++) t += `.p${k} .q${k}:hover{${props(k)}}`; big.replaceSync(t); document.adoptedStyleSheets = [big]; const s = new CSSStyleSheet; s.replaceSync(':host{display:block}.x{color:red}.x:hover .y{color:blue}');
+    return time(() => { for (let i = 0; i < 400; i++) { const h = document.createElement('div'), r = h.attachShadow({mode: 'open'}); r.adoptedStyleSheets = [s]; r.innerHTML = '<div class=x><span class=y>a</span></div>'; root.append(h); layout(); } });
+  },
+  inlineCss() { // a page with a lot of inlined CSS of which little is used
+    clean(); let ms = 0; root.innerHTML = '<p class=u1>a</p>';
+    for (let r = 0; r < 10; r++) { let t = ''; for (let k = 0; k < 3000; k++) t += `.u${k}_${serial}{${props(k)}}`; serial++; const s = document.createElement('style'); s.textContent = t; ms += time(() => document.head.append(s)); s.remove(); } return ms;
+  },
+  innerHTML() { // the tags blogs and shops use
+    clean(); const h = '<section><header><h2>Title</h2><em>by</em> <small>me</small></header><article><h3>a</h3><p>Some <u>text</u> <code>x</code></p></article></section>', d = document.createElement('div');
+    return time(() => { for (let i = 0; i < 20000; i++) d.innerHTML = h; });
+  },
+  template() { const h = '<div class="a b"><span>text</span><button>ok</button></div>', t = document.createElement('template'); return time(() => { for (let i = 0; i < 40000; i++) t.innerHTML = h; }); },
+  readLayout() { clean(); root.innerHTML = '<div>a</div>'; const e = root.firstChild; let x = 0; return time(() => { for (let i = 0; i < 400000; i++) x += e.offsetWidth; }); },
+  restyle() { // class changes in a big tree
+    clean(); const st = document.createElement('style'); let t = ''; for (let i = 0; i < 1500; i++) t += `.m${i} .k${i % 60}{${props(i)}}`; st.textContent = t; document.head.append(st);
+    root.innerHTML = Array.from({length: 200}, (_, i) => `<div class="m${i}">${`<p class="k${i % 60}"><b>x</b> some words</p>`.repeat(15)}</div>`).join('');
+    return time(() => { for (let r = 1; r < 25; r++) { [...root.children].forEach((e, i) => e.className = `m${(i + r) % 1500}`); layout(); } });
+  },
+  animations() { // animated elements on a site with a big set of CSS variables, like GitHub
+    clean(); try { CSS.registerProperty({name: '--reg', syntax: '<length>', inherits: false, initialValue: '0px'}); } catch {} const st = document.createElement('style'); st.textContent = `:root{${Array.from({length: 2000}, (_, i) => `--v${i}:${i}px`).join(';')}}@keyframes f{from{opacity:.2}to{opacity:.9}}.z{animation:f 9s infinite}`; document.head.append(st);
+    const h = Array.from({length: 100}, (_, i) => `<i class=z style="--w:${i}">a</i>`).join(''); return time(() => { for (let r = 0; r < 5; r++) { root.innerHTML = h; layout(); } });
+  },
+  layers() { // many composited layers next to each other; includes waiting for the frames
+    clean(); root.innerHTML = Array.from({length: 400}, (_, i) => `<div style="position:absolute;overflow:hidden;width:20px;height:12px;left:${(i % 40) * 30}px;top:${(i / 40 | 0) * 20}px"><b style="will-change:transform;position:absolute;left:3px">x</b><i style="position:absolute;left:12px">y</i></div>`).join(''); layout();
+    const e = root.firstChild; let ms = 0, n = 0; return new Promise(done => { const step = () => { e.style.overflow = n % 2 ? 'hidden' : 'visible'; const t = performance.now(), c = new MessageChannel; c.port1.onmessage = () => { ms += performance.now() - t; ++n < 20 ? requestAnimationFrame(step) : done(ms); }; c.port2.postMessage(0); }; requestAnimationFrame(step); });
+  },
+  garbage() { // a web app that makes many short-lived objects
+    const keep = []; return time(() => { for (let i = 0; i < 3e6; i++) { const o = {i, a: [i, i + 1], s: `k${i & 1023}`}; if (!(i & 63)) keep[(i >> 6) & 8191] = o; } });
+  },
+};
+async function run(rounds, only) { const out = {}; for (const [n, f] of Object.entries(CASES)) { if (only.length && !only.includes(n)) continue; await f(); const v = []; for (let i = 0; i < rounds; i++) { await new Promise(r => setTimeout(r, 30)); v.push(await f()); } v.sort((a, b) => a - b); out[n] = +v[v.length >> 1].toFixed(2); } return out; }
+</script>

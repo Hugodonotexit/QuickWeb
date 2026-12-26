@@ -1,0 +1,609 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 02:25:20 +1030
+Subject: [PATCH] Do less work when a page adds styles
+
+Three things made pages slow that add their styles one by one:
+
+- Every new style sheet collected the rule features of all style sheets
+  again. Merge only those of the new ones. If another document of the
+  process loaded more default style sheets, collect everything as before.
+- insertRule() and deleteRule() emptied the matched properties cache. Its
+  key is the matched properties, so for a plain style rule it stays right,
+  as it does when a <style> element is added.
+- Rules in <style> elements were parsed completely even if they never
+  match. Parse them when needed, like those of linked style sheets.
+
+A rule that a script deleted from its style sheet can outlive the sheet
+before it is parsed. That crashed, for linked style sheets before too.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../core/css/css_default_style_sheets.cc      |   5 +
+ .../core/css/css_default_style_sheets.h       |   7 +
+ .../renderer/core/css/css_global_rule_set.cc  |  20 +++
+ .../renderer/core/css/css_global_rule_set.h   |  13 +-
+ .../renderer/core/css/css_style_sheet.cc      |  25 ++-
+ .../blink/renderer/core/css/css_style_sheet.h |  13 +-
+ .../renderer/core/css/css_style_sheet_test.cc |  17 ++
+ .../core/css/parser/css_lazy_parsing_state.cc |   6 +-
+ .../core/css/parser/css_lazy_parsing_state.h  |   8 +-
+ .../blink/renderer/core/css/style_engine.cc   |  13 +-
+ .../renderer/core/css/style_engine_test.cc    | 155 ++++++++++++++++++
+ .../platform/runtime_enabled_features.json5   |   1 +
+ 12 files changed, 271 insertions(+), 12 deletions(-)
+
+diff --git a/third_party/blink/renderer/core/css/css_default_style_sheets.cc b/third_party/blink/renderer/core/css/css_default_style_sheets.cc
+index 0577d7af10..79b617d86b 100644
+--- a/third_party/blink/renderer/core/css/css_default_style_sheets.cc
++++ b/third_party/blink/renderer/core/css/css_default_style_sheets.cc
+@@ -149,6 +149,7 @@ void CSSDefaultStyleSheets::ResetTextTrackStyleSheet() {
+   }
+ 
+   text_track_style_sheet_.Clear();
++  ++features_generation_;
+ 
+   // Recreate the default_media_controls_style_, and
+   // default_forced_colors_media_controls_style_ RuleSets to remove the old
+@@ -270,6 +271,7 @@ void CSSDefaultStyleSheets::VerifyUniversalRuleCount() {
+ 
+ void CSSDefaultStyleSheets::InitializeDefaultStyles() {
+   // This must be called only from constructor / PrepareForLeakDetection.
++  ++features_generation_;
+   default_html_style_ = MakeGarbageCollected<RuleSet>();
+   default_mathml_style_ = MakeGarbageCollected<RuleSet>();
+   default_svg_style_ = MakeGarbageCollected<RuleSet>();
+@@ -332,6 +334,7 @@ static void AddTextTrackCSSProperties(StringBuilder* builder,
+ void CSSDefaultStyleSheets::AddRulesToDefaultStyleSheets(
+     StyleSheetContents* rules,
+     NamespaceType type) {
++  ++features_generation_;
+   switch (type) {
+     case NamespaceType::kHTML:
+       default_html_style_->AddRulesFromSheet(rules, ScreenEval(),
+@@ -608,6 +611,7 @@ void CSSDefaultStyleSheets::EnsureDefaultStyleSheetForFullscreen(
+       StrCat({UncompressResourceAsASCIIString(IDR_UASTYLE_FULLSCREEN_CSS),
+               LayoutTheme::GetTheme().ExtraFullscreenStyleSheet()});
+   fullscreen_style_sheet_ = ParseUASheet(fullscreen_rules);
++  ++features_generation_;
+ 
+   default_fullscreen_style_->AddRulesFromSheet(
+       fullscreen_style_sheet_,
+@@ -627,6 +631,7 @@ void CSSDefaultStyleSheets::RebuildFullscreenRuleSetIfMediaQueriesChanged(
+     return;
+   }
+ 
++  ++features_generation_;
+   default_fullscreen_style_ = MakeGarbageCollected<RuleSet>();
+   default_fullscreen_style_->AddRulesFromSheet(
+       fullscreen_style_sheet_,
+diff --git a/third_party/blink/renderer/core/css/css_default_style_sheets.h b/third_party/blink/renderer/core/css/css_default_style_sheets.h
+index 43a09db6be..60df0b338b 100644
+--- a/third_party/blink/renderer/core/css/css_default_style_sheets.h
++++ b/third_party/blink/renderer/core/css/css_default_style_sheets.h
+@@ -134,6 +134,11 @@ class CSSDefaultStyleSheets final
+ 
+   void CollectFeaturesTo(const Document&, RuleFeatureSet&);
+ 
++  // Changes whenever CollectFeaturesTo() may have a different result than
++  // before. The default style sheets are shared by all documents of the
++  // process, and some are only loaded when a document needs them.
++  uint64_t FeaturesGeneration() const { return features_generation_; }
++
+   void ForEachRuleFeatureSet(
+       const Document& document,
+       bool call_for_each_stylesheet,
+@@ -171,6 +176,8 @@ class CSSDefaultStyleSheets final
+   void AddRulesToDefaultStyleSheets(StyleSheetContents* rules,
+                                     NamespaceType type);
+ 
++  uint64_t features_generation_ = 0;
++
+   Member<RuleSet> default_html_style_;
+   Member<RuleSet> default_mathml_style_;
+   Member<RuleSet> default_svg_style_;
+diff --git a/third_party/blink/renderer/core/css/css_global_rule_set.cc b/third_party/blink/renderer/core/css/css_global_rule_set.cc
+index a42f9cf68b..be7eddd4e5 100644
+--- a/third_party/blink/renderer/core/css/css_global_rule_set.cc
++++ b/third_party/blink/renderer/core/css/css_global_rule_set.cc
+@@ -65,6 +65,7 @@ void CSSGlobalRuleSet::Update(Document& document) {
+ 
+   is_dirty_ = false;
+   features_.Clear();
++  added_rule_sets_.clear();
+ 
+   CSSDefaultStyleSheets& default_style_sheets =
+       CSSDefaultStyleSheets::Instance();
+@@ -72,6 +73,7 @@ void CSSGlobalRuleSet::Update(Document& document) {
+   has_fullscreen_ua_style_ = default_style_sheets.FullscreenStyleSheet();
+ 
+   default_style_sheets.CollectFeaturesTo(document, features_);
++  default_features_generation_ = default_style_sheets.FeaturesGeneration();
+ 
+   if (watched_selectors_rule_set_) {
+     features_.Merge(watched_selectors_rule_set_->Features());
+@@ -84,8 +86,25 @@ void CSSGlobalRuleSet::Update(Document& document) {
+   document.GetStyleEngine().CollectFeaturesTo(features_);
+ }
+ 
++void CSSGlobalRuleSet::MergeAddedRuleSet(const RuleSet& rule_set) {
++  if (is_dirty_) {
++    // Update() will collect everything anyway.
++    return;
++  }
++  if (default_features_generation_ !=
++      CSSDefaultStyleSheets::Instance().FeaturesGeneration()) {
++    // Another document loaded more default style sheets.
++    MarkDirty();
++    return;
++  }
++  if (added_rule_sets_.insert(&rule_set).is_new_entry) {
++    features_.Merge(rule_set.Features());
++  }
++}
++
+ void CSSGlobalRuleSet::Dispose() {
+   features_.Clear();
++  added_rule_sets_.clear();
+   watched_selectors_rule_set_ = nullptr;
+   document_rules_selectors_rule_set_ = nullptr;
+   has_fullscreen_ua_style_ = false;
+@@ -95,6 +114,7 @@ void CSSGlobalRuleSet::Dispose() {
+ void CSSGlobalRuleSet::Trace(Visitor* visitor) const {
+   visitor->Trace(watched_selectors_rule_set_);
+   visitor->Trace(document_rules_selectors_rule_set_);
++  visitor->Trace(added_rule_sets_);
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/css/css_global_rule_set.h b/third_party/blink/renderer/core/css/css_global_rule_set.h
+index 70b8538e73..aeda6d3a40 100644
+--- a/third_party/blink/renderer/core/css/css_global_rule_set.h
++++ b/third_party/blink/renderer/core/css/css_global_rule_set.h
+@@ -6,11 +6,12 @@
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_CSS_CSS_GLOBAL_RULE_SET_H_
+ 
+ #include "third_party/blink/renderer/core/css/rule_feature_set.h"
++#include "third_party/blink/renderer/core/css/rule_set.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+ 
+ namespace blink {
+ 
+ class Document;
+-class RuleSet;
+ 
+ // A per Document collection of CSS metadata used for style matching and
+ // invalidation. The data is aggregated from author rulesets from all TreeScopes
+@@ -31,6 +32,9 @@ class CSSGlobalRuleSet final : public GarbageCollected<CSSGlobalRuleSet> {
+   void InitWatchedSelectorsRuleSet(Document&);
+   void UpdateDocumentRulesSelectorsRuleSet(Document&);
+   void MarkDirty() { is_dirty_ = true; }
++  // Adds the features of rule sets that became active in addition to the
++  // present ones, instead of collecting the features of all of them again.
++  void MergeAddedRuleSet(const RuleSet&);
+   bool IsDirty() const { return is_dirty_; }
+   void Update(Document&);
+ 
+@@ -57,6 +61,13 @@ class CSSGlobalRuleSet final : public GarbageCollected<CSSGlobalRuleSet> {
+   // rules.
+   Member<RuleSet> document_rules_selectors_rule_set_;
+ 
++  // Merged by MergeAddedRuleSet() since the last Update(). Many shadow trees
++  // often share a style sheet, which needs to be merged only once.
++  HeapHashSet<WeakMember<const RuleSet>> added_rule_sets_;
++
++  // CSSDefaultStyleSheets::FeaturesGeneration() at the last Update().
++  uint64_t default_features_generation_ = 0;
++
+   bool has_fullscreen_ua_style_ = false;
+   bool is_dirty_ = true;
+ };
+diff --git a/third_party/blink/renderer/core/css/css_style_sheet.cc b/third_party/blink/renderer/core/css/css_style_sheet.cc
+index 721363e36b..eb9130acec 100644
+--- a/third_party/blink/renderer/core/css/css_style_sheet.cc
++++ b/third_party/blink/renderer/core/css/css_style_sheet.cc
+@@ -61,6 +61,16 @@
+ 
+ namespace blink {
+ 
++namespace {
++
++bool IsPlainStyleRule(const StyleRuleBase& rule) {
++  const auto* style_rule = DynamicTo<StyleRule>(rule);
++  return style_rule &&
++         (!style_rule->ChildRules() || style_rule->ChildRules()->empty());
++}
++
++}  // namespace
++
+ class StyleSheetCSSRuleList final : public CSSRuleList {
+  public:
+   StyleSheetCSSRuleList(CSSStyleSheet* sheet) : style_sheet_(sheet) {}
+@@ -251,7 +261,8 @@ void CSSStyleSheet::WillMutateRules() {
+ }
+ 
+ void CSSStyleSheet::DidMutate(Mutation mutation) {
+-  if (mutation == Mutation::kRules) {
++  if (mutation == Mutation::kRules ||
++      mutation == Mutation::kStyleRuleAddedOrRemoved) {
+     DCHECK(contents_->IsMutable());
+     DCHECK_LE(contents_->ClientSize(), 1u);
+   }
+@@ -281,6 +292,11 @@ void CSSStyleSheet::DidMutate(Mutation mutation) {
+       document->GetStyleResolver().InvalidateMatchedPropertiesCache();
+     }
+     probe::DidMutateStyleSheet(document, this);
++  } else if (mutation == Mutation::kStyleRuleAddedOrRemoved) {
++    // The matched properties cache is keyed by the properties that matched, so
++    // it stays correct when an element matches other rules than before, just as
++    // when a new <style> element is added.
++    probe::DidMutateStyleSheet(document, this);
+   }
+ }
+ 
+@@ -481,6 +497,9 @@ unsigned CSSStyleSheet::insertRule(const String& rule_string,
+     }
+     return 0;
+   }
++  if (IsPlainStyleRule(*rule)) {
++    mutation_scope.SetOnlyAddsOrRemovesStyleRule();
++  }
+   if (!child_rule_cssom_wrappers_.empty()) {
+     child_rule_cssom_wrappers_.insert(index, Member<CSSRule>(nullptr));
+   }
+@@ -514,6 +533,7 @@ void CSSStyleSheet::deleteRule(unsigned index,
+   }
+ 
+   RuleMutationScope mutation_scope(this);
++  const bool is_plain_style_rule = IsPlainStyleRule(*contents_->RuleAt(index));
+ 
+   bool success = contents_->WrapperDeleteRule(index);
+   if (!success) {
+@@ -521,6 +541,9 @@ void CSSStyleSheet::deleteRule(unsigned index,
+                                       "Failed to delete rule");
+     return;
+   }
++  if (is_plain_style_rule) {
++    mutation_scope.SetOnlyAddsOrRemovesStyleRule();
++  }
+ 
+   if (!child_rule_cssom_wrappers_.empty()) {
+     if (child_rule_cssom_wrappers_[index]) {
+diff --git a/third_party/blink/renderer/core/css/css_style_sheet.h b/third_party/blink/renderer/core/css/css_style_sheet.h
+index b4eae7a3d8..4df9084a84 100644
+--- a/third_party/blink/renderer/core/css/css_style_sheet.h
++++ b/third_party/blink/renderer/core/css/css_style_sheet.h
+@@ -214,8 +214,15 @@ class CORE_EXPORT CSSStyleSheet final : public StyleSheet,
+     RuleMutationScope& operator=(const RuleMutationScope&) = delete;
+     ~RuleMutationScope();
+ 
++    // The only change is that a plain style rule was added or removed. No
++    // existing rule was edited.
++    void SetOnlyAddsOrRemovesStyleRule() {
++      only_adds_or_removes_style_rule_ = true;
++    }
++
+    private:
+     CSSStyleSheet* style_sheet_;
++    bool only_adds_or_removes_style_rule_ = false;
+   };
+ 
+   void WillMutateRules();
+@@ -225,6 +232,8 @@ class CORE_EXPORT CSSStyleSheet final : public StyleSheet,
+     kSheet,
+     // Rules in the CSSStyleSheet changed.
+     kRules,
++    // A plain style rule was added or removed, and nothing else changed.
++    kStyleRuleAddedOrRemoved,
+     // StyleSheetContents changed.
+     kContents,
+   };
+@@ -354,7 +363,9 @@ inline CSSStyleSheet::RuleMutationScope::RuleMutationScope(CSSRule* rule)
+ 
+ inline CSSStyleSheet::RuleMutationScope::~RuleMutationScope() {
+   if (style_sheet_) {
+-    style_sheet_->DidMutate(Mutation::kRules);
++    style_sheet_->DidMutate(only_adds_or_removes_style_rule_
++                                ? Mutation::kStyleRuleAddedOrRemoved
++                                : Mutation::kRules);
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/css/css_style_sheet_test.cc b/third_party/blink/renderer/core/css/css_style_sheet_test.cc
+index 8414858d5e..625628a5c0 100644
+--- a/third_party/blink/renderer/core/css/css_style_sheet_test.cc
++++ b/third_party/blink/renderer/core/css/css_style_sheet_test.cc
+@@ -86,6 +86,23 @@ TEST_F(CSSStyleSheetTest,
+   EXPECT_EQ(shadow_b.AdoptedStyleSheets()->size(), 1u);
+ }
+ 
++TEST_F(CSSStyleSheetTest, DeletedLazilyParsedRuleOutlivesStyleSheet) {
++  SetBodyInnerHTML(
++      "<style id=s>.never { color: red }/* padding padding padding */</style>");
++  auto* style = To<HTMLStyleElement>(GetElementById("s"));
++  Persistent<CSSStyleRule> rule = To<CSSStyleRule>(
++      style->sheet()->cssRules(ASSERT_NO_EXCEPTION)->item(0));
++  WeakPersistent<StyleSheetContents> contents = style->sheet()->Contents();
++
++  style->sheet()->deleteRule(0, ASSERT_NO_EXCEPTION);
++  style->remove();
++  UpdateAllLifecyclePhasesForTest();
++  WebHeap::CollectAllGarbageForTesting();
++  EXPECT_FALSE(contents);
++
++  EXPECT_EQ("red", rule->style()->getPropertyValue("color"));
++}
++
+ TEST_F(CSSStyleSheetTest, AdoptedStyleSheetMediaQueryEvalChange) {
+   SetBodyInnerHTML("<div id=green></div><div id=blue></div>");
+ 
+diff --git a/third_party/blink/renderer/core/css/parser/css_lazy_parsing_state.cc b/third_party/blink/renderer/core/css/parser/css_lazy_parsing_state.cc
+index d6371a1dcf..3c41e82c9e 100644
+--- a/third_party/blink/renderer/core/css/parser/css_lazy_parsing_state.cc
++++ b/third_party/blink/renderer/core/css/parser/css_lazy_parsing_state.cc
+@@ -21,15 +21,15 @@ CSSLazyParsingState::CSSLazyParsingState(const CSSParserContext* context,
+       should_use_count_(context_->IsUseCounterRecordingEnabled()) {}
+ 
+ const CSSParserContext* CSSLazyParsingState::Context() {
+-  DCHECK(owning_contents_);
+   if (!should_use_count_) {
+     DCHECK(!context_->IsUseCounterRecordingEnabled());
+     return context_.Get();
+   }
+ 
+   // Try as best as possible to grab a valid Document if the old Document has
+-  // gone away so we can still use UseCounter.
+-  if (!document_) {
++  // gone away so we can still use UseCounter. The contents are gone too if a
++  // script deleted the rule from its style sheet and kept only the rule.
++  if (!document_ && owning_contents_) {
+     document_ = owning_contents_->AnyOwnerDocument();
+   }
+ 
+diff --git a/third_party/blink/renderer/core/css/parser/css_lazy_parsing_state.h b/third_party/blink/renderer/core/css/parser/css_lazy_parsing_state.h
+index f7e72600ea..227fefb7d0 100644
+--- a/third_party/blink/renderer/core/css/parser/css_lazy_parsing_state.h
++++ b/third_party/blink/renderer/core/css/parser/css_lazy_parsing_state.h
+@@ -13,9 +13,9 @@ namespace blink {
+ 
+ class StyleSheetContents;
+ 
+-// This class helps lazy parsing by retaining necessary state. It should not
+-// outlive the StyleSheetContents that initiated the parse, as it retains a raw
+-// reference to the UseCounter associated with the style sheet.
++// This class helps lazy parsing by retaining necessary state. It outlives the
++// StyleSheetContents that initiated the parse only if a script keeps a rule
++// that was deleted from its style sheet.
+ //
+ // Note: This class holds an extra reference to the underlying stylesheet
+ // text, and will extend its lifetime until this class is garbage collected.
+@@ -39,7 +39,7 @@ class CSSLazyParsingState final : public GarbageCollected<CSSLazyParsingState> {
+   String sheet_text_;
+ 
+   // Weak to ensure lazy state will never cause the contents to live longer than
+-  // it should (we DCHECK this fact). Normally, the <link> tag will keep the
++  // it should. Normally, the <link> tag will keep the
+   // StyleSheetContents alive.
+   //
+   // When we mutate a stylesheet's rules, we do copy-on-write on its
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index 6424570c58..30376711c7 100644
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -3218,8 +3218,17 @@ void StyleEngine::ApplyRuleSetChanges(
+   InvalidateForRuleSetChanges(tree_scope, changed_rule_sets, changed_rule_flags,
+                               kInvalidateCurrentScope);
+ 
+-  // With rules added or removed, we need to re-aggregate rule meta data.
+-  global_rule_set_->MarkDirty();
++  if (change == kActiveSheetsAppended) {
++    for (const ActiveStyleSheet& sheet :
++         base::span(new_style_sheets).subspan(append_start_index)) {
++      if (sheet.second) {
++        global_rule_set_->MergeAddedRuleSet(*sheet.second);
++      }
++    }
++  } else {
++    // With rules removed, we need to re-aggregate rule meta data.
++    global_rule_set_->MarkDirty();
++  }
+ 
+   if (changed_rule_flags & kKeyframesRules) {
+     ScopedStyleResolver::KeyframesRulesAdded(tree_scope);
+diff --git a/third_party/blink/renderer/core/css/style_engine_test.cc b/third_party/blink/renderer/core/css/style_engine_test.cc
+index 78def091e9..6f873c9afa 100644
+--- a/third_party/blink/renderer/core/css/style_engine_test.cc
++++ b/third_party/blink/renderer/core/css/style_engine_test.cc
+@@ -25,8 +25,10 @@
+ #include "third_party/blink/renderer/core/css/cascade_layer_map.h"
+ #include "third_party/blink/renderer/core/css/counter_style.h"
+ #include "third_party/blink/renderer/core/css/css_font_selector.h"
++#include "third_party/blink/renderer/core/css/css_global_rule_set.h"
+ #include "third_party/blink/renderer/core/css/css_media_rule.h"
+ #include "third_party/blink/renderer/core/css/css_rule_list.h"
++#include "third_party/blink/renderer/core/css/css_style_declaration.h"
+ #include "third_party/blink/renderer/core/css/css_style_rule.h"
+ #include "third_party/blink/renderer/core/css/css_style_sheet.h"
+ #include "third_party/blink/renderer/core/css/css_test_helpers.h"
+@@ -186,6 +188,20 @@ class StyleEngineTest : public PageTestBase {
+            GetStyleEngine().element_shared_random_base_value_cache_.size();
+   }
+ 
++  void UpdateActiveStyleSheets() { GetStyleEngine().UpdateActiveStyleSheets(); }
++
++  CSSGlobalRuleSet& GlobalRuleSet() {
++    return *GetStyleEngine().global_rule_set_;
++  }
++
++  // Compares the rule features in use with those of a full collection.
++  void ExpectCompleteRuleFeatures() {
++    auto* full = MakeGarbageCollected<CSSGlobalRuleSet>();
++    full->Update(GetDocument());
++    EXPECT_FALSE(GlobalRuleSet().IsDirty());
++    EXPECT_EQ(full->GetRuleFeatureSet(), GlobalRuleSet().GetRuleFeatureSet());
++  }
++
+  public:
+   static bool HasRegisteredTextTrack(StyleEngine& engine, TextTrack* track) {
+     return engine.text_tracks_.Contains(track);
+@@ -934,6 +950,145 @@ TEST_F(StyleEngineTest, IgnoreInvalidPropertyValue) {
+       t1->GetComputedStyle()->VisitedDependentColor(GetCSSPropertyColor()));
+ }
+ 
++TEST_F(StyleEngineTest, AppendedStyleSheetsAddTheirRuleFeatures) {
++  SetBodyInnerHTML(R"HTML(
++    <style>.a .b { color: red } #i ~ .c { color: red }</style>
++    <div id="i" class="a"><p class="b"></p></div>
++    <div id="host1"></div><div id="host2"></div>
++  )HTML");
++  ExpectCompleteRuleFeatures();
++
++  const char* kSheets[] = {
++      ".a .d { color: green }",
++      ".a:hover > .b, [title] + p { color: green }",
++      ".a:has(.x ~ .y) .b { color: green }",
++      ":is(.m, .n:not(.o)) .p:nth-child(2n of .q) { color: green }",
++      "@media (min-width: 10px) { .r .s::before { content: 'x' } }",
++      "@layer l { .t { .u & { color: green } } }",
++      "@scope (.v) to (.w) { .b { color: green } }",
++      // The same text again shares its contents with the earlier sheet.
++      ".a .d { color: green }",
++  };
++  for (const char* text : kSheets) {
++    SCOPED_TRACE(text);
++    auto* style = MakeGarbageCollected<HTMLStyleElement>(GetDocument());
++    style->setTextContent(text);
++    GetDocument().body()->AppendChild(style);
++    UpdateActiveStyleSheets();
++    ExpectCompleteRuleFeatures();
++    UpdateAllLifecyclePhases();
++    ExpectCompleteRuleFeatures();
++  }
++
++  // Shadow trees with the same style sheet.
++  for (const char* id : {"host1", "host2"}) {
++    ShadowRoot& root =
++        GetElementById(id)->AttachShadowRootForTesting(ShadowRootMode::kOpen);
++    root.SetInnerHTMLWithoutTrustedTypes(
++        "<style>:host(.z) .y { color: green }</style><p class=y></p>");
++    UpdateAllLifecyclePhases();
++    ExpectCompleteRuleFeatures();
++  }
++
++  // Removing a sheet collects everything again, and the next one is added to
++  // that.
++  GetDocument().QuerySelector(AtomicString("style"))->remove();
++  UpdateAllLifecyclePhases();
++  ExpectCompleteRuleFeatures();
++  auto* style = MakeGarbageCollected<HTMLStyleElement>(GetDocument());
++  style->setTextContent(".a .d { color: green }");
++  GetDocument().body()->AppendChild(style);
++  UpdateAllLifecyclePhases();
++  ExpectCompleteRuleFeatures();
++}
++
++TEST_F(StyleEngineTest, AppendedStyleSheetAfterOtherDocumentLoadsUAStyle) {
++  SetBodyInnerHTML("<style>.a .b { color: red }</style><p></p>");
++  UpdateAllLifecyclePhases();
++  ExpectCompleteRuleFeatures();
++
++  // The default style sheet for MathML is shared by all documents.
++  std::unique_ptr<DummyPageHolder> other =
++      DummyPageHolderWithHTML("<math><mi>x</mi></math>");
++
++  auto* style = MakeGarbageCollected<HTMLStyleElement>(GetDocument());
++  style->setTextContent(".a .d { color: green }");
++  GetDocument().body()->AppendChild(style);
++  UpdateAllLifecyclePhases();
++  ExpectCompleteRuleFeatures();
++}
++
++TEST_F(StyleEngineTest, AppendedStyleSheetInvalidatesOnClassChange) {
++  SetBodyInnerHTML(R"HTML(
++    <style>.a .t { color: rgb(255, 0, 0) }</style>
++    <div id="parent"><p id="t" class="t"></p></div>
++  )HTML");
++  auto* style = MakeGarbageCollected<HTMLStyleElement>(GetDocument());
++  style->setTextContent(".late .t { color: rgb(0, 128, 0) }");
++  GetDocument().body()->AppendChild(style);
++  UpdateAllLifecyclePhases();
++
++  auto color = [&]() {
++    return GetElementById("t")->GetComputedStyle()->VisitedDependentColor(
++        GetCSSPropertyColor());
++  };
++  EXPECT_EQ(Color::kBlack, color());
++  GetElementById("parent")->setAttribute(html_names::kClassAttr,
++                                         AtomicString("late"));
++  UpdateAllLifecyclePhases();
++  EXPECT_EQ(Color::FromRGB(0, 128, 0), color());
++  GetElementById("parent")->setAttribute(html_names::kClassAttr,
++                                         AtomicString("a"));
++  UpdateAllLifecyclePhases();
++  EXPECT_EQ(Color::FromRGB(255, 0, 0), color());
++}
++
++TEST_F(StyleEngineTest, InsertedAndDeletedRulesApply) {
++  SetBodyInnerHTML(R"HTML(
++    <style id="s">p { color: rgb(1, 1, 1); width: 10px }</style>
++    <p id="t1" class="a"></p><p id="t2" class="a"></p><p id="t3"></p>
++  )HTML");
++  CSSStyleSheet* sheet = To<HTMLStyleElement>(GetElementById("s"))->sheet();
++
++  auto expect_colors = [&](int t1, int t3) {
++    UpdateAllLifecyclePhases();
++    const auto& property = GetCSSPropertyColor();
++    EXPECT_EQ(Color::FromRGB(t1, 1, 1),
++              GetElementById("t1")->GetComputedStyle()->VisitedDependentColor(
++                  property));
++    EXPECT_EQ(Color::FromRGB(t1, 1, 1),
++              GetElementById("t2")->GetComputedStyle()->VisitedDependentColor(
++                  property));
++    EXPECT_EQ(Color::FromRGB(t3, 1, 1),
++              GetElementById("t3")->GetComputedStyle()->VisitedDependentColor(
++                  property));
++  };
++  expect_colors(1, 1);
++
++  // Appended, inserted before a rule that wins, and with nested rules.
++  sheet->insertRule(".a { color: rgb(2, 1, 1) }", 1, ASSERT_NO_EXCEPTION);
++  expect_colors(2, 1);
++  sheet->insertRule("p.a { color: rgb(3, 1, 1) }", 0, ASSERT_NO_EXCEPTION);
++  expect_colors(3, 1);
++  sheet->insertRule("p { color: rgb(4, 1, 1); &.a { color: rgb(5, 1, 1) } }", 3,
++                    ASSERT_NO_EXCEPTION);
++  expect_colors(5, 4);
++
++  // An edit in place of an inserted rule, whose old style may be cached.
++  To<CSSStyleRule>(sheet->cssRules(ASSERT_NO_EXCEPTION)->item(0))
++      ->style()
++      ->setProperty(GetDocument().GetExecutionContext(), "color",
++                    "rgb(6, 1, 1)", "important", ASSERT_NO_EXCEPTION);
++  expect_colors(6, 4);
++
++  sheet->deleteRule(0, ASSERT_NO_EXCEPTION);
++  expect_colors(5, 4);
++  sheet->deleteRule(2, ASSERT_NO_EXCEPTION);
++  expect_colors(2, 1);
++  sheet->deleteRule(1, ASSERT_NO_EXCEPTION);
++  expect_colors(1, 1);
++}
++
+ TEST_F(StyleEngineTest, LazyParseInlineStyleSheetPreservesComputedStyle) {
+   const char* kHtml =
+       "<style>#t1 { color: rgb(0, 128, 0); font-weight: bold }</style>"
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 1ecb4016cb..f8d98f382a 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -4221,6 +4221,7 @@
+       // stylesheets already get in StyleSheetContents::ParseAuthorStyleSheet.
+       // Rules that never match never pay for their declarations.
+       name: "LazyParseInlineStyleSheets",
++      status: "stable",
+     },
+     {
+       // Allow triggering the word suggestion from left click.
+-- 
+2.52.0.windows.1
+
