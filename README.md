@@ -19,15 +19,18 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 - **Tab islands.** A page and the tabs opened from its links are grouped automatically, and a click on the line in front of the group folds it up. A folded group shows how many tabs it has. Closing all but one of the tabs ends the group; giving it a name keeps it, even after you close it. Settings > Appearance can turn this off. Incognito windows don't do it.
 - **Tab menu.** Right-click a tab to keep it always active, or to make it inactive now.
 - **Memory is really freed.** The processes of closed and inactive tabs end instead of being kept for reuse.
+- **Unused parts give their memory back.** In a test, the graphics process kept 317 MB after a page with 40 pictures was closed, and now keeps 104 MB. The process for cameras ends about a minute after a page last needed it; before, one question of a page about the cameras kept it open until the browser closed.
 - **The right cores on AMD X3D processors.** On those with two groups of cores, such as the 9950X3D, Windows prefers the group with higher clock speeds, but web pages run faster on the one with the larger cache. QuickWeb runs the page you are looking at there, which gave about 15% more in Speedometer. Pages with 8 or more workers still get all cores. Other processors aren't affected.
 - **Downloads use up to 6 connections,** also on sites with HTTP/2 or HTTP/3. When one finishes early, it takes over half of the largest part left.
 - **Interrupted parallel downloads resume correctly.** Chromium's own version, which is off by default on desktop, can damage the file.
 - **Less work at startup.** The browser no longer loads Windows' performance counters at every start (about 0.2 s of CPU time), or runs a profiler whose results only Google Chrome uploads.
 - **Video encoders are looked up only when a page needs one.** This saved about 0.4 s of CPU time on the news and video sites tested.
+- **A smaller program.** Code that rarely runs is compiled for size, which takes the main file from 302 to 280 MB without a measurable difference in speed. The voice of the reading mode (25 MB) is downloaded only when you first open that mode.
 - **Less repeated work.** Windows is asked for the monitor setup at most once a second instead of for every frame, and measurements that only Google Chrome uploads are skipped.
 - **Its own identity.** Name, version, logo, dark blue look, profile folder and settings are separate from Chrome and Chromium.
 - **Sync without an account.** Settings > You and Google creates a sync code; enter it on your other computers to share bookmarks, passwords, settings, extensions and open tabs. Everything except the list of your computers is encrypted before it is sent. Whoever has the code can read the data, and nobody can recover a lost code. Browsing history isn't synced. The server is quickweb.zetalon.com.
 - **Import from Chrome, Edge and Opera.** QuickWeb offers this the first time it opens. Later, Settings > You and Google > Import bookmarks and settings copies the bookmarks and history of Google Chrome, Microsoft Edge, Opera or Opera GX, once. Open tabs aren't copied. For passwords, export a CSV file there and import it in QuickWeb's password manager.
+- **Translate without an account.** Right-click a page or selected text to open its translation on Google Translate's website in a new tab. Nothing is sent before you click. Google can't open pages that need a login; select their text instead.
 - **Start with Windows.** Settings > On startup can open QuickWeb when Windows starts. It is off by default.
 - **H.264 and AAC come from Windows.** Most video sites need these formats. QuickWeb contains no decoder or encoder for them: it uses the graphics card, or Windows' own decoder if the card can't play a video. 10-bit H.264, which few sites use, doesn't play. Windows "N" editions need Microsoft's free Media Feature Pack for this.
 - **Protected video.** PlayReady, the copy protection in Windows 11, is on if the graphics hardware supports it. Widevine isn't included.
@@ -153,6 +156,8 @@ node sync_test.mjs
 node import_test.mjs
 node ads_test.mjs
 node islands_test.mjs
+node translate_test.mjs
+node camera_service_test.mjs
 node minimize_test.mjs
 node hover_test.mjs
 node inactive_test.mjs

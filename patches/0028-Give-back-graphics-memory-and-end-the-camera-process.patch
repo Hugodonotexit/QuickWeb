@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:26:30 +1030
+Subject: [PATCH] Give back graphics memory and end the camera process when
+ unused
+
+Drivers kept the memory of a closed page until something else was drawn. And a page that only asked which cameras there are kept the video capture process until the browser was closed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../media/media_devices_manager.cc            | 33 +++++++-
+ .../media/media_devices_manager.h             |  3 +
+ .../media/media_devices_manager_unittest.cc   | 76 +++++++++++++++++++
+ gpu/ipc/service/gpu_channel_manager.cc        | 12 +++
+ 4 files changed, 121 insertions(+), 3 deletions(-)
+
+diff --git a/content/browser/renderer_host/media/media_devices_manager.cc b/content/browser/renderer_host/media/media_devices_manager.cc
+index 5da3116620..3cfffcc7dc 100644
+--- a/content/browser/renderer_host/media/media_devices_manager.cc
++++ b/content/browser/renderer_host/media/media_devices_manager.cc
+@@ -65,10 +65,14 @@ namespace content {
+ 
+ // Release video source provider in VideoCaptureDevicesChangedObserver
+ // if it is not used.
+-// Do not enable by default until https://crbug.com/377749384 is fixed.
++// QuickWeb: Enabled. Otherwise one question of a website which cameras there
++// are keeps the video capture process, about 70 MB, until the browser is
++// closed. What was missing for that (compare https://crbug.com/377749384) is in
++// StartMonitoringAndPopulateCache(): it starts the timer too, and gets a new
++// list of cameras after a time in which nobody watched for changes.
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+ BASE_FEATURE(kReleaseVideoSourceProviderIfNotInUse,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ const base::FeatureParam<base::TimeDelta> kReleaseVideoSourceProviderTimeout{
+     &kReleaseVideoSourceProviderIfNotInUse,
+@@ -934,12 +938,22 @@ void MediaDevicesManager::StartMonitoringAndPopulateCache(
+       (start_monitoring_mode == DeviceStartMonitoringMode::kStartAudioAndVideo);
+ 
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+-  if (monitoring_started_for_video_ &&
++  // Not for audio alone, which would start the video capture service in vain.
++  if (start_video_device_monitoring_mode && monitoring_started_for_video_ &&
+       base::FeatureList::IsEnabled(kReleaseVideoSourceProviderIfNotInUse)) {
+     if (video_capture_service_device_changed_observer_) {
+       video_capture_service_device_changed_observer_
+           ->EnsureConnectedToService();
+     }
++    if (video_source_provider_released_) {
++      // Changes may have been missed. Let the request wait for a new list. That
++      // isn't a change that pages must be told about.
++      video_source_provider_released_ = false;
++      InvalidateCache(MediaDeviceType::kMediaVideoInput);
++      cache_is_populated_[static_cast<size_t>(
++          MediaDeviceType::kMediaVideoInput)] = false;
++      EnumerateSystemDevices(request_id, MediaDeviceType::kMediaVideoInput);
++    }
+   }
+ #endif
+ 
+@@ -1015,6 +1029,17 @@ void MediaDevicesManager::StartMonitoringAndPopulateCache(
+ 
+   monitoring_started_for_video_ |= start_video_device_monitoring_mode;
+   monitoring_started_for_audio_ |= start_audio_device_monitoring;
++
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  if (start_video_device_monitoring_mode &&
++      base::FeatureList::IsEnabled(kReleaseVideoSourceProviderIfNotInUse)) {
++    // Most pages only ask for the devices and neither use a camera nor listen
++    // for changes, so nothing else would start the timer. Count from the last
++    // time that someone asked.
++    disconnect_video_source_provider_timer_.Stop();
++    MaybeScheduleDisconnectVideoSourceProviderTimer();
++  }
++#endif
+ }
+ 
+ void MediaDevicesManager::StopMonitoring() {
+@@ -1050,6 +1075,7 @@ void MediaDevicesManager::StopMonitoring(
+     if (base::FeatureList::IsEnabled(kReleaseVideoSourceProviderIfNotInUse)) {
+       disconnect_video_source_provider_timer_.Stop();
+     }
++    video_source_provider_released_ = false;
+ #endif
+     video_capture_service_device_changed_observer_.reset();
+     monitoring_started_for_video_ = false;
+@@ -2063,6 +2089,7 @@ void MediaDevicesManager::OnDisconnectVideoSourceProviderTimer() {
+     SendLogMessage("It is time to disconnect video source provider interface.");
+     video_capture_service_device_changed_observer_
+         ->DisconnectVideoSourceProvider();
++    video_source_provider_released_ = true;
+   }
+ }
+ 
+diff --git a/content/browser/renderer_host/media/media_devices_manager.h b/content/browser/renderer_host/media/media_devices_manager.h
+index 32a87a7446..9012b17434 100644
+--- a/content/browser/renderer_host/media/media_devices_manager.h
++++ b/content/browser/renderer_host/media/media_devices_manager.h
+@@ -510,6 +510,9 @@ class CONTENT_EXPORT MediaDevicesManager
+   void MaybeScheduleDisconnectVideoSourceProviderTimer();
+ 
+   bool is_video_capture_hosts_set_empty_ = true;
++  // The connection to the video capture service was closed because nobody
++  // needed it, so the list of cameras may be out of date.
++  bool video_source_provider_released_ = false;
+   base::OneShotTimer disconnect_video_source_provider_timer_;
+ #endif
+ 
+diff --git a/content/browser/renderer_host/media/media_devices_manager_unittest.cc b/content/browser/renderer_host/media/media_devices_manager_unittest.cc
+index 3613e39b40..751d76cc65 100644
+--- a/content/browser/renderer_host/media/media_devices_manager_unittest.cc
++++ b/content/browser/renderer_host/media/media_devices_manager_unittest.cc
+@@ -27,6 +27,7 @@
+ #include "content/browser/media/media_devices_permission_checker.h"
+ #include "content/browser/renderer_host/media/mock_video_capture_provider.h"
+ #include "content/browser/renderer_host/media/video_capture_manager.h"
++#include "content/public/browser/video_capture_service.h"
+ #include "content/public/common/buildflags.h"
+ #include "content/public/test/browser_task_environment.h"
+ #include "content/public/test/test_browser_context.h"
+@@ -46,6 +47,7 @@
+ #include "media/capture/video/video_capture_system_impl.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/bindings/receiver_set.h"
++#include "services/video_capture/public/cpp/mock_video_capture_service.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/mojom/media/capture_handle_config.mojom.h"
+@@ -599,6 +601,10 @@ class MediaDevicesManagerTest : public ::testing::Test {
+         .IsRunning();
+   }
+ 
++  void FireDisconnectVideoSourceProviderTimer() {
++    media_devices_manager_->disconnect_video_source_provider_timer_.FireNow();
++  }
++
+   bool IsVideoCaptureServiceDeviceChangedObserverInitialized() {
+     return media_devices_manager_
+                ->video_capture_service_device_changed_observer_ != nullptr;
+@@ -2700,6 +2706,76 @@ TEST_F(MediaDevicesManagerTest, VideoSourceProviderTimer) {
+   EXPECT_TRUE(IsDisconnectVideoSourceProviderTimerRunning());
+ }
+ 
++// A page that only asks which devices there are must not keep the video capture
++// service, and the next page must get the cameras that are there by then.
++TEST_F(MediaDevicesManagerTest, AskingForDevicesReleasesVideoCaptureService) {
++  testing::NiceMock<video_capture::MockVideoCaptureService> service;
++  OverrideVideoCaptureServiceForTesting(&service);
++  scoped_feature_list_.Reset();
++  scoped_feature_list_
++      .InitFromCommandLine(/*enable_features=*/
++                           "RunVideoCaptureServiceInBrowserProcess,"
++                           "ReleaseVideoSourceProviderIfNotInUse",
++                           /*disable_features=*/"AudioServiceOutOfProcess");
++  auto system_monitor = std::make_unique<base::SystemMonitor>();
++  constexpr auto kVideo =
++      static_cast<size_t>(MediaDeviceType::kMediaVideoInput);
++  EXPECT_CALL(media_devices_manager_client_, InputDevicesChangedUI(_, _))
++      .Times(testing::AnyNumber());
++  MediaDeviceEnumeration enumeration;
++  EXPECT_CALL(*this, MockCallback(_))
++      .Times(testing::AnyNumber())
++      .WillRepeatedly(SaveArg<0>(&enumeration));
++  const auto count_cameras = [&] {
++    MediaDevicesManager::BoolDeviceTypes types;
++    types[kVideo] = true;
++    base::RunLoop run_loop;
++    media_devices_manager_->EnumerateDevices(
++        types, base::BindOnce(&MediaDevicesManagerTest::EnumerateCallback,
++                              base::Unretained(this), &run_loop));
++    run_loop.Run();
++    return enumeration[kVideo].size();
++  };
++
++  video_capture_device_factory_->SetToDefaultDevicesConfig(2);
++  EXPECT_CALL(*video_capture_device_factory_, MockGetDevicesInfo()).Times(1);
++  EXPECT_EQ(count_cameras(), 2u);
++  InitVideoCaptureDevicesChangedObserver();
++  EXPECT_FALSE(IsDisconnectVideoSourceProviderTimerRunning());
++
++  // Asking again uses the known list and one connection until the timer fires.
++  EXPECT_CALL(service, DoConnectToVideoSourceProvider(_)).Times(1);
++  EXPECT_EQ(count_cameras(), 2u);
++  EXPECT_EQ(count_cameras(), 2u);
++  EXPECT_TRUE(IsDisconnectVideoSourceProviderTimerRunning());
++  FireDisconnectVideoSourceProviderTimer();
++  EXPECT_FALSE(IsDisconnectVideoSourceProviderTimerRunning());
++  testing::Mock::VerifyAndClearExpectations(&service);
++  testing::Mock::VerifyAndClearExpectations(video_capture_device_factory_);
++
++  // Audio doesn't need the service.
++  EXPECT_CALL(service, DoConnectToVideoSourceProvider(_)).Times(0);
++  media_devices_manager_->StartMonitoringAndPopulateCache(
++      /*request_id=*/0,
++      MediaDevicesManager::DeviceStartMonitoringMode::kStartAudio);
++  testing::Mock::VerifyAndClearExpectations(&service);
++
++  // Nobody reports this new camera.
++  video_capture_device_factory_->SetToDefaultDevicesConfig(3);
++  // Keeps the connection open, or the observer would connect once more.
++  mojo::PendingReceiver<video_capture::mojom::VideoSourceProvider> receiver;
++  EXPECT_CALL(service, DoConnectToVideoSourceProvider(_))
++      .WillOnce(
++          [&](mojo::PendingReceiver<video_capture::mojom::VideoSourceProvider>
++                  new_receiver) { receiver = std::move(new_receiver); });
++  EXPECT_CALL(*video_capture_device_factory_, MockGetDevicesInfo()).Times(1);
++  EXPECT_EQ(count_cameras(), 3u);
++  EXPECT_TRUE(IsDisconnectVideoSourceProviderTimerRunning());
++
++  media_devices_manager_->StopMonitoring();
++  OverrideVideoCaptureServiceForTesting(nullptr);
++}
++
+ TEST_F(MediaDevicesManagerTest, StartAndStopMonitoringWithModes) {
+   // Adjusting features in order to skip calling
+   // VideoCaptureDevicesChangedObserver and AudioServiceDeviceListener in
+diff --git a/gpu/ipc/service/gpu_channel_manager.cc b/gpu/ipc/service/gpu_channel_manager.cc
+index 7e3abffe47..32a5679619 100644
+--- a/gpu/ipc/service/gpu_channel_manager.cc
++++ b/gpu/ipc/service/gpu_channel_manager.cc
+@@ -506,6 +506,13 @@ void GpuChannelManager::RemoveChannel(int client_id) {
+   if (gpu_channels_.empty()) {
+     delegate_->DidDestroyAllChannels();
+   }
++
++  // Drivers only free what the channel used once there is more work or a flush.
++  // If nothing else draws, a closed tab with many pictures would keep hundreds
++  // of MB, so clean up after a moment.
++  if (shared_context_state_ && !shared_context_state_->context_lost()) {
++    shared_context_state_->ScheduleSkiaCleanup();
++  }
+ }
+ 
+ GpuChannel* GpuChannelManager::LookupChannel(int32_t client_id) const {
+@@ -840,6 +847,11 @@ void GpuChannelManager::OnApplicationBackgrounded() {
+   // e.g. pending SharedImage deletions happens promptly.
+   PerformImmediateCleanup();
+ 
++#if BUILDFLAG(IS_WIN)
++  // OnReleaseMemory() does this too, but is never called on Windows.
++  TrimD3DResources(shared_context_state_);
++#endif
++
+   application_backgrounded_ = true;
+ }
+ 
+-- 
+2.52.0.windows.1
+
