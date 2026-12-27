@@ -1,0 +1,238 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 18:26:50 +1030
+Subject: [PATCH] Introduce the browser as Edge on primevideo.com
+
+Prime Video offers PlayReady only to Edge. A browser that calls itself
+Chrome gets films with Widevine only, which QuickWeb doesn't have.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/browser/media/BUILD.gn                 |   3 +
+ .../media/streaming_site_user_agent.cc        | 105 ++++++++++++++++++
+ .../browser/media/streaming_site_user_agent.h |  43 +++++++
+ .../universal_web_contents_observers.cc       |   9 ++
+ 4 files changed, 160 insertions(+)
+ create mode 100644 chrome/browser/media/streaming_site_user_agent.cc
+ create mode 100644 chrome/browser/media/streaming_site_user_agent.h
+
+diff --git a/chrome/browser/media/BUILD.gn b/chrome/browser/media/BUILD.gn
+index 99c714d773..0fba03b30f 100644
+--- a/chrome/browser/media/BUILD.gn
++++ b/chrome/browser/media/BUILD.gn
+@@ -276,6 +276,7 @@ source_set("media") {
+     "media_engagement_session.h",
+     "media_storage_id_salt.h",
+     "output_protection_proxy.h",
++    "streaming_site_user_agent.h",
+     "unified_autoplay_config.h",
+   ]
+ 
+@@ -407,6 +408,7 @@ source_set("impl") {
+     "media_engagement_session.cc",
+     "media_storage_id_salt.cc",
+     "output_protection_proxy.cc",
++    "streaming_site_user_agent.cc",
+     "unified_autoplay_config.cc",
+   ]
+ 
+@@ -427,6 +429,7 @@ source_set("impl") {
+     "//chrome/browser/ui/browser_window",
+     "//components/content_settings/browser",
+     "//components/content_settings/core/common",
++    "//components/embedder_support:user_agent",
+     "//components/no_state_prefetch/browser",
+     "//components/prefs",
+     "//components/sessions",
+diff --git a/chrome/browser/media/streaming_site_user_agent.cc b/chrome/browser/media/streaming_site_user_agent.cc
+new file mode 100644
+index 0000000000..3c91e37567
+--- /dev/null
++++ b/chrome/browser/media/streaming_site_user_agent.cc
+@@ -0,0 +1,105 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/media/streaming_site_user_agent.h"
++
++#include <string>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_util.h"
++#include "base/task/sequenced_task_runner.h"
++#include "components/embedder_support/user_agent_utils.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/web_contents.h"
++#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++#include "url/gurl.h"
++
++namespace {
++
++// What Edge of the same version sends: the values of Chrome and its own name.
++blink::UserAgentOverride GetEdgeUserAgent() {
++  constexpr char kBrand[] = "Microsoft Edge";
++  std::string product = embedder_support::GetProductAndVersion();
++  base::ReplaceFirstSubstringAfterOffset(&product, 0, "Chrome", "Edg");
++
++  blink::UserAgentOverride result;
++  result.ua_string_override =
++      base::StrCat({embedder_support::GetUserAgent(), " ", product});
++  blink::UserAgentMetadata metadata = embedder_support::GetUserAgentMetadata();
++  const std::string major =
++      metadata.full_version.substr(0, metadata.full_version.find('.'));
++  metadata.brand_version_list.emplace(metadata.brand_version_list.begin(),
++                                      kBrand, major);
++  metadata.brand_full_version_list.emplace(
++      metadata.brand_full_version_list.begin(), kBrand, metadata.full_version);
++  result.ua_metadata_override = std::move(metadata);
++  return result;
++}
++
++}  // namespace
++
++StreamingSiteUserAgent::StreamingSiteUserAgent(
++    content::WebContents* web_contents)
++    : content::WebContentsObserver(web_contents),
++      content::WebContentsUserData<StreamingSiteUserAgent>(*web_contents) {}
++
++StreamingSiteUserAgent::~StreamingSiteUserAgent() = default;
++
++// static
++bool StreamingSiteUserAgent::NeedsEdge(const GURL& url) {
++  return url.SchemeIsHTTPOrHTTPS() && url.DomainIs("primevideo.com");
++}
++
++void StreamingSiteUserAgent::DidStartNavigation(
++    content::NavigationHandle* handle) {
++  if (!handle->IsInPrimaryMainFrame() || handle->IsSameDocument()) {
++    return;
++  }
++
++  if (NeedsEdge(handle->GetURL())) {
++    web_contents()->SetUserAgentOverride(GetEdgeUserAgent(),
++                                         /*override_in_new_tabs=*/false);
++    handle->SetIsOverridingUserAgent(true);
++    return;
++  }
++
++  // Links inherit the setting of the page they are on.
++  const std::string& current =
++      web_contents()->GetUserAgentOverride().ua_string_override;
++  if (!current.empty() && current == GetEdgeUserAgent().ua_string_override) {
++    handle->SetIsOverridingUserAgent(false);
++  }
++}
++
++void StreamingSiteUserAgent::DidFinishNavigation(
++    content::NavigationHandle* handle) {
++  if (!handle->IsInPrimaryMainFrame() || !handle->HasCommitted() ||
++      handle->IsSameDocument() || handle->IsErrorPage() ||
++      handle->GetReloadType() != content::ReloadType::NONE ||
++      !NeedsEdge(handle->GetURL())) {
++    return;
++  }
++
++  // Another site, such as the sign-in page of Amazon, redirected here. The
++  // request was already on its way with the usual name, so ask again.
++  content::NavigationEntry* entry = handle->GetNavigationEntry();
++  if (entry && !entry->GetIsOverridingUserAgent()) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&StreamingSiteUserAgent::Reload,
++                                  weak_factory_.GetWeakPtr()));
++  }
++}
++
++void StreamingSiteUserAgent::Reload() {
++  if (NeedsEdge(web_contents()->GetLastCommittedURL())) {
++    web_contents()->GetController().Reload(content::ReloadType::NORMAL,
++                                           /*check_for_repost=*/false);
++  }
++}
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(StreamingSiteUserAgent);
+diff --git a/chrome/browser/media/streaming_site_user_agent.h b/chrome/browser/media/streaming_site_user_agent.h
+new file mode 100644
+index 0000000000..eea71d99ae
+--- /dev/null
++++ b/chrome/browser/media/streaming_site_user_agent.h
+@@ -0,0 +1,43 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_MEDIA_STREAMING_SITE_USER_AGENT_H_
++#define CHROME_BROWSER_MEDIA_STREAMING_SITE_USER_AGENT_H_
++
++#include "base/memory/weak_ptr.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_contents_user_data.h"
++
++class GURL;
++
++// Introduces the browser as Microsoft Edge to streaming sites that give films
++// with PlayReady only to Edge. QuickWeb has PlayReady but no Widevine, and such
++// a site offers only Widevine to a browser that calls itself Chrome.
++class StreamingSiteUserAgent
++    : public content::WebContentsObserver,
++      public content::WebContentsUserData<StreamingSiteUserAgent> {
++ public:
++  StreamingSiteUserAgent(const StreamingSiteUserAgent&) = delete;
++  StreamingSiteUserAgent& operator=(const StreamingSiteUserAgent&) = delete;
++  ~StreamingSiteUserAgent() override;
++
++  static bool NeedsEdge(const GURL& url);
++
++  // content::WebContentsObserver:
++  void DidStartNavigation(content::NavigationHandle* handle) override;
++  void DidFinishNavigation(content::NavigationHandle* handle) override;
++
++ private:
++  friend class content::WebContentsUserData<StreamingSiteUserAgent>;
++
++  explicit StreamingSiteUserAgent(content::WebContents* web_contents);
++
++  void Reload();
++
++  base::WeakPtrFactory<StreamingSiteUserAgent> weak_factory_{this};
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++#endif  // CHROME_BROWSER_MEDIA_STREAMING_SITE_USER_AGENT_H_
+diff --git a/chrome/browser/universal_web_contents_observers.cc b/chrome/browser/universal_web_contents_observers.cc
+index 9e06524cd4..c902d64710 100644
+--- a/chrome/browser/universal_web_contents_observers.cc
++++ b/chrome/browser/universal_web_contents_observers.cc
+@@ -4,10 +4,15 @@
+ 
+ #include "chrome/browser/universal_web_contents_observers.h"
+ 
++#include "build/build_config.h"
+ #include "components/performance_manager/embedder/performance_manager_registry.h"
+ #include "content/public/browser/web_contents.h"
+ #include "extensions/buildflags/buildflags.h"
+ 
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/media/streaming_site_user_agent.h"
++#endif
++
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ #include "chrome/browser/extensions/chrome_content_browser_client_extensions_part.h"
+ #include "extensions/browser/extensions_browser_client.h"
+@@ -35,4 +40,8 @@ void AttachUniversalWebContentsObservers(content::WebContents* web_contents) {
+           performance_manager::PerformanceManagerRegistry::GetInstance()) {
+     pm_registry->MaybeCreatePageNodeForWebContents(web_contents);
+   }
++
++#if BUILDFLAG(IS_WIN)
++  StreamingSiteUserAgent::CreateForWebContents(web_contents);
++#endif
+ }
+-- 
+2.52.0.windows.1
+
