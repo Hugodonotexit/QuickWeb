@@ -1,0 +1,297 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 17:18:31 +1030
+Subject: [PATCH] Free the tabs of a minimized window while another window is
+ in use
+
+Hiding a tab in any window restarted the delay, so switching tabs in
+another window kept the tabs of the minimized window loaded. Now every
+window has its own delay, counted from when it was minimized.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../policies/minimized_window_policy.cc       | 80 ++++++++++++++-----
+ .../policies/minimized_window_policy.h        | 21 +++--
+ .../minimized_window_policy_unittest.cc       | 36 +++++++--
+ 3 files changed, 107 insertions(+), 30 deletions(-)
+
+diff --git a/chrome/browser/performance_manager/policies/minimized_window_policy.cc b/chrome/browser/performance_manager/policies/minimized_window_policy.cc
+index 6a77108838..064a486c40 100644
+--- a/chrome/browser/performance_manager/policies/minimized_window_policy.cc
++++ b/chrome/browser/performance_manager/policies/minimized_window_policy.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/performance_manager/policies/minimized_window_policy.h"
+ 
++#include <algorithm>
++#include <optional>
+ #include <utility>
+ #include <vector>
+ 
+@@ -15,6 +17,7 @@
+ #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"  // nogncheck crbug.com/40147906
+ #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
++#include "components/performance_manager/public/performance_manager.h"
+ #include "components/split_tabs/split_tab_id.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
+@@ -26,9 +29,11 @@ namespace {
+ 
+ MinimizedWindowPolicy* g_minimized_window_policy = nullptr;
+ 
+-// Returns true for a tab in a minimized window that isn't the current tab, or
+-// next to it in a split view, and doesn't play a video.
+-bool IsUnusedTabInMinimizedWindow(const PageNode* page_node) {
++// Returns since when the window of a tab has been minimized, or nullopt if it
++// isn't, or if the tab is the current one, next to it in a split view, or plays
++// a video.
++std::optional<base::TimeTicks> UnusedTabMinimizedSince(
++    const PageNode* page_node) {
+   content::WebContents* contents = page_node->GetWebContents().get();
+   tabs::TabInterface* tab =
+       contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+@@ -36,24 +41,32 @@ bool IsUnusedTabInMinimizedWindow(const PageNode* page_node) {
+       tab ? tab->GetBrowserWindowInterface() : nullptr;
+   if (!browser || !browser->GetWindow() ||
+       !browser->GetWindow()->IsMinimized()) {
+-    return false;
++    return std::nullopt;
+   }
+   tabs::TabInterface* current = browser->GetActiveTabInterface();
+   if (!current || tab == current ||
+-      (tab->IsSplit() && tab->GetSplit() == current->GetSplit())) {
+-    return false;
++      (tab->IsSplit() && tab->GetSplit() == current->GetSplit()) ||
++      contents->GetCurrentlyPlayingVideoCount() > 0) {
++    return std::nullopt;
++  }
++  // Minimizing the window hid its current tab.
++  base::WeakPtr<PageNode> current_page =
++      PerformanceManager::GetPrimaryPageNodeForWebContents(
++          current->GetContents());
++  if (!current_page) {
++    return std::nullopt;
+   }
+-  return contents->GetCurrentlyPlayingVideoCount() == 0;
++  return current_page->GetLastVisibilityChangeTime();
+ }
+ 
+ }  // namespace
+ 
+ MinimizedWindowPolicy::MinimizedWindowPolicy()
+-    : MinimizedWindowPolicy(
+-          base::BindRepeating(&IsUnusedTabInMinimizedWindow)) {}
++    : MinimizedWindowPolicy(base::BindRepeating(&UnusedTabMinimizedSince)) {}
+ 
+-MinimizedWindowPolicy::MinimizedWindowPolicy(IsCandidateCallback is_candidate)
+-    : is_candidate_(std::move(is_candidate)) {
++MinimizedWindowPolicy::MinimizedWindowPolicy(
++    MinimizedSinceCallback minimized_since)
++    : minimized_since_(std::move(minimized_since)) {
+   CHECK(!g_minimized_window_policy);
+   g_minimized_window_policy = this;
+ }
+@@ -109,16 +122,34 @@ void MinimizedWindowPolicy::OnTakenFromGraph(Graph* graph) {
+ }
+ 
+ void MinimizedWindowPolicy::Schedule(base::TimeDelta delay) {
+-  if (enabled_) {
+-    // Restarts the timer, so that a window minimized just now gets the whole
+-    // delay.
++  if (!enabled_) {
++    return;
++  }
++  // Tabs get hidden all the time in a window that is in use. That must not put
++  // off the end of the delay of another one, so a running timer goes on.
++  const base::TimeTicks time = base::TimeTicks::Now() + delay;
++  last_scheduled_time_ = std::max(last_scheduled_time_, time);
++  if (!timer_.IsRunning() || timer_.desired_run_time() > time) {
+     timer_.Start(FROM_HERE, delay,
+-                 base::BindOnce(&MinimizedWindowPolicy::DiscardTabs,
++                 base::BindOnce(&MinimizedWindowPolicy::OnTimer,
+                                 base::Unretained(this)));
+   }
+ }
+ 
+-void MinimizedWindowPolicy::DiscardTabs() {
++void MinimizedWindowPolicy::OnTimer() {
++  // Look again when the next window has been minimized for long enough, and at
++  // the last scheduled time, for example for a tab that stopped playing music.
++  base::TimeDelta next = DiscardTabs();
++  const base::TimeDelta last = last_scheduled_time_ - base::TimeTicks::Now();
++  if (last.is_positive()) {
++    next = std::min(next, last);
++  }
++  if (!next.is_max()) {
++    Schedule(next);
++  }
++}
++
++base::TimeDelta MinimizedWindowPolicy::DiscardTabs() {
+   // See ActiveTabLimitPolicy::Enforce() for why this is URGENT.
+   constexpr auto kReason = DiscardEligibilityPolicy::DiscardReason::URGENT;
+ 
+@@ -126,13 +157,25 @@ void MinimizedWindowPolicy::DiscardTabs() {
+       DiscardEligibilityPolicy::GetFromGraph(GetOwningGraph());
+   CHECK(eligibility_policy);
+ 
++  base::TimeDelta next = base::TimeDelta::Max();
+   std::vector<const PageNode*> pages;
+   for (const PageNode* page_node : GetOwningGraph()->GetAllPageNodes()) {
+     const auto* live_state =
+         PageLiveStateDecorator::Data::FromPageNode(page_node);
+     if (page_node->IsVisible() || !page_node->GetPrimaryMainFrameNode() ||
+-        (live_state && live_state->IsDiscarded()) ||
+-        !is_candidate_.Run(page_node)) {
++        (live_state && live_state->IsDiscarded())) {
++      continue;
++    }
++    const std::optional<base::TimeTicks> minimized_since =
++        minimized_since_.Run(page_node);
++    if (!minimized_since) {
++      continue;
++    }
++    // The page's time of the change is slightly later than the timer's start.
++    const base::TimeDelta rest =
++        *minimized_since + kDelay - base::TimeTicks::Now();
++    if (rest > base::Seconds(1)) {
++      next = std::min(next, rest);
+       continue;
+     }
+     if (eligibility_policy->CanDiscard(page_node, kReason,
+@@ -145,6 +188,7 @@ void MinimizedWindowPolicy::DiscardTabs() {
+     PageDiscardingHelper::GetFromGraph(GetOwningGraph())
+         ->ImmediatelyDiscardMultiplePages(pages, kReason);
+   }
++  return next;
+ }
+ 
+ }  // namespace performance_manager::policies
+diff --git a/chrome/browser/performance_manager/policies/minimized_window_policy.h b/chrome/browser/performance_manager/policies/minimized_window_policy.h
+index 974fc5d4d0..1fa2cf7f3e 100644
+--- a/chrome/browser/performance_manager/policies/minimized_window_policy.h
++++ b/chrome/browser/performance_manager/policies/minimized_window_policy.h
+@@ -5,6 +5,8 @@
+ #ifndef CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_MINIMIZED_WINDOW_POLICY_H_
+ #define CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_MINIMIZED_WINDOW_POLICY_H_
+ 
++#include <optional>
++
+ #include "base/functional/callback.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+@@ -23,12 +25,14 @@ class MinimizedWindowPolicy : public GraphOwned, public PageNodeObserver {
+   // doesn't cost a reload of every tab.
+   static constexpr base::TimeDelta kDelay = base::Seconds(30);
+ 
+-  // Returns true if the page may be discarded because of its window. Replaced
+-  // in tests, where there are no windows.
+-  using IsCandidateCallback = base::RepeatingCallback<bool(const PageNode*)>;
++  // Returns since when the page's window has been minimized, or nullopt if the
++  // page may not be discarded because of its window. Replaced in tests, where
++  // there are no windows.
++  using MinimizedSinceCallback =
++      base::RepeatingCallback<std::optional<base::TimeTicks>(const PageNode*)>;
+ 
+   MinimizedWindowPolicy();
+-  explicit MinimizedWindowPolicy(IsCandidateCallback is_candidate);
++  explicit MinimizedWindowPolicy(MinimizedSinceCallback minimized_since);
+   ~MinimizedWindowPolicy() override;
+ 
+   // Returns the instance, or nullptr if there is none.
+@@ -46,12 +50,17 @@ class MinimizedWindowPolicy : public GraphOwned, public PageNodeObserver {
+   void OnTakenFromGraph(Graph* graph) override;
+ 
+  private:
++  // Looks for tabs after `delay`, whatever happens in other windows until then.
+   void Schedule(base::TimeDelta delay);
+-  void DiscardTabs();
++  void OnTimer();
++  // Returns how long to wait for the next minimized window, or Max() if there
++  // is none.
++  base::TimeDelta DiscardTabs();
+ 
+-  const IsCandidateCallback is_candidate_;
++  const MinimizedSinceCallback minimized_since_;
+   bool enabled_ = false;
+   base::OneShotTimer timer_;
++  base::TimeTicks last_scheduled_time_;
+ };
+ 
+ }  // namespace performance_manager::policies
+diff --git a/chrome/browser/performance_manager/policies/minimized_window_policy_unittest.cc b/chrome/browser/performance_manager/policies/minimized_window_policy_unittest.cc
+index 0bef40a098..9d50d39986 100644
+--- a/chrome/browser/performance_manager/policies/minimized_window_policy_unittest.cc
++++ b/chrome/browser/performance_manager/policies/minimized_window_policy_unittest.cc
+@@ -5,7 +5,7 @@
+ #include "chrome/browser/performance_manager/policies/minimized_window_policy.h"
+ 
+ #include <memory>
+-#include <set>
++#include <optional>
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/test/bind.h"
+@@ -22,9 +22,9 @@ class MinimizedWindowPolicyTest
+     DiscardEligibilityPolicy::GetFromGraph(graph())
+         ->SetNoDiscardPatternsForProfile(
+             static_cast<PageNode*>(page_node())->GetBrowserContextID(), {});
+-    auto policy = std::make_unique<MinimizedWindowPolicy>(
+-        base::BindLambdaForTesting(
+-            [this](const PageNode*) { return is_candidate_; }));
++    auto policy =
++        std::make_unique<MinimizedWindowPolicy>(base::BindLambdaForTesting(
++            [this](const PageNode*) { return minimized_since_; }));
+     policy_ = policy.get();
+     graph()->PassToGraph(std::move(policy));
+   }
+@@ -46,7 +46,8 @@ class MinimizedWindowPolicyTest
+     ::testing::Mock::VerifyAndClearExpectations(discarder());
+   }
+ 
+-  bool is_candidate_ = true;
++  // Long ago, unless a test changes it.
++  std::optional<base::TimeTicks> minimized_since_ = base::TimeTicks();
+   raw_ptr<MinimizedWindowPolicy> policy_ = nullptr;
+ };
+ 
+@@ -64,11 +65,34 @@ TEST_F(MinimizedWindowPolicyTest, DoesNothingWhenDisabled) {
+ }
+ 
+ TEST_F(MinimizedWindowPolicyTest, KeepsOtherTabs) {
+-  is_candidate_ = false;
++  minimized_since_ = std::nullopt;
+   policy_->SetEnabled(true);
+   Wait(2 * MinimizedWindowPolicy::kDelay);
+ }
+ 
++// Switching tabs in another window hides one each time.
++TEST_F(MinimizedWindowPolicyTest, OtherWindowsDontPostponeIt) {
++  policy_->SetEnabled(true);
++  Wait(base::Seconds(4));
++  minimized_since_ = base::TimeTicks::Now();
++  for (int i = 0; i < 5; ++i) {
++    policy_->OnIsVisibleChanged(page_node());
++    Wait(base::Seconds(5));
++  }
++  ExpectDiscard();
++  Wait(MinimizedWindowPolicy::kDelay - base::Seconds(25));
++}
++
++TEST_F(MinimizedWindowPolicyTest, LaterWindowGetsTheWholeDelay) {
++  policy_->SetEnabled(true);
++  Wait(MinimizedWindowPolicy::kDelay / 2);
++  minimized_since_ = base::TimeTicks::Now();
++  policy_->OnIsVisibleChanged(page_node());
++  Wait(MinimizedWindowPolicy::kDelay - base::Seconds(1));
++  ExpectDiscard();
++  Wait(base::Seconds(1));
++}
++
+ TEST_F(MinimizedWindowPolicyTest, KeepsMusicUntilItStops) {
+   page_node()->SetIsAudible(true);
+   policy_->SetEnabled(true);
+-- 
+2.52.0.windows.1
+

@@ -1,5 +1,7 @@
 // Tests that the tabs of a minimized window become inactive, except the current one and those playing something. Usage: node minimize_test.mjs [outdir]
 // Opens two small windows for about 45 seconds. The music is too quiet to hear.
+// Run it alone, with nothing on top of its windows: Chromium counts a tab as visible until it has really been on the screen, so tabs opened
+// in a covered window stay active.
 import {browser, sleep} from './cdp.mjs';
 import {execFileSync} from 'node:child_process';
 import {createServer} from 'node:http';
@@ -18,10 +20,11 @@ try {
     const second = await ev(`return (await chrome.windows.create({url:'${base}/other1',width:700,height:500})).id`); await sleep(700); await open('/other2', second);
     const off = async () => Object.fromEntries((await ev(`return (await chrome.tabs.query({})).map(t=>[t.title,t.discarded])`)));
     const gpu = async () => { const p = (await send('SystemInfo.getProcessInfo')).processInfo.find(p => p.type === 'GPU'); return Number(execFileSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Process -Id ${p.id}).PrivateMemorySize64`], {encoding: 'utf8'})) / 2 ** 20; };
+    const use = async times => { for (let i = 0; i < times; i++) { await sleep(4850); await ev(`const t=(await chrome.tabs.query({windowId:${second},active:false}))[0];await chrome.tabs.update(t.id,{active:true})`); } };
     check('music is playing', await ev(`return (await chrome.tabs.query({audible:true})).length`) === 1);
-    await ev(`await chrome.windows.update(${first},{state:'minimized'})`); await sleep(20000);
+    await ev(`await chrome.windows.update(${first},{state:'minimized'})`); await use(4);
     let t = await off(); check('nothing happens in the first 20 seconds', !Object.values(t).some(Boolean), JSON.stringify(t));
-    await sleep(14000); t = await off();
+    await use(3); t = await off(); // Using another window must not put it off.
     check('unused tabs became inactive', t['/a'] && t['/b'], JSON.stringify(t));
     check('the current tab stayed active', t['/current'] === false); check('the music kept playing', t['/music'] === false && await ev(`return (await chrome.tabs.query({audible:true})).length`) === 1);
     check('the tab kept always active stayed active', t['/kept'] === false); check('the window that is still open is untouched', t['/other1'] === false && t['/other2'] === false);

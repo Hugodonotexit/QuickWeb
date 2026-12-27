@@ -1,0 +1,75 @@
+# QuickWeb help
+
+Short answers about the parts of QuickWeb that have a "Learn more" link. Is your question not here, or does something not work? [Open an issue](https://github.com/Hugodonotexit/QuickWeb/issues).
+
+## Settings and data
+
+### Sync
+Settings > Your QuickWeb creates a sync code. Enter the same code on your other computers to share bookmarks, passwords, settings, extensions and open tabs. Everything except the list of your computers is encrypted before it is sent. Keep the code safe: whoever has it can read the data, and nobody can recover a lost one. The server is [quickweb.zetalon.com](https://quickweb.zetalon.com).
+
+### Profiles
+A profile keeps its own bookmarks, passwords, history and settings. Select the picture at the end of the toolbar to add one or to switch.
+
+### Reset settings
+Settings > Reset settings puts the search engine, new tab page, startup pages and pinned tabs back, and turns extensions off. Bookmarks, history and passwords stay.
+
+### Settings changed by an extension or an organization
+Extensions can change the search engine, the new tab page and the startup page. Remove the extension in the menu > Extensions to get your own choice back. If a computer belongs to a company or school, its administrator can fix some settings; quickweb://management shows whether that is so.
+
+### Privacy
+Incognito windows don't save history, cookies or form entries once they are closed. Sites, your network's owner and your internet provider can still see what you do.
+
+## Memory and speed
+
+### Inactive tabs
+QuickWeb keeps a few tabs loaded and frees the memory of the others. They load again when you select them. Right-click a tab to always keep it active or to make it inactive, and choose the number of active tabs in Settings > Performance.
+
+### Battery
+Energy Saver lowers the frame rate and background work while the computer runs on battery.
+
+### Preloading
+QuickWeb can load pages it expects you to open next. That makes them open faster and uses more data.
+
+## Sites
+
+### Site permissions
+Select the icon to the left of the address to see and change what a site may use: the camera, microphone, location, notifications, Bluetooth, USB, serial and HID devices. Settings > Privacy and security > Site settings lists all sites.
+
+### Cookies
+Settings > Privacy and security controls whether sites may use cookies from other sites. If a site doesn't work without them, allow them for that site with the icon in the address bar.
+
+### Connection problems
+If a page doesn't load, check the network, the date and time of the computer, and antivirus software or a proxy that inspects connections. quickweb://connection-help lists common causes of security warnings.
+
+### Pages that crash
+Reload the page first. If it crashes again, close other tabs or programs to free memory, turn extensions off to see whether one of them is the cause, and restart QuickWeb.
+
+### Dangerous sites and downloads
+QuickWeb has no list of dangerous sites. Browsers that warn about them mostly ask Google's Safe Browsing, which needs a key from Google that QuickWeb doesn't have. So check the address before you enter a password, above all after following a link in a message.
+
+QuickWeb does warn when a site's certificate is wrong, when a connection isn't encrypted, and about some types of files that can harm a computer. Windows Defender checks downloaded files as well. Don't enter passwords or keep a file after such a warning unless you are sure about it.
+
+## Passwords and forms
+
+### Passwords
+Passwords are stored encrypted on your computer, and in your sync data if you use a sync code. See and change them in the menu > Passwords and autofill > Password manager. Import and export are in the password manager's settings.
+
+### Passkeys
+A passkey signs you in with your fingerprint, face or PIN through Windows Hello or a phone. Windows keeps the passkeys of this computer: Windows Settings > Accounts > Passkeys.
+
+## Other parts
+
+### Extensions
+QuickWeb runs extensions from the Chrome Web Store. Extensions from other places can only be loaded with the developer mode on the Extensions page.
+
+### Tab groups
+Right-click a tab to put it in a group. Tabs opened from a page can join its group by themselves.
+
+### Installed web apps
+A site can be installed as an app with its own window from the menu > Cast, save and share.
+
+### Casting
+QuickWeb finds Chromecast devices in the same network. The computer and the device have to be in the same Wi-Fi network, and a firewall mustn't block it.
+
+### Windows versions
+QuickWeb needs a 64-bit Windows 10 or 11.
