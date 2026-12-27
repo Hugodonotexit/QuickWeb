@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:42:27 +1030
+Subject: [PATCH] Optimize PDF, video and call code for speed again
+
+The PGO profile never runs this code, so all of it was compiled for size.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ build/config/BUILDCONFIG.gn | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/build/config/BUILDCONFIG.gn b/build/config/BUILDCONFIG.gn
+index 7e5ebec419..cc234f65e4 100644
+--- a/build/config/BUILDCONFIG.gn
++++ b/build/config/BUILDCONFIG.gn
+@@ -587,6 +587,32 @@ foreach(_target_type,
+     target(_target_type, target_name) {
+       forward_variables_from(invoker, "*", TESTONLY_AND_VISIBILITY)
+       forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
++
++      # QuickWeb: The runs that the PGO profile comes from open no PDF file and
++      # make no video call. With the profile, all of this code counts as cold
++      # and is compiled for size. Without it, it gets the usual optimization.
++      if (defined(configs) &&
++          filter_include([ get_path_info(".", "abspath") + "/" ],
++                         [
++                           "//pdf/*",
++                           "//third_party/dav1d/*",
++                           "//third_party/freetype/*",
++                           "//third_party/libaom/*",
++                           "//third_party/libjpeg_turbo/*",
++                           "//third_party/libvpx/*",
++                           "//third_party/libxml/*",
++                           "//third_party/libxslt/*",
++                           "//third_party/libyuv/*",
++                           "//third_party/pdfium/*",
++                           "//third_party/webrtc/*",
++                         ]) != []) {
++        _configs = filter_exclude(
++                configs,
++                [ "//build/config/compiler/pgo:default_pgo_flags" ])
++        configs = []
++        configs = _configs
++      }
++
+       if (!defined(inputs)) {
+         inputs = []
+       }
+-- 
+2.52.0.windows.1
+

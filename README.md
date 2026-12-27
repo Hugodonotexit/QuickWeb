@@ -25,12 +25,13 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 - **Interrupted parallel downloads resume correctly.** Chromium's own version, which is off by default on desktop, can damage the file.
 - **Less work at startup.** The browser no longer loads Windows' performance counters at every start (about 0.2 s of CPU time), or runs a profiler whose results only Google Chrome uploads.
 - **Video encoders are looked up only when a page needs one.** This saved about 0.4 s of CPU time on the news and video sites tested.
-- **A smaller program.** Code that rarely runs is compiled for size, which takes the main file from 302 to 280 MB without a measurable difference in speed. The voice of the reading mode (25 MB) is downloaded only when you first open that mode.
+- **A smaller program.** Code that rarely runs is compiled for size, which takes the main file from 302 to 286 MB without a measurable difference in speed. PDF files, video and video calls are left out of this and compiled for speed instead: in a test with four PDF files, opening them takes 2 to 4% less time than before and drawing the thumbnails 12 to 15% less. The voice of the reading mode (25 MB) is downloaded only when you first open that mode.
 - **Less repeated work.** Windows is asked for the monitor setup at most once a second instead of for every frame, and measurements that only Google Chrome uploads are skipped.
 - **Its own identity.** Name, version, logo, dark blue look, profile folder and settings are separate from Chrome and Chromium.
 - **Sync without an account.** Settings > You and Google creates a sync code; enter it on your other computers to share bookmarks, passwords, settings, extensions and open tabs. Everything except the list of your computers is encrypted before it is sent. Whoever has the code can read the data, and nobody can recover a lost code. Browsing history isn't synced. The server is quickweb.zetalon.com.
 - **Import from Chrome, Edge and Opera.** QuickWeb offers this the first time it opens. Later, Settings > You and Google > Import bookmarks and settings copies the bookmarks and history of Google Chrome, Microsoft Edge, Opera or Opera GX, once. Open tabs aren't copied. For passwords, export a CSV file there and import it in QuickWeb's password manager.
 - **Translate without an account.** Right-click a page or selected text to open its translation on Google Translate's website in a new tab. Nothing is sent before you click. Google can't open pages that need a login; select their text instead.
+- **Tools for PDF files.** The sidebar of the PDF viewer has a Tools tab: highlight, underline or strike out text, add comments, rectangles, arrows and your signature, and save the text or pictures of the pages. Organize pages puts pages in another order, turns, deletes and extracts them, and adds other PDFs, pictures or blank pages. The Comments tab lists everything marked in the file. All of it happens on your computer. When pages are left out, the new file has nothing of them, but also no bookmarks, form fields or password. Changing existing text, setting a password and making a file smaller aren't possible.
 - **Start with Windows.** Settings > On startup can open QuickWeb when Windows starts. It is off by default.
 - **H.264 and AAC come from Windows.** Most video sites need these formats. QuickWeb contains no decoder or encoder for them: it uses the graphics card, or Windows' own decoder if the card can't play a video. 10-bit H.264, which few sites use, doesn't play. Windows "N" editions need Microsoft's free Media Feature Pack for this.
 - **Protected video.** PlayReady, the copy protection in Windows 11, is on if the graphics hardware supports it. Widevine isn't included.
@@ -157,6 +158,7 @@ node import_test.mjs
 node ads_test.mjs
 node islands_test.mjs
 node translate_test.mjs
+node pdf_tools_test.mjs
 node camera_service_test.mjs
 node minimize_test.mjs
 node hover_test.mjs
@@ -171,6 +173,7 @@ node bench.mjs memory
 node bench.mjs load
 node bench.mjs speedometer
 node worker_speed.mjs
+node pdf_speed.mjs 5 folder-with-pdfs QuickWeb=Baseline
 node compare.mjs speedometer 5 QuickWeb=Baseline "Chrome=C:\Program Files\Google\Chrome\Application\chrome.exe"
 ```
 
