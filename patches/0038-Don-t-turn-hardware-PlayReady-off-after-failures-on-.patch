@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 19:06:07 +1030
+Subject: [PATCH] Don't turn hardware PlayReady off after failures on another
+ site
+
+After two failures in twenty plays, Chromium refuses hardware secure
+decryption for 30 to 180 days on every site that has no record of its own.
+In Chrome such sites fall back to Widevine. Here Netflix and Amazon Music
+just stopped playing after Spotify and Prime Video had failed.
+
+Also remove the two rules that were made only for Spotify, which can't play
+anyway: other sites that use the names of Widevine's security levels get the
+same answers as before again.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../cdm/renderer/playready_key_system_info.cc |  8 ++---
+ media/base/media_switches.cc                  |  6 +++-
+ .../media/key_system_config_selector.cc       | 32 -------------------
+ 3 files changed, 7 insertions(+), 39 deletions(-)
+
+diff --git a/components/cdm/renderer/playready_key_system_info.cc b/components/cdm/renderer/playready_key_system_info.cc
+index 7fb35b07da..699fc73427 100644
+--- a/components/cdm/renderer/playready_key_system_info.cc
++++ b/components/cdm/renderer/playready_key_system_info.cc
+@@ -119,12 +119,8 @@ EmeConfig::Rule PlayReadyKeySystemInfo::GetRobustnessConfigRule(
+     return EmeConfig{.hw_secure_codecs = EmeConfigRuleState::kRequired};
+   }
+ 
+-  // Without a robustness, the key system means software security. Some sites
+-  // (Spotify) ask every key system with the names of Widevine. Software
+-  // security is what those two stand for.
+-  if (requested_robustness.empty() || requested_robustness == "2000" ||
+-      requested_robustness == "SW_SECURE_CRYPTO" ||
+-      requested_robustness == "SW_SECURE_DECODE") {
++  // Without a robustness, the key system means software security.
++  if (requested_robustness.empty() || requested_robustness == "2000") {
+     return EmeConfig{.hw_secure_codecs = EmeConfigRuleState::kNotAllowed};
+   }
+ 
+diff --git a/media/base/media_switches.cc b/media/base/media_switches.cc
+index e700db81bd..573589391a 100644
+--- a/media/base/media_switches.cc
++++ b/media/base/media_switches.cc
+@@ -694,8 +694,12 @@ BASE_FEATURE(kHardwareSecureDecryptionAv1, base::FEATURE_ENABLED_BY_DEFAULT);
+ // (CDM) after failures or crashes to fallback to software secure CDMs. If this
+ // feature is disabled, the fallback will never happen and users could be stuck
+ // in playback failures.
++//
++// QuickWeb leaves this off. Sites that ask for hardware secure PlayReady don't
++// fall back to anything that plays, and two failures on one site would turn it
++// off for months on every site that hasn't played yet.
+ BASE_FEATURE(kHardwareSecureDecryptionFallback,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ // Whether disabling hardware secure Content Decryption Module
+ // (CDM) after failures or crashes to fallback to software secure CDMs should
+ // use per site logic.
+diff --git a/third_party/blink/renderer/platform/media/key_system_config_selector.cc b/third_party/blink/renderer/platform/media/key_system_config_selector.cc
+index 99a12443ce..41b470dd1c 100644
+--- a/third_party/blink/renderer/platform/media/key_system_config_selector.cc
++++ b/third_party/blink/renderer/platform/media/key_system_config_selector.cc
+@@ -43,29 +43,6 @@ using ::media::EncryptionScheme;
+ using EmeFeatureRequirement = WebMediaKeySystemConfiguration::Requirement;
+ using EmeEncryptionScheme = WebMediaKeySystemMediaCapability::EncryptionScheme;
+ 
+-#if BUILDFLAG(IS_WIN)
+-// True if a site asks for hardware secure PlayReady but says that its sound has
+-// only software protection. Windows would play such sound silently. Spotify
+-// tries every key system with the same names of security levels and prefers
+-// this one, so without a refusal it never gets to the software secure one.
+-bool WouldPlayReadyBeSilent(
+-    const std::string& key_system,
+-    const std::vector<WebMediaKeySystemConfiguration>& configurations) {
+-  if (key_system != "com.microsoft.playready.recommendation.3000") {
+-    return false;
+-  }
+-  for (const auto& configuration : configurations) {
+-    for (const auto& capability : configuration.audio_capabilities) {
+-      if (capability.robustness.ContainsOnlyAscii() &&
+-          capability.robustness.Ascii().starts_with("SW_SECURE_")) {
+-        return true;
+-      }
+-    }
+-  }
+-  return false;
+-}
+-#endif  // BUILDFLAG(IS_WIN)
+-
+ EmeConfig::Rule GetDistinctiveIdentifierConfigRule(
+     EmeFeatureSupport support,
+     EmeFeatureRequirement requirement) {
+@@ -1045,15 +1022,6 @@ void KeySystemConfigSelector::SelectConfig(
+     return;
+   }
+ 
+-#if BUILDFLAG(IS_WIN)
+-  if (WouldPlayReadyBeSilent(key_system_ascii, candidate_configurations)) {
+-    DVLOG(1) << "Rejecting requested configuration because "
+-             << "the sound needs software secure PlayReady.";
+-    std::move(cb).Run(Status::kUnsupportedConfigs, nullptr, nullptr);
+-    return;
+-  }
+-#endif  // BUILDFLAG(IS_WIN)
+-
+   const bool is_encrypted_media_enabled =
+       media_permission_->IsEncryptedMediaEnabled();
+ 
+-- 
+2.52.0.windows.1
+
