@@ -1,0 +1,1661 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 22:26:57 +1030
+Subject: [PATCH] Warn about dangerous sites
+
+QuickWeb has no Safe Browsing. It now checks the site of every page
+against the free Phishing.Database list and shows a full-page warning,
+with a way to continue. The list is downloaded about once a day and
+checked on the PC, so no visited site is sent to anyone. A switch in
+Settings > Privacy and security > Security turns it off.
+
+Popular sites and shared hosters are never blocked as a whole, because
+the list sometimes names them by mistake. Frames inside pages are not
+checked.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/generated_resources.grd            |  13 +
+ chrome/app/settings_strings.grdp              |   8 +
+ chrome/browser/BUILD.gn                       |   5 +
+ chrome/browser/chrome_browser_main_win.cc     |   7 +
+ chrome/browser/chrome_browser_main_win.h      |   7 +
+ ...ent_browser_client_navigation_throttles.cc |   8 +
+ .../api/settings_private/prefs_util.cc        |   3 +
+ chrome/browser/prefs/BUILD.gn                 |   1 +
+ chrome/browser/prefs/browser_prefs.cc         |   2 +
+ .../browser/quickweb_site_warnings/BUILD.gn   |  58 ++++
+ .../site_warning_page.cc                      | 166 +++++++++++
+ .../site_warning_page.h                       |  56 ++++
+ .../site_warnings_prefs.cc                    |  20 ++
+ .../site_warnings_prefs.h                     |  26 ++
+ .../site_warnings_service.cc                  | 275 ++++++++++++++++++
+ .../site_warnings_service.h                   |  96 ++++++
+ .../site_warnings_throttle.cc                 | 100 +++++++
+ .../site_warnings_throttle.h                  |  47 +++
+ .../security/security_page.html.ts            |   7 +
+ .../settings_localized_strings_provider.cc    |   4 +
+ components/BUILD.gn                           |   1 +
+ components/quickweb_site_list/BUILD.gn        |  30 ++
+ components/quickweb_site_list/DEPS            |   5 +
+ components/quickweb_site_list/site_list.cc    | 180 ++++++++++++
+ components/quickweb_site_list/site_list.h     |  60 ++++
+ .../quickweb_site_list/site_list_unittest.cc  | 149 ++++++++++
+ 26 files changed, 1334 insertions(+)
+ create mode 100644 chrome/browser/quickweb_site_warnings/BUILD.gn
+ create mode 100644 chrome/browser/quickweb_site_warnings/site_warning_page.cc
+ create mode 100644 chrome/browser/quickweb_site_warnings/site_warning_page.h
+ create mode 100644 chrome/browser/quickweb_site_warnings/site_warnings_prefs.cc
+ create mode 100644 chrome/browser/quickweb_site_warnings/site_warnings_prefs.h
+ create mode 100644 chrome/browser/quickweb_site_warnings/site_warnings_service.cc
+ create mode 100644 chrome/browser/quickweb_site_warnings/site_warnings_service.h
+ create mode 100644 chrome/browser/quickweb_site_warnings/site_warnings_throttle.cc
+ create mode 100644 chrome/browser/quickweb_site_warnings/site_warnings_throttle.h
+ create mode 100644 components/quickweb_site_list/BUILD.gn
+ create mode 100644 components/quickweb_site_list/DEPS
+ create mode 100644 components/quickweb_site_list/site_list.cc
+ create mode 100644 components/quickweb_site_list/site_list.h
+ create mode 100644 components/quickweb_site_list/site_list_unittest.cc
+
+diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
+index 79f68a7992..37c812c0bc 100644
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -3796,6 +3796,19 @@ are declared in tools/grit/grit_args.gni.
+         </message>
+       </if>
+ 
++      <!-- Warnings about dangerous sites -->
++      <if expr="is_win">
++        <message name="IDS_QUICKWEB_SITE_WARNING_PRIMARY" desc="Main text of the full-page warning about a dangerous site">
++          &lt;strong&gt;<ph name="HOST">$1<ex>example.com</ex></ph>&lt;/strong&gt; is on a list of sites that steal passwords, card numbers or other personal details. &lt;a href="#" id="learn-more-link"&gt;Learn more&lt;/a&gt;
++        </message>
++        <message name="IDS_QUICKWEB_SITE_WARNING_EXPLANATION" desc="Text in the details of the full-page warning about a dangerous site">
++          The list is made by the Phishing.Database project, and it can be wrong. QuickWeb checked it on this PC and didn't tell anyone which site you wanted to visit.
++        </message>
++        <message name="IDS_QUICKWEB_SITE_WARNING_PROCEED" desc="Text in the details of the full-page warning about a dangerous site, with a link that opens the site anyway">
++          If you're sure that this site is safe, you can &lt;a href="#" id="proceed-link"&gt;continue anyway&lt;/a&gt;.
++        </message>
++      </if>
++
+       <!-- Pin InfoBar Experimental strings -->
+       <if expr="is_win">
+         <message name="IDS_PIN_INFOBAR_EXPERIMENTAL_BUTTON_1" translateable="false" desc="Button text for the experimental pin infobar version 1 on Windows">
+diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
+index 9097d4b833..4e765d2a72 100644
+--- a/chrome/app/settings_strings.grdp
++++ b/chrome/app/settings_strings.grdp
+@@ -1871,6 +1871,14 @@
+       Your security settings were upgraded
+     </message>
+ 
++    <if expr="is_win">
++      <message name="IDS_SETTINGS_SITE_WARNINGS" desc="Label of a toggle in Security settings that makes the browser warn about dangerous sites">
++        Warn about dangerous sites
++      </message>
++      <message name="IDS_SETTINGS_SITE_WARNINGS_DESCRIPTION" desc="Explanation below the toggle that makes the browser warn about dangerous sites">
++        Get a warning before a site opens that is known for stealing passwords or card numbers. QuickWeb downloads a list of these sites about once a day and checks it on this PC, so the sites that you visit aren't sent to anyone.
++      </message>
++    </if>
+     <!-- Secure Connections -->
+     <message name="IDS_SETTINGS_SECURE_CONNECTIONS_SECTION_TITLE" desc="Title of the Secure Connections section in Security settings">
+       Secure connections
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index d61a4b20da..c353e91415 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1735,6 +1735,8 @@ source_set("core") {
+       "//chrome/browser/install_verification:impl",
+       "//chrome/browser/os_crypt",
+       "//chrome/browser/platform_experience:prefs",
++      "//chrome/browser/quickweb_site_warnings",
++      "//chrome/browser/quickweb_site_warnings:prefs",
+       "//chrome/browser/quickweb_update",
+       "//chrome/browser/quickweb_update:prefs",
+       "//chrome/browser/shortcuts",
+@@ -3343,6 +3345,9 @@ source_set("browser") {
+       "//chrome/browser/ui/webui/side_panel/customize_chrome:mojo_bindings",
+     ]
+   }
++  if (is_win) {
++    deps += [ "//chrome/browser/quickweb_site_warnings:impl" ]
++  }
+   if (is_win || is_chromeos) {
+     deps += [
+       "//chrome/browser/ui/webui/signin:inline_login",
+diff --git a/chrome/browser/chrome_browser_main_win.cc b/chrome/browser/chrome_browser_main_win.cc
+index a797ba2ebd..eba99fc935 100644
+--- a/chrome/browser/chrome_browser_main_win.cc
++++ b/chrome/browser/chrome_browser_main_win.cc
+@@ -67,6 +67,7 @@
+ #include "chrome/browser/platform_experience/prefs.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/profiles/profile_shortcut_manager.h"
++#include "chrome/browser/quickweb_site_warnings/site_warnings_service.h"
+ #include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
+ #include "chrome/browser/quickweb_update/quickweb_update_service.h"
+ #include "chrome/browser/quickweb_update/quickweb_update_startup.h"
+@@ -736,6 +737,7 @@ int ChromeBrowserMainPartsWin::PostCreateThreads() {
+ }
+ 
+ void ChromeBrowserMainPartsWin::PostMainMessageLoopRun() {
++  site_warnings_service_.reset();
+   update_service_.reset();
+   base::ImportantFileWriterCleaner::GetInstance().Stop();
+ 
+@@ -757,6 +759,11 @@ void ChromeBrowserMainPartsWin::ShowMissingLocaleMessageBox() {
+ void ChromeBrowserMainPartsWin::PreProfileInit() {
+   ChromeBrowserMainParts::PreProfileInit();
+ 
++  // The first pages can open as soon as there is a profile.
++  site_warnings_service_ =
++      std::make_unique<quickweb_site_warnings::SiteWarningsService>(
++          g_browser_process->local_state());
++
+   // Create the module database and hook up the in-process module watcher. This
+   // needs to be done before any child processes are initialized as the
+   // `ModuleDatabase` is an endpoint for IPC from child processes.
+diff --git a/chrome/browser/chrome_browser_main_win.h b/chrome/browser/chrome_browser_main_win.h
+index e24848d132..1996f5e232 100644
+--- a/chrome/browser/chrome_browser_main_win.h
++++ b/chrome/browser/chrome_browser_main_win.h
+@@ -20,6 +20,10 @@
+ #include "chrome/browser/google/did_run_updater_win.h"
+ #endif
+ 
++namespace quickweb_site_warnings {
++class SiteWarningsService;
++}
++
+ namespace quickweb_update {
+ class QuickWebUpdateService;
+ }
+@@ -103,6 +107,9 @@ class ChromeBrowserMainPartsWin : public ChromeBrowserMainParts {
+   // Watches module load events and forwards them to the ModuleDatabase.
+   std::unique_ptr<ModuleWatcher> module_watcher_;
+ 
++  std::unique_ptr<quickweb_site_warnings::SiteWarningsService>
++      site_warnings_service_;
++
+   // Null if this copy of QuickWeb can't be updated.
+   std::unique_ptr<quickweb_update::QuickWebUpdateService> update_service_;
+ };
+diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+index fddf9df6e0..1c03bf0857 100644
+--- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
++++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+@@ -162,6 +162,10 @@
+ #include "chrome/browser/ui/webui/app_settings/web_app_settings_navigation_throttle.h"
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ 
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/quickweb_site_warnings/site_warnings_throttle.h"
++#endif  // BUILDFLAG(IS_WIN)
++
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+ #include "chrome/browser/safe_browsing/interstitials/delayed_warning_navigation_throttle.h"
+ #include "chrome/browser/safe_browsing/safe_browsing_service.h"
+@@ -423,6 +427,10 @@ void CreateAndAddChromeThrottlesForNavigation(
+ 
+   LookalikeUrlNavigationThrottle::MaybeCreateAndAdd(registry);
+ 
++#if BUILDFLAG(IS_WIN)
++  quickweb_site_warnings::SiteWarningsThrottle::MaybeCreateAndAdd(registry);
++#endif  // BUILDFLAG(IS_WIN)
++
+   PDFIFrameNavigationThrottle::MaybeCreateAndAdd(registry);
+ 
+ #if BUILDFLAG(ENABLE_PDF)
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index 10de9dd4bf..1f9a3c8046 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -84,6 +84,7 @@
+ #include "extensions/common/extension.h"
+ 
+ #if BUILDFLAG(IS_WIN)
++#include "chrome/browser/quickweb_site_warnings/site_warnings_prefs.h"
+ #include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
+ #endif
+ 
+@@ -1244,6 +1245,8 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   (*s_allowlist)[::prefs::kHardwareAccelerationModeEnabled] =
+       settings_api::PrefType::kBoolean;
+ #if BUILDFLAG(IS_WIN)
++  (*s_allowlist)[quickweb_site_warnings::kEnabled] =
++      settings_api::PrefType::kBoolean;
+   (*s_allowlist)[quickweb_update::kAutoUpdate] =
+       settings_api::PrefType::kBoolean;
+   (*s_allowlist)[::prefs::kForegroundLaunchOnLogin] =
+diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
+index dcbb287944..c12237aee2 100644
+--- a/chrome/browser/prefs/BUILD.gn
++++ b/chrome/browser/prefs/BUILD.gn
+@@ -366,6 +366,7 @@ source_set("impl") {
+     deps += [
+       "//chrome/browser:font_prewarmer_tab_helper",
+       "//chrome/browser/os_crypt",
++      "//chrome/browser/quickweb_site_warnings:prefs",
+       "//chrome/browser/quickweb_update:prefs",
+       "//chrome/browser/ui:network_profile_bubble",
+       "//chrome/browser/webnn",
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index d85d7c83c0..ba2192a952 100644
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -528,6 +528,7 @@
+ #include "chrome/browser/media/cdm_pref_service_helper.h"
+ #include "chrome/browser/media/media_foundation_service_monitor.h"
+ #include "chrome/browser/os_crypt/app_bound_encryption_provider_win.h"
++#include "chrome/browser/quickweb_site_warnings/site_warnings_prefs.h"
+ #include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
+ #include "chrome/browser/webnn/webnn_prefs.h"
+ #include "components/os_crypt/async/browser/dpapi_key_provider.h"
+@@ -2031,6 +2032,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+   webnn::RegisterLocalPrefs(registry);
+   registry->RegisterStringPref(prefs::kPreviousIsolationState, std::string());
+   registry->RegisterBooleanPref(prefs::kForegroundLaunchOnLogin, false);
++  quickweb_site_warnings::RegisterLocalStatePrefs(registry);
+   quickweb_update::RegisterLocalStatePrefs(registry);
+   registry->RegisterBooleanPref(prefs::kStartupLaunchInfobarAccepted, false);
+   registry->RegisterTimePref(prefs::kStartupLaunchInfobarLastDeclinedTime,
+diff --git a/chrome/browser/quickweb_site_warnings/BUILD.gn b/chrome/browser/quickweb_site_warnings/BUILD.gn
+new file mode 100644
+index 0000000000..d96261fc54
+--- /dev/null
++++ b/chrome/browser/quickweb_site_warnings/BUILD.gn
+@@ -0,0 +1,58 @@
++# Copyright 2026 The QuickWeb Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++assert(is_win, "QuickWeb is only for Windows")
++
++source_set("prefs") {
++  sources = [
++    "site_warnings_prefs.cc",
++    "site_warnings_prefs.h",
++  ]
++
++  deps = [
++    "//base",
++    "//components/prefs",
++  ]
++}
++
++source_set("quickweb_site_warnings") {
++  sources = [
++    "site_warning_page.h",
++    "site_warnings_service.h",
++    "site_warnings_throttle.h",
++  ]
++
++  public_deps = [
++    "//base",
++    "//components/prefs",
++    "//components/quickweb_site_list",
++    "//components/security_interstitials/content:security_interstitial_page",
++    "//content/public/browser",
++    "//url",
++  ]
++}
++
++source_set("impl") {
++  sources = [
++    "site_warning_page.cc",
++    "site_warnings_service.cc",
++    "site_warnings_throttle.cc",
++  ]
++
++  public_deps = [ ":quickweb_site_warnings" ]
++
++  deps = [
++    ":prefs",
++    "//chrome/app:generated_resources",
++    "//chrome/browser:browser_process",
++    "//chrome/browser/profiles:profile",
++    "//chrome/common",
++    "//components/security_interstitials/core",
++    "//components/strings:components_strings",
++    "//net",
++    "//services/network/public/cpp",
++    "//services/network/public/mojom",
++    "//ui/base",
++  ]
++}
+diff --git a/chrome/browser/quickweb_site_warnings/site_warning_page.cc b/chrome/browser/quickweb_site_warnings/site_warning_page.cc
+new file mode 100644
+index 0000000000..1c67534550
+--- /dev/null
++++ b/chrome/browser/quickweb_site_warnings/site_warning_page.cc
+@@ -0,0 +1,166 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_site_warnings/site_warning_page.h"
++
++#include <memory>
++#include <set>
++#include <utility>
++
++#include "base/memory/ptr_util.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/supports_user_data.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/common/url_constants.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/security_interstitials/content/security_interstitial_controller_client.h"
++#include "components/security_interstitials/content/settings_page_helper.h"
++#include "components/security_interstitials/core/common_string_util.h"
++#include "components/security_interstitials/core/controller_client.h"
++#include "components/security_interstitials/core/metrics_helper.h"
++#include "components/strings/grit/components_strings.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "url/gurl.h"
++
++namespace quickweb_site_warnings {
++
++namespace {
++
++constexpr char kHelpUrl[] =
++    "https://github.com/Hugodonotexit/QuickWeb/blob/main/HELP.md"
++    "#dangerous-site-warnings";
++
++// The websites on the list that the user chose to open in a tab.
++class AllowedSites : public base::SupportsUserData::Data {
++ public:
++  static AllowedSites* Get(content::WebContents* web_contents) {
++    return static_cast<AllowedSites*>(web_contents->GetUserData(kKey));
++  }
++
++  static AllowedSites& GetOrCreate(content::WebContents* web_contents) {
++    if (!Get(web_contents)) {
++      web_contents->SetUserData(kKey, std::make_unique<AllowedSites>());
++    }
++    return *Get(web_contents);
++  }
++
++  std::set<std::string>& sites() { return sites_; }
++
++ private:
++  static constexpr const void* const kKey = &kKey;
++
++  std::set<std::string> sites_;
++};
++
++std::unique_ptr<security_interstitials::SecurityInterstitialControllerClient>
++CreateControllerClient(content::WebContents* web_contents, const GURL& url) {
++  security_interstitials::MetricsHelper::ReportDetails details;
++  details.metric_prefix = "quickweb_site_warning";
++  return std::make_unique<
++      security_interstitials::SecurityInterstitialControllerClient>(
++      web_contents,
++      std::make_unique<security_interstitials::MetricsHelper>(
++          url, details, /*history_service=*/nullptr),
++      Profile::FromBrowserContext(web_contents->GetBrowserContext())
++          ->GetPrefs(),
++      g_browser_process->GetApplicationLocale(),
++      chrome::ChromeUINewTabURLAsGURL(), /*settings_page_helper=*/nullptr);
++}
++
++}  // namespace
++
++// static
++const security_interstitials::SecurityInterstitialPage::TypeID
++    SiteWarningPage::kTypeForTesting = &SiteWarningPage::kTypeForTesting;
++
++SiteWarningPage::SiteWarningPage(content::WebContents* web_contents,
++                                 const GURL& url,
++                                 std::string site)
++    : security_interstitials::SecurityInterstitialPage(
++          web_contents,
++          url,
++          CreateControllerClient(web_contents, url)),
++      site_(std::move(site)) {}
++
++SiteWarningPage::~SiteWarningPage() = default;
++
++// static
++bool SiteWarningPage::IsAllowed(content::WebContents* web_contents,
++                                const std::string& site) {
++  AllowedSites* allowed = AllowedSites::Get(web_contents);
++  return allowed && allowed->sites().contains(site);
++}
++
++void SiteWarningPage::OnInterstitialClosing() {}
++
++void SiteWarningPage::CommandReceived(const std::string& command) {
++  int number = 0;
++  if (!base::StringToInt(command, &number)) {
++    // The page also says when it has loaded.
++    return;
++  }
++  switch (number) {
++    case security_interstitials::CMD_DONT_PROCEED:
++      controller()->GoBackAfterNavigationCommitted();
++      break;
++    case security_interstitials::CMD_PROCEED:
++      AllowedSites::GetOrCreate(web_contents()).sites().insert(site_);
++      controller()->Reload();
++      break;
++    case security_interstitials::CMD_OPEN_HELP_CENTER:
++      controller()->OpenUrlInNewForegroundTab(GURL(kHelpUrl));
++      break;
++    default:
++      break;
++  }
++}
++
++security_interstitials::SecurityInterstitialPage::TypeID
++SiteWarningPage::GetTypeForTesting() {
++  return kTypeForTesting;
++}
++
++void SiteWarningPage::PopulateInterstitialStrings(
++    base::DictValue& load_time_data) {
++  load_time_data.Set("type", "SAFEBROWSING");
++  load_time_data.Set("overridable", true);
++  load_time_data.Set("disableKeyboardOverride", false);
++  load_time_data.Set("hide_primary_button", false);
++  load_time_data.Set("billing", false);
++  load_time_data.Set("phishing", true);
++  load_time_data.Set(security_interstitials::kDisplayCheckBox, false);
++  load_time_data.Set(security_interstitials::kDisplayEnhancedProtectionMessage,
++                     false);
++  load_time_data.Set(security_interstitials::kOptInLink, "");
++  load_time_data.Set(security_interstitials::kEnhancedProtectionMessage, "");
++
++  load_time_data.Set("tabTitle",
++                     l10n_util::GetStringUTF16(IDS_SAFEBROWSING_V3_TITLE));
++  load_time_data.Set("heading",
++                     l10n_util::GetStringUTF16(IDS_SAFEBROWSING_HEADING));
++  load_time_data.Set(
++      "primaryParagraph",
++      l10n_util::GetStringFUTF16(
++          IDS_QUICKWEB_SITE_WARNING_PRIMARY,
++          security_interstitials::common_string_util::GetFormattedHostName(
++              request_url())));
++  load_time_data.Set(
++      "primaryButtonText",
++      l10n_util::GetStringUTF16(IDS_SAFEBROWSING_OVERRIDABLE_SAFETY_BUTTON));
++  load_time_data.Set(
++      "openDetails",
++      l10n_util::GetStringUTF16(IDS_SAFEBROWSING_V3_OPEN_DETAILS_BUTTON));
++  load_time_data.Set(
++      "closeDetails",
++      l10n_util::GetStringUTF16(IDS_SAFEBROWSING_V3_CLOSE_DETAILS_BUTTON));
++  load_time_data.Set(
++      "explanationParagraph",
++      l10n_util::GetStringUTF16(IDS_QUICKWEB_SITE_WARNING_EXPLANATION));
++  load_time_data.Set("finalParagraph", l10n_util::GetStringUTF16(
++                                           IDS_QUICKWEB_SITE_WARNING_PROCEED));
++}
++
++}  // namespace quickweb_site_warnings
+diff --git a/chrome/browser/quickweb_site_warnings/site_warning_page.h b/chrome/browser/quickweb_site_warnings/site_warning_page.h
+new file mode 100644
+index 0000000000..fbdff71d73
+--- /dev/null
++++ b/chrome/browser/quickweb_site_warnings/site_warning_page.h
+@@ -0,0 +1,56 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_SITE_WARNINGS_SITE_WARNING_PAGE_H_
++#define CHROME_BROWSER_QUICKWEB_SITE_WARNINGS_SITE_WARNING_PAGE_H_
++
++#include <string>
++
++#include "base/values.h"
++#include "components/security_interstitials/content/security_interstitial_page.h"
++
++class GURL;
++
++namespace content {
++class WebContents;
++}
++
++namespace quickweb_site_warnings {
++
++// The full-page warning about a dangerous website.
++class SiteWarningPage
++    : public security_interstitials::SecurityInterstitialPage {
++ public:
++  static const security_interstitials::SecurityInterstitialPage::TypeID
++      kTypeForTesting;
++
++  // `site` is the name on the list that the host of `url` falls under.
++  SiteWarningPage(content::WebContents* web_contents,
++                  const GURL& url,
++                  std::string site);
++  SiteWarningPage(const SiteWarningPage&) = delete;
++  SiteWarningPage& operator=(const SiteWarningPage&) = delete;
++  ~SiteWarningPage() override;
++
++  // Whether the user chose to continue to `site` in this tab before.
++  static bool IsAllowed(content::WebContents* web_contents,
++                        const std::string& site);
++
++  // security_interstitials::SecurityInterstitialPage:
++  void OnInterstitialClosing() override;
++  void CommandReceived(const std::string& command) override;
++  security_interstitials::SecurityInterstitialPage::TypeID GetTypeForTesting()
++      override;
++
++ protected:
++  // security_interstitials::SecurityInterstitialPage:
++  void PopulateInterstitialStrings(base::DictValue& load_time_data) override;
++
++ private:
++  const std::string site_;
++};
++
++}  // namespace quickweb_site_warnings
++
++#endif  // CHROME_BROWSER_QUICKWEB_SITE_WARNINGS_SITE_WARNING_PAGE_H_
+diff --git a/chrome/browser/quickweb_site_warnings/site_warnings_prefs.cc b/chrome/browser/quickweb_site_warnings/site_warnings_prefs.cc
+new file mode 100644
+index 0000000000..a41aaecf02
+--- /dev/null
++++ b/chrome/browser/quickweb_site_warnings/site_warnings_prefs.cc
+@@ -0,0 +1,20 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_site_warnings/site_warnings_prefs.h"
++
++#include <string>
++
++#include "base/time/time.h"
++#include "components/prefs/pref_registry_simple.h"
++
++namespace quickweb_site_warnings {
++
++void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
++  registry->RegisterBooleanPref(kEnabled, true);
++  registry->RegisterTimePref(kLastCheck, base::Time());
++  registry->RegisterStringPref(kEtag, std::string());
++}
++
++}  // namespace quickweb_site_warnings
+diff --git a/chrome/browser/quickweb_site_warnings/site_warnings_prefs.h b/chrome/browser/quickweb_site_warnings/site_warnings_prefs.h
+new file mode 100644
+index 0000000000..e77ada23d3
+--- /dev/null
++++ b/chrome/browser/quickweb_site_warnings/site_warnings_prefs.h
+@@ -0,0 +1,26 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_SITE_WARNINGS_SITE_WARNINGS_PREFS_H_
++#define CHROME_BROWSER_QUICKWEB_SITE_WARNINGS_SITE_WARNINGS_PREFS_H_
++
++class PrefRegistrySimple;
++
++namespace quickweb_site_warnings {
++
++// Whether QuickWeb warns about dangerous websites. The user can change this in
++// Settings > Privacy and security > Security.
++inline constexpr char kEnabled[] = "quickweb_site_warnings.enabled";
++
++// When the list of dangerous websites was last found to be up to date.
++inline constexpr char kLastCheck[] = "quickweb_site_warnings.last_check";
++
++// Which version of the list the server said that is.
++inline constexpr char kEtag[] = "quickweb_site_warnings.etag";
++
++void RegisterLocalStatePrefs(PrefRegistrySimple* registry);
++
++}  // namespace quickweb_site_warnings
++
++#endif  // CHROME_BROWSER_QUICKWEB_SITE_WARNINGS_SITE_WARNINGS_PREFS_H_
+diff --git a/chrome/browser/quickweb_site_warnings/site_warnings_service.cc b/chrome/browser/quickweb_site_warnings/site_warnings_service.cc
+new file mode 100644
+index 0000000000..b87c109dd0
+--- /dev/null
++++ b/chrome/browser/quickweb_site_warnings/site_warnings_service.cc
+@@ -0,0 +1,275 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_site_warnings/site_warnings_service.h"
++
++#include <utility>
++
++#include "base/check.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/path_service.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/thread_pool.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/quickweb_site_warnings/site_warnings_prefs.h"
++#include "chrome/common/chrome_paths.h"
++#include "components/prefs/pref_service.h"
++#include "net/base/load_flags.h"
++#include "net/base/network_change_notifier.h"
++#include "net/http/http_request_headers.h"
++#include "net/http/http_response_headers.h"
++#include "net/http/http_status_code.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "services/network/public/cpp/simple_url_loader.h"
++#include "services/network/public/mojom/fetch_api.mojom.h"
++#include "services/network/public/mojom/url_response_head.mojom.h"
++#include "url/gurl.h"
++
++namespace quickweb_site_warnings {
++
++namespace {
++
++using quickweb_site_list::SiteList;
++
++constexpr char kListUrl[] =
++    "https://phish.co.za/latest/phishing-domains-ACTIVE.txt";
++constexpr base::FilePath::CharType kListFileName[] =
++    FILE_PATH_LITERAL("QuickWeb Dangerous Sites");
++
++// The list has 11 MB.
++constexpr int64_t kMaxDownloadSize = 64 * 1024 * 1024;
++constexpr size_t kMaxDownloadSizeInMemory = kMaxDownloadSize;
++
++// The list has almost 400,000 websites. With fewer than this, something is
++// wrong with it, and the old list is better.
++constexpr size_t kMinListSize = 10'000;
++
++constexpr base::TimeDelta kFirstCheckWithoutList = base::Seconds(10);
++constexpr base::TimeDelta kFirstCheck = base::Minutes(1);
++constexpr base::TimeDelta kDelayBetweenLooks = base::Hours(1);
++constexpr base::TimeDelta kDelayAfterFailure = base::Hours(4);
++constexpr base::TimeDelta kMaxListAge = base::Hours(20);
++
++constexpr net::NetworkTrafficAnnotationTag kTrafficAnnotation =
++    net::DefineNetworkTrafficAnnotation("quickweb_site_warnings", R"(
++        semantics {
++          sender: "QuickWeb dangerous site warnings"
++          description:
++            "Downloads a public list of phishing websites, made by the "
++            "Phishing.Database project. QuickWeb compares the websites that "
++            "the user opens with it on the user's own PC."
++          trigger:
++            "Shortly after the browser starts, and then about once a day."
++          data:
++            "Nothing about the user. The request has the version of the list "
++            "that QuickWeb already has."
++          destination: OTHER
++          destination_other: "phish.co.za, where the project keeps the list"
++          internal {
++            contacts {
++              email: "161391891+Hugodonotexit@users.noreply.github.com"
++            }
++          }
++          user_data {
++            type: NONE
++          }
++          last_reviewed: "2026-12-27"
++        }
++        policy {
++          cookies_allowed: NO
++          setting:
++            "Users can turn this off with 'Warn about dangerous sites' in "
++            "Settings > Privacy and security > Security."
++          policy_exception_justification: "Not implemented."
++        })");
++
++SiteWarningsService* g_service = nullptr;
++
++base::FilePath GetListPath() {
++  base::FilePath user_data_dir;
++  base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir);
++  return user_data_dir.Append(kListFileName);
++}
++
++}  // namespace
++
++struct SiteWarningsService::Update {
++  std::optional<SiteList> list;
++  bool is_saved = false;
++};
++
++SiteWarningsService::SiteWarningsService(PrefService* local_state)
++    : local_state_(local_state),
++      list_path_(GetListPath()),
++      file_runner_(base::ThreadPool::CreateSequencedTaskRunner(
++          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN})) {
++  CHECK(!g_service);
++  g_service = this;
++  registrar_.Init(local_state_);
++  registrar_.Add(kEnabled,
++                 base::BindRepeating(&SiteWarningsService::OnSettingChanged,
++                                     base::Unretained(this)));
++  OnSettingChanged();
++}
++
++SiteWarningsService::~SiteWarningsService() {
++  g_service = nullptr;
++}
++
++// static
++SiteWarningsService* SiteWarningsService::Get() {
++  return g_service;
++}
++
++base::CallbackListSubscription SiteWarningsService::WhenReady(
++    base::OnceClosure callback) {
++  CHECK(!is_ready_);
++  return ready_callbacks_.Add(std::move(callback));
++}
++
++std::optional<std::string> SiteWarningsService::Find(
++    std::string_view host) const {
++  return list_ ? list_->Find(host) : std::nullopt;
++}
++
++void SiteWarningsService::OnSettingChanged() {
++  // Whatever was going on is out of date now.
++  weak_factory_.InvalidateWeakPtrs();
++  timer_.Stop();
++  loader_.reset();
++  list_.reset();
++
++  if (!local_state_->GetBoolean(kEnabled)) {
++    SetReady();
++    return;
++  }
++  is_ready_ = false;
++  file_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&SiteList::ReadFromFile, list_path_),
++      base::BindOnce(&SiteWarningsService::OnListRead,
++                     weak_factory_.GetWeakPtr()));
++}
++
++void SiteWarningsService::OnListRead(std::optional<SiteList> list) {
++  list_ = std::move(list);
++  ScheduleCheck(list_ ? kFirstCheck : kFirstCheckWithoutList);
++  SetReady();
++}
++
++void SiteWarningsService::SetReady() {
++  is_ready_ = true;
++  ready_callbacks_.Notify();
++}
++
++void SiteWarningsService::ScheduleCheck(base::TimeDelta delay) {
++  timer_.Start(
++      FROM_HERE, delay,
++      base::BindOnce(&SiteWarningsService::Check, base::Unretained(this)));
++}
++
++void SiteWarningsService::Check() {
++  if (list_) {
++    const base::TimeDelta age =
++        base::Time::Now() - local_state_->GetTime(kLastCheck);
++    const bool is_fresh = age >= base::TimeDelta() && age < kMaxListAge;
++    if (is_fresh || net::NetworkChangeNotifier::GetConnectionCost() ==
++                        net::NetworkChangeNotifier::CONNECTION_COST_METERED) {
++      ScheduleCheck(kDelayBetweenLooks);
++      return;
++    }
++  }
++
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = GURL(kListUrl);
++  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++  request->load_flags = net::LOAD_DISABLE_CACHE;
++  const std::string& etag = local_state_->GetString(kEtag);
++  if (list_ && !etag.empty()) {
++    request->headers.SetHeader(net::HttpRequestHeaders::kIfNoneMatch, etag);
++  }
++  loader_ =
++      network::SimpleURLLoader::Create(std::move(request), kTrafficAnnotation);
++  loader_->SetRetryOptions(2,
++                           network::SimpleURLLoader::RETRY_ON_NETWORK_CHANGE);
++  loader_->DownloadToTempFile(
++      g_browser_process->shared_url_loader_factory().get(),
++      base::BindOnce(&SiteWarningsService::OnDownloaded,
++                     base::Unretained(this)),
++      kMaxDownloadSize);
++}
++
++void SiteWarningsService::OnDownloaded(base::FilePath download) {
++  const std::unique_ptr<network::SimpleURLLoader> loader = std::move(loader_);
++  const network::mojom::URLResponseHead* response = loader->ResponseInfo();
++  const net::HttpResponseHeaders* headers =
++      response ? response->headers.get() : nullptr;
++  if (headers && headers->response_code() == net::HTTP_NOT_MODIFIED) {
++    local_state_->SetTime(kLastCheck, base::Time::Now());
++    ScheduleCheck(kDelayBetweenLooks);
++    return;
++  }
++  if (download.empty()) {
++    OnCheckFailed();
++    return;
++  }
++  std::string etag;
++  if (headers) {
++    etag = headers->GetNormalizedHeader("ETag").value_or(std::string());
++  }
++  file_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(&SiteWarningsService::SaveDownload, std::move(download),
++                     list_path_),
++      base::BindOnce(&SiteWarningsService::OnSaved, weak_factory_.GetWeakPtr(),
++                     std::move(etag)));
++}
++
++// static
++SiteWarningsService::Update SiteWarningsService::SaveDownload(
++    const base::FilePath& download,
++    const base::FilePath& list_path) {
++  std::string text;
++  const bool is_read = base::ReadFileToStringWithMaxSize(
++      download, &text, kMaxDownloadSizeInMemory);
++  base::DeleteFile(download);
++  if (!is_read) {
++    return {};
++  }
++  Update update;
++  update.list = SiteList::FromText(text);
++  if (update.list->size() < kMinListSize) {
++    return {};
++  }
++  update.is_saved = update.list->WriteToFile(list_path);
++  return update;
++}
++
++void SiteWarningsService::OnSaved(std::string etag, Update update) {
++  if (!update.list) {
++    OnCheckFailed();
++    return;
++  }
++  list_ = std::move(update.list);
++  // If the file couldn't be written, the next start reads the old one, and has
++  // to download the list again.
++  if (update.is_saved) {
++    local_state_->SetTime(kLastCheck, base::Time::Now());
++    local_state_->SetString(kEtag, etag);
++  } else {
++    local_state_->ClearPref(kLastCheck);
++    local_state_->ClearPref(kEtag);
++  }
++  ScheduleCheck(update.is_saved ? kDelayBetweenLooks : kDelayAfterFailure);
++}
++
++void SiteWarningsService::OnCheckFailed() {
++  ScheduleCheck(list_ ? kDelayAfterFailure : kDelayBetweenLooks);
++}
++
++}  // namespace quickweb_site_warnings
+diff --git a/chrome/browser/quickweb_site_warnings/site_warnings_service.h b/chrome/browser/quickweb_site_warnings/site_warnings_service.h
+new file mode 100644
+index 0000000000..16f5765c84
+--- /dev/null
++++ b/chrome/browser/quickweb_site_warnings/site_warnings_service.h
+@@ -0,0 +1,96 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_SITE_WARNINGS_SITE_WARNINGS_SERVICE_H_
++#define CHROME_BROWSER_QUICKWEB_SITE_WARNINGS_SITE_WARNINGS_SERVICE_H_
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/callback_list.h"
++#include "base/files/file_path.h"
++#include "base/functional/callback_forward.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "components/prefs/pref_change_registrar.h"
++#include "components/quickweb_site_list/site_list.h"
++
++class PrefService;
++
++namespace base {
++class SequencedTaskRunner;
++}
++
++namespace network {
++class SimpleURLLoader;
++}
++
++namespace quickweb_site_warnings {
++
++// Keeps the list of dangerous websites, which it downloads about once a day.
++// Websites are looked up in it on this PC, so nobody learns what the user
++// visits. There is one of these for the whole browser.
++class SiteWarningsService {
++ public:
++  explicit SiteWarningsService(PrefService* local_state);
++  SiteWarningsService(const SiteWarningsService&) = delete;
++  SiteWarningsService& operator=(const SiteWarningsService&) = delete;
++  ~SiteWarningsService();
++
++  // Returns null in tests, and while the browser starts or closes.
++  static SiteWarningsService* Get();
++
++  // False only while the list is being read from the disk, just after the
++  // start.
++  bool is_ready() const { return is_ready_; }
++
++  // Runs `callback` once is_ready() is true, unless the subscription is gone.
++  base::CallbackListSubscription WhenReady(base::OnceClosure callback);
++
++  // Returns the name on the list that `host` falls under, if the user should be
++  // warned about it.
++  std::optional<std::string> Find(std::string_view host) const;
++
++ private:
++  struct Update;
++
++  static Update SaveDownload(const base::FilePath& download,
++                             const base::FilePath& list_path);
++
++  void OnSettingChanged();
++  void OnListRead(std::optional<quickweb_site_list::SiteList> list);
++  void SetReady();
++
++  // Looks in `delay` whether it's time to download the list.
++  void ScheduleCheck(base::TimeDelta delay);
++  void Check();
++  void OnDownloaded(base::FilePath download);
++  void OnSaved(std::string etag, Update update);
++  void OnCheckFailed();
++
++  const raw_ptr<PrefService> local_state_;
++  const base::FilePath list_path_;
++  const scoped_refptr<base::SequencedTaskRunner> file_runner_;
++
++  PrefChangeRegistrar registrar_;
++  bool is_ready_ = false;
++  base::OnceClosureList ready_callbacks_;
++
++  // Empty if warnings are off, or if nothing was downloaded yet.
++  std::optional<quickweb_site_list::SiteList> list_;
++
++  base::OneShotTimer timer_;
++  std::unique_ptr<network::SimpleURLLoader> loader_;
++
++  base::WeakPtrFactory<SiteWarningsService> weak_factory_{this};
++};
++
++}  // namespace quickweb_site_warnings
++
++#endif  // CHROME_BROWSER_QUICKWEB_SITE_WARNINGS_SITE_WARNINGS_SERVICE_H_
+diff --git a/chrome/browser/quickweb_site_warnings/site_warnings_throttle.cc b/chrome/browser/quickweb_site_warnings/site_warnings_throttle.cc
+new file mode 100644
+index 0000000000..9979b05645
+--- /dev/null
++++ b/chrome/browser/quickweb_site_warnings/site_warnings_throttle.cc
+@@ -0,0 +1,100 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_site_warnings/site_warnings_throttle.h"
++
++#include <memory>
++#include <string>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "chrome/browser/quickweb_site_warnings/site_warning_page.h"
++#include "chrome/browser/quickweb_site_warnings/site_warnings_service.h"
++#include "components/security_interstitials/content/security_interstitial_tab_helper.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/navigation_throttle_registry.h"
++#include "net/base/net_errors.h"
++#include "url/gurl.h"
++
++namespace quickweb_site_warnings {
++
++SiteWarningsThrottle::SiteWarningsThrottle(
++    content::NavigationThrottleRegistry& registry)
++    : content::NavigationThrottle(registry) {}
++
++SiteWarningsThrottle::~SiteWarningsThrottle() = default;
++
++// static
++void SiteWarningsThrottle::MaybeCreateAndAdd(
++    content::NavigationThrottleRegistry& registry) {
++  // Frames inside a page are not checked.
++  if (SiteWarningsService::Get() &&
++      registry.GetNavigationHandle().IsInOutermostMainFrame()) {
++    registry.AddThrottle(std::make_unique<SiteWarningsThrottle>(registry));
++  }
++}
++
++content::NavigationThrottle::ThrottleCheckResult
++SiteWarningsThrottle::WillStartRequest() {
++  return Check().value_or(PROCEED);
++}
++
++content::NavigationThrottle::ThrottleCheckResult
++SiteWarningsThrottle::WillRedirectRequest() {
++  return Check().value_or(PROCEED);
++}
++
++content::NavigationThrottle::ThrottleCheckResult
++SiteWarningsThrottle::WillProcessResponse() {
++  // The list is read when the browser starts, which takes a moment. The first
++  // pages can load in the meantime, but they aren't shown without the check.
++  SiteWarningsService* service = SiteWarningsService::Get();
++  if (service && !service->is_ready()) {
++    ready_subscription_ = service->WhenReady(base::BindOnce(
++        &SiteWarningsThrottle::OnServiceReady, base::Unretained(this)));
++    return DEFER;
++  }
++  return Check().value_or(PROCEED);
++}
++
++const char* SiteWarningsThrottle::GetNameForLogging() {
++  return "QuickWebSiteWarningsThrottle";
++}
++
++std::optional<content::NavigationThrottle::ThrottleCheckResult>
++SiteWarningsThrottle::Check() {
++  SiteWarningsService* service = SiteWarningsService::Get();
++  const GURL& url = navigation_handle()->GetURL();
++  if (!service || !url.SchemeIsHTTPOrHTTPS()) {
++    return std::nullopt;
++  }
++  std::optional<std::string> site = service->Find(url.host());
++  if (!site || SiteWarningPage::IsAllowed(navigation_handle()->GetWebContents(),
++                                          *site)) {
++    return std::nullopt;
++  }
++  // The page was only loaded in advance. The warning comes if it's opened.
++  if (navigation_handle()->IsInPrerenderedMainFrame()) {
++    return ThrottleCheckResult(CANCEL);
++  }
++
++  auto page = std::make_unique<SiteWarningPage>(
++      navigation_handle()->GetWebContents(), url, *std::move(site));
++  std::string html = page->GetHTMLContents();
++  security_interstitials::SecurityInterstitialTabHelper::AssociateBlockingPage(
++      navigation_handle(), std::move(page));
++  return ThrottleCheckResult(CANCEL, net::ERR_BLOCKED_BY_CLIENT,
++                             std::move(html));
++}
++
++void SiteWarningsThrottle::OnServiceReady() {
++  // Both calls can delete this throttle.
++  if (std::optional<ThrottleCheckResult> result = Check()) {
++    CancelDeferredNavigation(*std::move(result));
++  } else {
++    Resume();
++  }
++}
++
++}  // namespace quickweb_site_warnings
+diff --git a/chrome/browser/quickweb_site_warnings/site_warnings_throttle.h b/chrome/browser/quickweb_site_warnings/site_warnings_throttle.h
+new file mode 100644
+index 0000000000..bd375ed708
+--- /dev/null
++++ b/chrome/browser/quickweb_site_warnings/site_warnings_throttle.h
+@@ -0,0 +1,47 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_SITE_WARNINGS_SITE_WARNINGS_THROTTLE_H_
++#define CHROME_BROWSER_QUICKWEB_SITE_WARNINGS_SITE_WARNINGS_THROTTLE_H_
++
++#include <optional>
++
++#include "base/callback_list.h"
++#include "content/public/browser/navigation_throttle.h"
++
++namespace content {
++class NavigationThrottleRegistry;
++}
++
++namespace quickweb_site_warnings {
++
++// Shows a warning in place of a page from a dangerous website.
++class SiteWarningsThrottle : public content::NavigationThrottle {
++ public:
++  explicit SiteWarningsThrottle(content::NavigationThrottleRegistry& registry);
++  SiteWarningsThrottle(const SiteWarningsThrottle&) = delete;
++  SiteWarningsThrottle& operator=(const SiteWarningsThrottle&) = delete;
++  ~SiteWarningsThrottle() override;
++
++  static void MaybeCreateAndAdd(content::NavigationThrottleRegistry& registry);
++
++  // content::NavigationThrottle:
++  ThrottleCheckResult WillStartRequest() override;
++  ThrottleCheckResult WillRedirectRequest() override;
++  ThrottleCheckResult WillProcessResponse() override;
++  const char* GetNameForLogging() override;
++
++ private:
++  // Returns what to do instead of opening the page, or nullopt if there's
++  // nothing to warn about.
++  std::optional<ThrottleCheckResult> Check();
++
++  void OnServiceReady();
++
++  base::CallbackListSubscription ready_subscription_;
++};
++
++}  // namespace quickweb_site_warnings
++
++#endif  // CHROME_BROWSER_QUICKWEB_SITE_WARNINGS_SITE_WARNINGS_THROTTLE_H_
+diff --git a/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts b/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
+index 6573e30bc8..f0b3afa65b 100644
+--- a/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
++++ b/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
+@@ -12,6 +12,13 @@ export function getHtml(this: SettingsSecurityPageElement) {
+ <settings-subpage page-title="$i18n{securityPageTitle}"
+     learn-more-url="$i18n{safeBrowsingHelpCenterURL}"
+     route-path="${this.routePath}">
++  <if expr="is_win">
++    <settings-toggle-button id="siteWarningsToggle" class="cr-row first"
++        pref-key="quickweb_site_warnings.enabled"
++        label="$i18n{siteWarningsTitle}"
++        sub-label="$i18n{siteWarningsDescription}">
++    </settings-toggle-button>
++  </if>
+   ${this.enableHttpsFirstModeNewSettings_ ? html`
+     <div id="secureConnectionsSection">
+       <h2 class="cr-title-text">$i18n{secureConnectionsSectionTitle}</h2>
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index 07a7a63807..85f1aa6f88 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -2722,6 +2722,10 @@ void AddPrivacyStrings(content::WebUIDataSource* html_source,
+        IDS_SETTINGS_SECURE_CONNECTIONS_SECTION_TITLE},
+       {"secureConnectionsSectionDescription",
+        IDS_SETTINGS_SECURE_CONNECTIONS_SECTION_DESCRIPTION},
++#if BUILDFLAG(IS_WIN)
++      {"siteWarningsTitle", IDS_SETTINGS_SITE_WARNINGS},
++      {"siteWarningsDescription", IDS_SETTINGS_SITE_WARNINGS_DESCRIPTION},
++#endif
+       {"httpsOnlyModeTitle", IDS_SETTINGS_HTTPS_ONLY_MODE},
+       {"httpsOnlyModeDescription", IDS_SETTINGS_HTTPS_ONLY_MODE_DESCRIPTION},
+       {"httpsOnlyModeDescriptionAdvancedProtection",
+diff --git a/components/BUILD.gn b/components/BUILD.gn
+index 65bc2d6d00..7619688a5b 100644
+--- a/components/BUILD.gn
++++ b/components/BUILD.gn
+@@ -317,6 +317,7 @@ test("components_unittests") {
+     "//components/push_notification:unit_tests",
+     "//components/qr_code_generator:unit_tests",
+     "//components/query_parser:unit_tests",
++    "//components/quickweb_site_list:unit_tests",
+     "//components/reading_list/core:unit_tests",
+     "//components/regional_capabilities:unit_tests",
+     "//components/reporting/client:unit_tests",
+diff --git a/components/quickweb_site_list/BUILD.gn b/components/quickweb_site_list/BUILD.gn
+new file mode 100644
+index 0000000000..c28a5a4d4f
+--- /dev/null
++++ b/components/quickweb_site_list/BUILD.gn
+@@ -0,0 +1,30 @@
++# Copyright 2026 The QuickWeb Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++static_library("quickweb_site_list") {
++  sources = [
++    "site_list.cc",
++    "site_list.h",
++  ]
++
++  public_deps = [ "//base" ]
++
++  deps = [
++    "//components/url_formatter",
++    "//crypto",
++    "//net",
++    "//url",
++  ]
++}
++
++source_set("unit_tests") {
++  testonly = true
++  sources = [ "site_list_unittest.cc" ]
++  deps = [
++    ":quickweb_site_list",
++    "//base",
++    "//base/test:test_support",
++    "//testing/gtest",
++  ]
++}
+diff --git a/components/quickweb_site_list/DEPS b/components/quickweb_site_list/DEPS
+new file mode 100644
+index 0000000000..f218e944d9
+--- /dev/null
++++ b/components/quickweb_site_list/DEPS
+@@ -0,0 +1,5 @@
++include_rules = [
++  "+components/url_formatter",
++  "+crypto",
++  "+net/base",
++]
+diff --git a/components/quickweb_site_list/site_list.cc b/components/quickweb_site_list/site_list.cc
+new file mode 100644
+index 0000000000..a2201b7fb6
+--- /dev/null
++++ b/components/quickweb_site_list/site_list.cc
+@@ -0,0 +1,180 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/quickweb_site_list/site_list.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "base/containers/fixed_flat_set.h"
++#include "base/containers/span.h"
++#include "base/files/file_util.h"
++#include "base/files/important_file_writer.h"
++#include "base/numerics/byte_conversions.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "components/url_formatter/url_formatter.h"
++#include "crypto/hash.h"
++#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
++#include "url/url_util.h"
++
++namespace quickweb_site_list {
++
++namespace {
++
++using net::registry_controlled_domains::EXCLUDE_PRIVATE_REGISTRIES;
++using net::registry_controlled_domains::GetDomainAndRegistry;
++using net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES;
++
++// The file is this text, the number of hashes, and the hashes in ascending
++// order. All numbers have eight bytes, the lowest one first.
++constexpr std::string_view kFileHeader = "QWSITES1";
++
++// Far more than the list has, so that a damaged file can't use up the memory.
++constexpr size_t kMaxFileSize = 64 * 1024 * 1024;
++
++// Longer names don't exist in the DNS.
++constexpr size_t kMaxHostLength = 253;
++
++// Popular websites where anyone can get a subdomain of their own. The public
++// suffix list, which has most of them, doesn't know these.
++constexpr auto kHosters = base::MakeFixedFlatSet<std::string_view>({
++    "fc2.com",
++    "free.fr",
++    "ovh.net",
++    "squarespace.com",
++    "tumblr.com",
++    "wordpress.com",
++});
++
++// Where QuickWeb's own pages and its sync server are.
++constexpr std::string_view kOwnDomain = "zetalon.com";
++
++uint64_t Hash(std::string_view host) {
++  return base::U64FromLittleEndian(
++      base::span(crypto::hash::Sha256(host)).first<8u>());
++}
++
++bool IsHostName(std::string_view text) {
++  return text.size() <= kMaxHostLength && text.contains('.') &&
++         !text.starts_with('.') && !text.ends_with('.') &&
++         std::ranges::all_of(text, [](char c) {
++           return base::IsAsciiLower(c) || base::IsAsciiDigit(c) || c == '-' ||
++                  c == '_' || c == '.';
++         });
++}
++
++}  // namespace
++
++SiteList::SiteList(std::vector<uint64_t> hashes) : hashes_(std::move(hashes)) {}
++SiteList::SiteList(SiteList&&) = default;
++SiteList& SiteList::operator=(SiteList&&) = default;
++SiteList::~SiteList() = default;
++
++// static
++SiteList SiteList::FromText(std::string_view text) {
++  std::vector<uint64_t> hashes;
++  hashes.reserve(std::ranges::count(text, '\n') + 1);
++  for (std::string_view line : base::SplitStringPiece(
++           text, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
++    const std::string host = base::ToLowerASCII(line);
++    if (IsHostName(host) && !url::HostIsIPAddress(host)) {
++      hashes.push_back(Hash(host));
++    }
++  }
++  std::ranges::sort(hashes);
++  const auto duplicates = std::ranges::unique(hashes);
++  hashes.erase(duplicates.begin(), duplicates.end());
++  hashes.shrink_to_fit();
++  return SiteList(std::move(hashes));
++}
++
++// static
++std::optional<SiteList> SiteList::ReadFromFile(const base::FilePath& path) {
++  std::string file;
++  if (!base::ReadFileToStringWithMaxSize(path, &file, kMaxFileSize)) {
++    return std::nullopt;
++  }
++  auto bytes = base::as_byte_span(file);
++  if (!file.starts_with(kFileHeader) ||
++      bytes.size() < kFileHeader.size() + sizeof(uint64_t)) {
++    return std::nullopt;
++  }
++  bytes = bytes.subspan(kFileHeader.size());
++  const uint64_t count = base::U64FromLittleEndian(bytes.first<8u>());
++  bytes = bytes.subspan(sizeof(uint64_t));
++  if (bytes.size() % sizeof(uint64_t) != 0 ||
++      bytes.size() / sizeof(uint64_t) != count) {
++    return std::nullopt;
++  }
++
++  std::vector<uint64_t> hashes;
++  hashes.reserve(count);
++  while (!bytes.empty()) {
++    const uint64_t hash = base::U64FromLittleEndian(bytes.first<8u>());
++    if (!hashes.empty() && hash <= hashes.back()) {
++      return std::nullopt;
++    }
++    hashes.push_back(hash);
++    bytes = bytes.subspan(sizeof(uint64_t));
++  }
++  return SiteList(std::move(hashes));
++}
++
++bool SiteList::WriteToFile(const base::FilePath& path) const {
++  std::string file(kFileHeader);
++  file.reserve(file.size() + (hashes_.size() + 1) * sizeof(uint64_t));
++  file += base::as_string_view(base::U64ToLittleEndian(hashes_.size()));
++  for (uint64_t hash : hashes_) {
++    file += base::as_string_view(base::U64ToLittleEndian(hash));
++  }
++  return base::ImportantFileWriter::WriteFileAtomically(path, file);
++}
++
++std::optional<std::string> SiteList::Find(std::string_view host) const {
++  if (host.ends_with('.')) {
++    host.remove_suffix(1);
++  }
++  // This is empty for IP addresses, and for names such as "localhost".
++  const std::string site =
++      GetDomainAndRegistry(host, INCLUDE_PRIVATE_REGISTRIES);
++  if (site.empty()) {
++    return std::nullopt;
++  }
++
++  std::string_view match = host;
++  while (!Contains(match)) {
++    if (match.size() <= site.size()) {
++      return std::nullopt;
++    }
++    match.remove_prefix(match.find('.') + 1);
++  }
++
++  const std::string domain =
++      GetDomainAndRegistry(host, EXCLUDE_PRIVATE_REGISTRIES);
++  if (domain == kOwnDomain) {
++    return std::nullopt;
++  }
++  // Something like name.github.io, which belongs to whoever took the name.
++  if (domain != site) {
++    return std::string(match);
++  }
++  if (kHosters.contains(domain)) {
++    const bool is_someones_page =
++        match == host && host != domain &&
++        host.substr(0, host.size() - domain.size()) != "www.";
++    return is_someones_page ? std::make_optional(std::string(match))
++                            : std::nullopt;
++  }
++  if (url_formatter::IsDomainAndRegistryATopDomain(domain)) {
++    return std::nullopt;
++  }
++  return std::string(match);
++}
++
++bool SiteList::Contains(std::string_view host) const {
++  return std::ranges::binary_search(hashes_, Hash(host));
++}
++
++}  // namespace quickweb_site_list
+diff --git a/components/quickweb_site_list/site_list.h b/components/quickweb_site_list/site_list.h
+new file mode 100644
+index 0000000000..8b90603a05
+--- /dev/null
++++ b/components/quickweb_site_list/site_list.h
+@@ -0,0 +1,60 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_QUICKWEB_SITE_LIST_SITE_LIST_H_
++#define COMPONENTS_QUICKWEB_SITE_LIST_SITE_LIST_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace base {
++class FilePath;
++}
++
++namespace quickweb_site_list {
++
++// A list of host names of dangerous websites. Only the first eight bytes of the
++// SHA-256 of each name are kept, so that some 400,000 names take 3 MB.
++class SiteList {
++ public:
++  SiteList(SiteList&&);
++  SiteList& operator=(SiteList&&);
++  ~SiteList();
++
++  // Reads a downloaded list with one host name per line. Lines that aren't a
++  // plain host name, and IP addresses, are skipped.
++  static SiteList FromText(std::string_view text);
++
++  // Reads a list that WriteToFile() saved. Returns nullopt if there is no such
++  // file, or if it is damaged.
++  static std::optional<SiteList> ReadFromFile(const base::FilePath& path);
++
++  bool WriteToFile(const base::FilePath& path) const;
++
++  size_t size() const { return hashes_.size(); }
++
++  // Returns the name on the list that `host` falls under, or nullopt if nobody
++  // should be warned about `host`. The list has mistakes, such as subdomains of
++  // popular websites, and those are left out here.
++  //
++  // Must be called on the UI thread, because it looks up the popular domains.
++  std::optional<std::string> Find(std::string_view host) const;
++
++ private:
++  // `hashes` has to be sorted, without duplicates.
++  explicit SiteList(std::vector<uint64_t> hashes);
++
++  bool Contains(std::string_view host) const;
++
++  std::vector<uint64_t> hashes_;
++};
++
++}  // namespace quickweb_site_list
++
++#endif  // COMPONENTS_QUICKWEB_SITE_LIST_SITE_LIST_H_
+diff --git a/components/quickweb_site_list/site_list_unittest.cc b/components/quickweb_site_list/site_list_unittest.cc
+new file mode 100644
+index 0000000000..020da54b64
+--- /dev/null
++++ b/components/quickweb_site_list/site_list_unittest.cc
+@@ -0,0 +1,149 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/quickweb_site_list/site_list.h"
++
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace quickweb_site_list {
++namespace {
++
++TEST(QuickWebSiteListTest, SkipsWhatIsNotAHostName) {
++  const SiteList list = SiteList::FromText(
++      "bad.example\r\n"
++      "BAD.example\n"
++      "\n"
++      "192.0.2.1\n"
++      "bit.ly.\n"
++      ".dot.example\n"
++      "bad.example/login\n"
++      "bad.example?a=b\n"
++      "bad%20.example\n"
++      "two words.example\n"
++      "nodot\n"
++      "  under_score.example  \n"
++      "last.example");
++  EXPECT_EQ(3u, list.size());
++  EXPECT_EQ("bad.example", list.Find("bad.example"));
++  EXPECT_EQ("under_score.example", list.Find("under_score.example"));
++  EXPECT_EQ("last.example", list.Find("last.example"));
++  EXPECT_EQ(std::nullopt, list.Find("bit.ly"));
++  EXPECT_EQ(std::nullopt, list.Find("192.0.2.1"));
++}
++
++TEST(QuickWebSiteListTest, FindsSubdomains) {
++  const SiteList list = SiteList::FromText(
++      "bad-site.com\n"
++      "login.half-bad-site.com\n"
++      "co.uk\n");
++  EXPECT_EQ("bad-site.com", list.Find("bad-site.com"));
++  EXPECT_EQ("bad-site.com", list.Find("bad-site.com."));
++  EXPECT_EQ("bad-site.com", list.Find("www.bad-site.com"));
++  EXPECT_EQ("bad-site.com", list.Find("a.b.c.bad-site.com"));
++  EXPECT_EQ("login.half-bad-site.com", list.Find("login.half-bad-site.com"));
++  EXPECT_EQ("login.half-bad-site.com", list.Find("a.login.half-bad-site.com"));
++  EXPECT_EQ(std::nullopt, list.Find("half-bad-site.com"));
++  EXPECT_EQ(std::nullopt, list.Find("www.half-bad-site.com"));
++  EXPECT_EQ(std::nullopt, list.Find("not-bad-site.com"));
++  // A mistake in the list must not block a whole country.
++  EXPECT_EQ(std::nullopt, list.Find("co.uk"));
++  EXPECT_EQ(std::nullopt, list.Find("shop.co.uk"));
++}
++
++TEST(QuickWebSiteListTest, NeverWarnsAboutPopularSites) {
++  const SiteList list = SiteList::FromText(
++      "google.com\n"
++      "l.instagram.com\n"
++      "zetalon.com\n"
++      "quickweb.zetalon.com\n");
++  EXPECT_EQ(4u, list.size());
++  EXPECT_EQ(std::nullopt, list.Find("google.com"));
++  EXPECT_EQ(std::nullopt, list.Find("accounts.google.com"));
++  EXPECT_EQ(std::nullopt, list.Find("l.instagram.com"));
++  EXPECT_EQ(std::nullopt, list.Find("zetalon.com"));
++  EXPECT_EQ(std::nullopt, list.Find("quickweb.zetalon.com"));
++}
++
++TEST(QuickWebSiteListTest, WarnsAboutPagesAtHosters) {
++  const SiteList list = SiteList::FromText(
++      "github.io\n"
++      "bad-page.github.io\n"
++      "wordpress.com\n"
++      "www.wordpress.com\n"
++      "bad-page.wordpress.com\n");
++  EXPECT_EQ("bad-page.github.io", list.Find("bad-page.github.io"));
++  EXPECT_EQ("bad-page.github.io", list.Find("www.bad-page.github.io"));
++  EXPECT_EQ(std::nullopt, list.Find("github.io"));
++  EXPECT_EQ(std::nullopt, list.Find("good-page.github.io"));
++  EXPECT_EQ("bad-page.wordpress.com", list.Find("bad-page.wordpress.com"));
++  EXPECT_EQ(std::nullopt, list.Find("wordpress.com"));
++  EXPECT_EQ(std::nullopt, list.Find("www.wordpress.com"));
++  EXPECT_EQ(std::nullopt, list.Find("good-page.wordpress.com"));
++}
++
++TEST(QuickWebSiteListTest, FindsNothingInNoHost) {
++  const SiteList list = SiteList::FromText("bad-site.com\n");
++  EXPECT_EQ(std::nullopt, list.Find(""));
++  EXPECT_EQ(std::nullopt, list.Find("."));
++  EXPECT_EQ(std::nullopt, list.Find("localhost"));
++  EXPECT_EQ(std::nullopt, list.Find("[::1]"));
++  EXPECT_EQ(0u, SiteList::FromText("").size());
++}
++
++class QuickWebSiteListFileTest : public testing::Test {
++ protected:
++  void SetUp() override { ASSERT_TRUE(dir_.CreateUniqueTempDir()); }
++
++  base::FilePath path() const { return dir_.GetPath().AppendASCII("list"); }
++
++  std::optional<SiteList> ReadBack(std::string_view file) {
++    EXPECT_TRUE(base::WriteFile(path(), file));
++    return SiteList::ReadFromFile(path());
++  }
++
++ private:
++  base::ScopedTempDir dir_;
++};
++
++TEST_F(QuickWebSiteListFileTest, WritesAndReads) {
++  ASSERT_TRUE(SiteList::FromText("one-bad-site.com\nother-bad-site.com\n")
++                  .WriteToFile(path()));
++  const std::optional<SiteList> list = SiteList::ReadFromFile(path());
++  ASSERT_TRUE(list);
++  EXPECT_EQ(2u, list->size());
++  EXPECT_EQ("one-bad-site.com", list->Find("one-bad-site.com"));
++  EXPECT_EQ("other-bad-site.com", list->Find("other-bad-site.com"));
++  EXPECT_EQ(std::nullopt, list->Find("good-site.com"));
++}
++
++TEST_F(QuickWebSiteListFileTest, RefusesDamagedFiles) {
++  EXPECT_FALSE(SiteList::ReadFromFile(path()));
++
++  ASSERT_TRUE(SiteList::FromText("one-bad-site.com\nother-bad-site.com\n")
++                  .WriteToFile(path()));
++  std::string file;
++  ASSERT_TRUE(base::ReadFileToString(path(), &file));
++  ASSERT_EQ(32u, file.size());
++  EXPECT_TRUE(ReadBack(file));
++
++  EXPECT_FALSE(ReadBack(""));
++  EXPECT_FALSE(ReadBack(file.substr(0, 8)));
++  EXPECT_FALSE(ReadBack(file.substr(0, 24)));
++  EXPECT_FALSE(ReadBack(file.substr(0, 31)));
++  EXPECT_FALSE(ReadBack(file + "12345678"));
++  EXPECT_FALSE(ReadBack("QWSITES2" + file.substr(8)));
++  // Not in order.
++  EXPECT_FALSE(
++      ReadBack(file.substr(0, 16) + file.substr(24) + file.substr(16, 8)));
++}
++
++}  // namespace
++}  // namespace quickweb_site_list
+-- 
+2.52.0.windows.1
+

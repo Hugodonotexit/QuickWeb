@@ -22,6 +22,7 @@ You can also update by running a newer installer: it stays in the same folder, k
 - **Less memory.** At most 5 tabs stay loaded, and you can change that number. The others reload when you return to them. Right-click a tab to keep it always active.
 - **Faster downloads.** Each file uses up to 6 connections.
 - **Ads and trackers are blocked.** You can allow them on any site from the address bar.
+- **Warnings about dangerous sites (after version 0.2.0).** Known phishing sites are checked against a list on your PC, so nobody is told which sites you visit.
 - **Tab islands.** A page and the tabs opened from its links are grouped automatically.
 - **PDF tools.** Highlight, comment, draw and sign, and reorder, delete or merge pages.
 - **Sync without an account.** One code shares your bookmarks, passwords, settings, extensions and open tabs, encrypted before they are sent. Nobody can recover a lost code.
@@ -32,7 +33,7 @@ You can also update by running a newer installer: it stays in the same folder, k
 **Limits:**
 
 - Netflix, Prime Video and Amazon Music play, but Spotify's web player doesn't. If Amazon Music says the browser isn't supported, click play again.
-- There are no warnings about dangerous websites, because they need Google's Safe Browsing.
+- The list of dangerous sites is free and made by volunteers. It catches fewer sites than Google's Safe Browsing, which QuickWeb doesn't use.
 
 ## Memory and downloads
 
@@ -158,6 +159,7 @@ node import_test.mjs
 node ads_test.mjs
 node islands_test.mjs
 node translate_test.mjs
+node warning_test.mjs
 node pdf_tools_test.mjs
 node camera_service_test.mjs
 node minimize_test.mjs

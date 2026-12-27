@@ -45,9 +45,18 @@ If a page doesn't load, check the network, the date and time of the computer, an
 Reload the page first. If it crashes again, close other tabs or programs to free memory, turn extensions off to see whether one of them is the cause, and restart QuickWeb.
 
 ### Dangerous sites and downloads
-QuickWeb has no list of dangerous sites. Browsers that warn about them mostly ask Google's Safe Browsing, which needs a key from Google that QuickWeb doesn't have. So check the address before you enter a password, above all after following a link in a message.
+QuickWeb warns you before it opens a site that is known for stealing passwords or card numbers (see [Dangerous site warnings](#dangerous-site-warnings)). No list knows every such site, so check the address before you enter a password, above all after following a link in a message.
 
-QuickWeb does warn when a site's certificate is wrong, when a connection isn't encrypted, and about some types of files that can harm a computer. Windows Defender checks downloaded files as well. Don't enter passwords or keep a file after such a warning unless you are sure about it.
+QuickWeb also warns when a site's certificate is wrong, when a connection isn't encrypted, and about some types of files that can harm a computer. Windows Defender checks downloaded files as well. Don't enter passwords or keep a file after such a warning unless you are sure about it.
+
+### Dangerous site warnings
+The warnings start after version 0.2.0. If the site you are about to open is on the list, QuickWeb shows a red page instead and doesn't contact the site. **Back to safety** takes you back.
+
+- **Where the list comes from:** the free [Phishing.Database](https://github.com/Phishing-Database/Phishing.Database) project. QuickWeb downloads it from phish.co.za about once a day (about 4 MB).
+- **Privacy:** the list is checked on your PC. The sites you visit aren't sent to anyone.
+- **If the list is wrong:** select **Details** on the warning page, then continue to the site. QuickWeb remembers that for the site in that tab. You can report the mistake to the Phishing.Database project.
+- **What it misses:** new sites that aren't on the list yet, and dangerous frames inside other pages. It knows fewer sites than Google's Safe Browsing, which QuickWeb doesn't use.
+- **Turn it off:** Settings > Privacy and security > Security > Warn about dangerous sites.
 
 ## Passwords and forms
 
