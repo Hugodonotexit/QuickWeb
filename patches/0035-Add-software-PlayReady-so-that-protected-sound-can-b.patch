@@ -1,0 +1,381 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 18:06:18 +1030
+Subject: [PATCH] Add software PlayReady, so that protected sound can be heard
+
+Chromium offers only the hardware kind of PlayReady. Windows plays sound
+silently when it comes with a software level licence through the hardware
+kind, in Edge too. Offer the software kind for the default key system, as
+Edge does, and accept the names Spotify uses for security levels.
+
+Refuse the hardware kind to sites that say their sound has only software
+protection, so that they go on to the software kind.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ...ypted_media_supported_types_browsertest.cc |  6 +-
+ chrome/common/media/cdm_registration.cc       | 14 +++++
+ components/cdm/common/playready_cdm_common.h  |  5 +-
+ .../cdm/renderer/key_system_support_update.cc | 42 ++++++++------
+ .../cdm/renderer/playready_key_system_info.cc | 57 +++++++++++++------
+ .../cdm/renderer/playready_key_system_info.h  |  7 +++
+ .../browser/media/media_interface_proxy.cc    | 15 ++++-
+ .../media/key_system_config_selector.cc       | 32 +++++++++++
+ 8 files changed, 135 insertions(+), 43 deletions(-)
+
+diff --git a/chrome/browser/media/encrypted_media_supported_types_browsertest.cc b/chrome/browser/media/encrypted_media_supported_types_browsertest.cc
+index 7670f3fc5d..d329117aa5 100644
+--- a/chrome/browser/media/encrypted_media_supported_types_browsertest.cc
++++ b/chrome/browser/media/encrypted_media_supported_types_browsertest.cc
+@@ -1799,7 +1799,8 @@ IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
+       IsAudioRobustnessSupported(kPlayReadyKeySystemRecommendationDefault,
+                                  kPlayReadyHardwareSecureRobustness));
+ 
+-  // Software secure PlayReady should not be supported.
++  // Software secure PlayReady supports only H.264 and AAC in MP4, which these
++  // requests don't ask for.
+   EXPECT_UNSUPPORTED(IsVideoRobustnessSupported(
+       kPlayReadyKeySystemRecommendationDefault, nullptr));
+   EXPECT_UNSUPPORTED(IsAudioRobustnessSupported(
+@@ -1860,7 +1861,8 @@ IN_PROC_BROWSER_TEST_F(EncryptedMediaSupportedTypesPlayReadyHwSecureTest,
+       kPlayReadyKeySystemRecommendationDefault, SessionType::kTemporary,
+       kPlayReadyHardwareSecureRobustness));
+ 
+-  // Software secure PlayReady is not supported.
++  // Software secure PlayReady supports only H.264 and AAC in MP4, which this
++  // request doesn't ask for.
+   EXPECT_UNSUPPORTED(IsSessionTypeSupported(
+       kPlayReadyKeySystemRecommendationDefault, SessionType::kTemporary));
+ 
+diff --git a/chrome/common/media/cdm_registration.cc b/chrome/common/media/cdm_registration.cc
+index 60a79ace42..f1fb96dbfa 100644
+--- a/chrome/common/media/cdm_registration.cc
++++ b/chrome/common/media/cdm_registration.cc
+@@ -375,6 +375,20 @@ void AddPlayReady(std::vector<content::CdmInfo>* cdms) {
+                      kPlayReadyCdmDisplayName, kPlayReadyCdmType,
+                      playready_version_info->GetFileVersion(),
+                      /*path=*/base::FilePath());
++
++  // Add PlayReady software secure CdmInfo. Windows decodes these itself, so
++  // there is nothing to ask the graphics card.
++  cdms->emplace_back(
++      kPlayReadyKeySystemRecommendationDefault,
++      content::CdmInfo::Robustness::kSoftwareSecure,
++      media::CdmCapability(
++          {media::AudioCodec::kAAC},
++          {{media::VideoCodec::kH264, media::VideoCodecInfo()}},
++          {media::EncryptionScheme::kCenc, media::EncryptionScheme::kCbcs},
++          {media::CdmSessionType::kTemporary},
++          playready_version_info->GetFileVersion()),
++      /*supports_sub_key_systems=*/true, kPlayReadyCdmDisplayName,
++      kPlayReadyCdmType, /*path=*/base::FilePath());
+ }
+ #endif  // BUILDFLAG(ENABLE_PLAYREADY)
+ 
+diff --git a/components/cdm/common/playready_cdm_common.h b/components/cdm/common/playready_cdm_common.h
+index 77c22f1d62..8a6b291aa1 100644
+--- a/components/cdm/common/playready_cdm_common.h
++++ b/components/cdm/common/playready_cdm_common.h
+@@ -25,8 +25,9 @@ inline constexpr media::CdmType kPlayReadyCdmType{0xCAF6576F591C4162ull,
+ // "com.microsoft.playready.recommendation" without any robustness level
+ // specified represents a software secure (security level 2000) key system.
+ // If a robustness of "3000" is specified with this key system string then
+-// hardware secure (security level 3000) is used. Only hardware secure
+-// is supported.
++// hardware secure (security level 3000) is used. Windows plays no sound when a
++// site protects it with a hardware secure CDM but a software secure license, so
++// sites that ask for the default need the software secure CDM.
+ //
+ // "com.microsoft.playready.recommendation.3000" does not require a robustness
+ // level to be specified. This always represents hardware secure (security
+diff --git a/components/cdm/renderer/key_system_support_update.cc b/components/cdm/renderer/key_system_support_update.cc
+index e7e33885e0..698cae528c 100644
+--- a/components/cdm/renderer/key_system_support_update.cc
++++ b/components/cdm/renderer/key_system_support_update.cc
+@@ -434,35 +434,41 @@ void AddPlayReady(const media::KeySystemCapability& capability,
+     return;
+   }
+ 
+-  if (capability.sw_cdm_capability_or_status.has_value()) {
+-    DVLOG(2) << "Software secure PlayReady supported but not expected";
+-  }
+-
+   // Codecs and encryption schemes.
++  SupportedCodecs codecs = media::EME_CODEC_NONE;
+   SupportedCodecs hw_secure_codecs = media::EME_CODEC_NONE;
++  base::flat_set<::media::EncryptionScheme> encryption_schemes;
+   base::flat_set<::media::EncryptionScheme> hw_secure_encryption_schemes;
+-  if (!capability.hw_cdm_capability_or_status.has_value()) {
+-    DVLOG(2) << __func__ << ": Hardware secure PlayReady NOT supported";
+-    return;
++
++  if (capability.sw_cdm_capability_or_status.has_value()) {
++    const auto& sw_secure_capability =
++        capability.sw_cdm_capability_or_status.value();
++    codecs = GetSupportedCodecs(sw_secure_capability);
++    encryption_schemes = sw_secure_capability.encryption_schemes;
++    DVLOG(2) << __func__ << ": Software secure PlayReady supported";
+   }
+ 
+-  const auto& hw_secure_capability =
+-      capability.hw_cdm_capability_or_status.value();
+   // For the default PlayReady key system, we support a codec only when it
+   // supports clear lead.
+-  hw_secure_codecs = GetSupportedCodecs(hw_secure_capability);
+-  hw_secure_encryption_schemes =
+-      capability.hw_cdm_capability_or_status->encryption_schemes;
+-  if (!capability.hw_cdm_capability_or_status->session_types.contains(
++  if (capability.hw_cdm_capability_or_status.has_value() &&
++      capability.hw_cdm_capability_or_status->session_types.contains(
+           CdmSessionType::kTemporary)) {
+-    DVLOG(1) << "Temporary sessions must be supported for hardware secure "
+-                "PlayReady";
++    const auto& hw_secure_capability =
++        capability.hw_cdm_capability_or_status.value();
++    hw_secure_codecs = GetSupportedCodecs(hw_secure_capability);
++    hw_secure_encryption_schemes = hw_secure_capability.encryption_schemes;
++    DVLOG(2) << __func__ << ": Hardware secure PlayReady supported";
++  }
++
++  if (codecs == media::EME_CODEC_NONE &&
++      hw_secure_codecs == media::EME_CODEC_NONE) {
++    DVLOG(2) << __func__ << ": PlayReady NOT supported";
+     return;
+   }
+-  DVLOG(2) << __func__ << ": Hardware secure PlayReady supported";
+ 
+-  key_systems->emplace_back(new PlayReadyKeySystemInfo(
+-      hw_secure_codecs, hw_secure_encryption_schemes));
++  key_systems->emplace_back(
++      new PlayReadyKeySystemInfo(codecs, encryption_schemes, hw_secure_codecs,
++                                 hw_secure_encryption_schemes));
+ }
+ #endif  // BUILDFLAG(ENABLE_PLAYREADY)
+ 
+diff --git a/components/cdm/renderer/playready_key_system_info.cc b/components/cdm/renderer/playready_key_system_info.cc
+index 4a81fe43b6..7fb35b07da 100644
+--- a/components/cdm/renderer/playready_key_system_info.cc
++++ b/components/cdm/renderer/playready_key_system_info.cc
+@@ -23,9 +23,13 @@ using media::SupportedCodecs;
+ namespace cdm {
+ 
+ PlayReadyKeySystemInfo::PlayReadyKeySystemInfo(
++    media::SupportedCodecs codecs,
++    base::flat_set<media::EncryptionScheme> encryption_schemes,
+     media::SupportedCodecs hw_secure_codecs,
+     base::flat_set<media::EncryptionScheme> hw_secure_encryption_schemes)
+-    : hw_secure_codecs_(hw_secure_codecs),
++    : codecs_(codecs),
++      encryption_schemes_(std::move(encryption_schemes)),
++      hw_secure_codecs_(hw_secure_codecs),
+       hw_secure_encryption_schemes_(std::move(hw_secure_encryption_schemes)) {}
+ 
+ PlayReadyKeySystemInfo::~PlayReadyKeySystemInfo() = default;
+@@ -49,12 +53,9 @@ bool PlayReadyKeySystemInfo::IsSupportedInitDataType(
+   // associated initialization data type. KeySystems handles validating
+   // |init_data_type| x |container| pairings.
+ 
+-  // To make KeySystemConfigSelector::GetSupportedConfiguration work correctly,
+-  // use the hardware secure codecs since there are no supported software codecs
+-  // in Chromium. If software secure codecs (aka. codecs_) is used here when
+-  // the keysystem is "com.microsoft.playready.recommendation", then this will
+-  // always return false which is not correct when robustness=3000.
+-  const media::SupportedCodecs codecs = hw_secure_codecs_;
++  // The robustness decides later whether the software or the hardware secure
++  // codecs count.
++  const media::SupportedCodecs codecs = codecs_ | hw_secure_codecs_;
+ 
+   if (init_data_type == EmeInitDataType::WEBM) {
+     return (codecs & media::EME_CODEC_WEBM_ALL) != 0;
+@@ -71,7 +72,16 @@ bool PlayReadyKeySystemInfo::IsSupportedInitDataType(
+ 
+ EmeConfig::Rule PlayReadyKeySystemInfo::GetEncryptionSchemeConfigRule(
+     media::EncryptionScheme encryption_scheme) const {
+-  if (hw_secure_encryption_schemes_.count(encryption_scheme)) {
++  const bool is_supported = encryption_schemes_.contains(encryption_scheme);
++  const bool is_hw_secure_supported =
++      hw_secure_encryption_schemes_.contains(encryption_scheme);
++  if (is_supported && is_hw_secure_supported) {
++    return EmeConfig::SupportedRule();
++  }
++  if (is_supported) {
++    return EmeConfig{.hw_secure_codecs = EmeConfigRuleState::kNotAllowed};
++  }
++  if (is_hw_secure_supported) {
+     return EmeConfig{.hw_secure_codecs = EmeConfigRuleState::kRequired};
+   }
+ 
+@@ -79,34 +89,45 @@ EmeConfig::Rule PlayReadyKeySystemInfo::GetEncryptionSchemeConfigRule(
+ }
+ 
+ SupportedCodecs PlayReadyKeySystemInfo::GetSupportedCodecs() const {
+-  return media::EME_CODEC_NONE;
++  return codecs_;
+ }
+ 
+ SupportedCodecs PlayReadyKeySystemInfo::GetSupportedHwSecureCodecs() const {
+   return hw_secure_codecs_;
+ }
+ 
+-// `hw_secure_requirement` is not used here because the
+-// implementation only supports hardware secure PlayReady
+-// key systems. Software secure is not supported.
++// `hw_secure_requirement` is not used here because the key system and the
++// robustness decide between hardware and software security.
+ EmeConfig::Rule PlayReadyKeySystemInfo::GetRobustnessConfigRule(
+     const std::string& key_system,
+     EmeMediaType media_type,
+     const std::string& requested_robustness,
+     const bool* hw_secure_requirement) const {
+-  if (IsPlayReadyHwSecureKeySystem(key_system) &&
+-      (requested_robustness.empty() || requested_robustness == "3000")) {
+-    return EmeConfig{.hw_secure_codecs = EmeConfigRuleState::kRequired};
++  if (IsPlayReadyHwSecureKeySystem(key_system)) {
++    return requested_robustness.empty() || requested_robustness == "3000"
++               ? EmeConfig{.hw_secure_codecs = EmeConfigRuleState::kRequired}
++               : EmeConfig::UnsupportedRule();
++  }
++
++  if (key_system != kPlayReadyKeySystemRecommendationDefault) {
++    return EmeConfig::UnsupportedRule();
+   }
+ 
+   // Passing the robustness value of "3000" with the recommendation
+   // key system also implies hardware secure PlayReady.
+-  if (key_system == kPlayReadyKeySystemRecommendationDefault &&
+-      requested_robustness == "3000") {
++  if (requested_robustness == "3000") {
+     return EmeConfig{.hw_secure_codecs = EmeConfigRuleState::kRequired};
+   }
+ 
+-  // Software secure PlayReady is not supported in Chromium.
++  // Without a robustness, the key system means software security. Some sites
++  // (Spotify) ask every key system with the names of Widevine. Software
++  // security is what those two stand for.
++  if (requested_robustness.empty() || requested_robustness == "2000" ||
++      requested_robustness == "SW_SECURE_CRYPTO" ||
++      requested_robustness == "SW_SECURE_DECODE") {
++    return EmeConfig{.hw_secure_codecs = EmeConfigRuleState::kNotAllowed};
++  }
++
+   return EmeConfig::UnsupportedRule();
+ }
+ 
+diff --git a/components/cdm/renderer/playready_key_system_info.h b/components/cdm/renderer/playready_key_system_info.h
+index 3cf3dba4fd..1a08001018 100644
+--- a/components/cdm/renderer/playready_key_system_info.h
++++ b/components/cdm/renderer/playready_key_system_info.h
+@@ -17,6 +17,8 @@ namespace cdm {
+ class PlayReadyKeySystemInfo : public media::KeySystemInfo {
+  public:
+   PlayReadyKeySystemInfo(
++      media::SupportedCodecs codecs,
++      base::flat_set<media::EncryptionScheme> encryption_schemes,
+       media::SupportedCodecs hw_secure_codecs,
+       base::flat_set<media::EncryptionScheme> hw_secure_encryption_schemes);
+   ~PlayReadyKeySystemInfo() override;
+@@ -40,6 +42,11 @@ class PlayReadyKeySystemInfo : public media::KeySystemInfo {
+   media::EmeFeatureSupport GetDistinctiveIdentifierSupport() const override;
+ 
+  private:
++  // For software secure PlayReady (security level 2000).
++  const media::SupportedCodecs codecs_;
++  const base::flat_set<media::EncryptionScheme> encryption_schemes_;
++
++  // For hardware secure PlayReady (security level 3000).
+   const media::SupportedCodecs hw_secure_codecs_;
+   const base::flat_set<media::EncryptionScheme> hw_secure_encryption_schemes_;
+ };
+diff --git a/content/browser/media/media_interface_proxy.cc b/content/browser/media/media_interface_proxy.cc
+index 985e260a0b..f6ad421a07 100644
+--- a/content/browser/media/media_interface_proxy.cc
++++ b/content/browser/media/media_interface_proxy.cc
+@@ -583,7 +583,9 @@ void MediaInterfaceProxy::CreateCdm(const media::CdmConfig& cdm_config,
+     }
+ 
+     auto cdm_info = CdmRegistryImpl::GetInstance()->GetCdmInfo(
+-        cdm_config.key_system, CdmInfo::Robustness::kHardwareSecure);
++        cdm_config.key_system, cdm_config.use_hw_secure_codecs
++                                   ? CdmInfo::Robustness::kHardwareSecure
++                                   : CdmInfo::Robustness::kSoftwareSecure);
+     if (cdm_info) {
+       // The MediaFoundation CDM path has no off-the-record dimension:
+       // CdmDocumentServiceImpl::GetMediaFoundationCdmData reads the REGULAR
+@@ -608,7 +610,7 @@ void MediaInterfaceProxy::CreateCdm(const media::CdmConfig& cdm_config,
+       bool is_cached_factory = mf_interface_factory_remote_.is_bound();
+       auto* factory = GetMediaFoundationServiceInterfaceFactory(cdm_info->path);
+       if (factory) {
+-        // A hardware-secure CDM is being created for this document, so
++        // A CDM of Windows is being created for this document, so
+         // subsequent MediaFoundationRenderer creation is part of a real
+         // protected-playback setup and may claim audibility bypass.
+         mf_protected_playback_context_ = true;
+@@ -770,7 +772,14 @@ bool MediaInterfaceProxy::ShouldUseMediaFoundationServiceForCdm(
+   // TODO(xhwang): Refine this after we populate support info during EME
+   // requestMediaKeySystemAccess() query, e.g. to check the `key_system` in
+   // `cdm_config`.
+-  return cdm_config.use_hw_secure_codecs;
++  if (cdm_config.use_hw_secure_codecs) {
++    return true;
++  }
++
++  // A software secure CDM without a library is part of Windows (PlayReady).
++  auto cdm_info = CdmRegistryImpl::GetInstance()->GetCdmInfo(
++      cdm_config.key_system, CdmInfo::Robustness::kSoftwareSecure);
++  return cdm_info && cdm_info->path.empty();
+ }
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+diff --git a/third_party/blink/renderer/platform/media/key_system_config_selector.cc b/third_party/blink/renderer/platform/media/key_system_config_selector.cc
+index 41b470dd1c..99a12443ce 100644
+--- a/third_party/blink/renderer/platform/media/key_system_config_selector.cc
++++ b/third_party/blink/renderer/platform/media/key_system_config_selector.cc
+@@ -43,6 +43,29 @@ using ::media::EncryptionScheme;
+ using EmeFeatureRequirement = WebMediaKeySystemConfiguration::Requirement;
+ using EmeEncryptionScheme = WebMediaKeySystemMediaCapability::EncryptionScheme;
+ 
++#if BUILDFLAG(IS_WIN)
++// True if a site asks for hardware secure PlayReady but says that its sound has
++// only software protection. Windows would play such sound silently. Spotify
++// tries every key system with the same names of security levels and prefers
++// this one, so without a refusal it never gets to the software secure one.
++bool WouldPlayReadyBeSilent(
++    const std::string& key_system,
++    const std::vector<WebMediaKeySystemConfiguration>& configurations) {
++  if (key_system != "com.microsoft.playready.recommendation.3000") {
++    return false;
++  }
++  for (const auto& configuration : configurations) {
++    for (const auto& capability : configuration.audio_capabilities) {
++      if (capability.robustness.ContainsOnlyAscii() &&
++          capability.robustness.Ascii().starts_with("SW_SECURE_")) {
++        return true;
++      }
++    }
++  }
++  return false;
++}
++#endif  // BUILDFLAG(IS_WIN)
++
+ EmeConfig::Rule GetDistinctiveIdentifierConfigRule(
+     EmeFeatureSupport support,
+     EmeFeatureRequirement requirement) {
+@@ -1022,6 +1045,15 @@ void KeySystemConfigSelector::SelectConfig(
+     return;
+   }
+ 
++#if BUILDFLAG(IS_WIN)
++  if (WouldPlayReadyBeSilent(key_system_ascii, candidate_configurations)) {
++    DVLOG(1) << "Rejecting requested configuration because "
++             << "the sound needs software secure PlayReady.";
++    std::move(cb).Run(Status::kUnsupportedConfigs, nullptr, nullptr);
++    return;
++  }
++#endif  // BUILDFLAG(IS_WIN)
++
+   const bool is_encrypted_media_enabled =
+       media_permission_->IsEncryptedMediaEnabled();
+ 
+-- 
+2.52.0.windows.1
+
