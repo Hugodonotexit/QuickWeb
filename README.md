@@ -123,7 +123,7 @@ The eight times add up to 6.4 s for Chrome, 6.1 s for Opera and 5.6 s for QuickW
 
 Download `QuickWebSetup.exe` from the [latest release](https://github.com/Hugodonotexit/QuickWeb/releases/latest) and run it. You can pick the folder and leave out the desktop shortcut. It needs 64-bit Windows 10 or later and installs for your account only, without administrator rights. The installer isn't signed, so Windows may warn about it: choose "More info", then "Run anyway".
 
-QuickWeb updates itself from version 0.0.2 on. It looks for a new release about once a day, downloads it in the background, checks its signature, and installs it the next time you sign in to Windows. Turn this off in Settings > About QuickWeb. It asks GitHub for the release and sends nothing about you.
+QuickWeb updates itself from version 0.0.2 on. It looks for a new release about once a day, downloads it in the background, checks its signature, and installs it the next time you sign in to Windows. To install it sooner, click **Update now** in Settings > About QuickWeb (after version 0.2.0): QuickWeb closes, updates and opens again with your tabs. You can turn automatic updates off on the same page. It asks GitHub for the release and sends nothing about you.
 
 You can also update by running a newer installer: it stays in the same folder, keeps your bookmarks and settings, and brings your tabs back if it had to close QuickWeb. Scripts can use `QuickWebSetup.exe --silent`, with `--install-dir="D:\Apps\QuickWeb"` and `--no-desktop-shortcut` if needed.
 

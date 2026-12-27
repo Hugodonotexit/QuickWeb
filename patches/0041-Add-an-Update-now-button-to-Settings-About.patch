@@ -1,0 +1,260 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 20:12:12 +1030
+Subject: [PATCH] Add an Update now button to Settings > About
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/settings_strings.grdp                |  3 +++
+ .../quickweb_update/quickweb_update_service.cc  | 11 +++++++++++
+ .../quickweb_update/quickweb_update_service.h   |  8 +++++++-
+ .../resources/settings/about_page/about_page.ts |  4 +---
+ chrome/browser/ui/webui/settings/BUILD.gn       |  5 ++++-
+ .../webui/settings/browser_lifetime_handler.cc  |  9 +++++++++
+ .../settings_localized_strings_provider.cc      |  4 +++-
+ .../installer/setup/staged_update_unittest.cc   | 17 +++++++++++++++++
+ chrome/installer/util/staged_update.cc          | 15 ++++++++++++++-
+ chrome/installer/util/staged_update.h           |  2 ++
+ 10 files changed, 71 insertions(+), 7 deletions(-)
+
+diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
+index dd219c03a9..cbfd12578c 100644
+--- a/chrome/app/settings_strings.grdp
++++ b/chrome/app/settings_strings.grdp
+@@ -370,6 +370,9 @@
+       <message name="IDS_SETTINGS_UPDATE_STAGED" desc="Says on the About page that a new version is downloaded.">
+         QuickWeb <ph name="VERSION">$1<ex>1.0.0</ex></ph> is ready. It will be installed the next time Windows starts.
+       </message>
++      <message name="IDS_SETTINGS_UPDATE_NOW" desc="Label of the button on the About page that closes QuickWeb, installs the downloaded version and opens QuickWeb again.">
++        Update now
++      </message>
+       <message name="IDS_SETTINGS_UPDATE_FAILED" desc="Says on the About page that looking for or downloading a new version failed.">
+         Couldn't get the latest version of QuickWeb. It will try again later.
+       </message>
+diff --git a/chrome/browser/quickweb_update/quickweb_update_service.cc b/chrome/browser/quickweb_update/quickweb_update_service.cc
+index 84863018e2..52239a748e 100644
+--- a/chrome/browser/quickweb_update/quickweb_update_service.cc
++++ b/chrome/browser/quickweb_update/quickweb_update_service.cc
+@@ -15,6 +15,7 @@
+ #include "base/task/thread_pool.h"
+ #include "base/version_info/version_info.h"
+ #include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
++#include "chrome/common/pref_names.h"
+ #include "chrome/installer/util/staged_update.h"
+ #include "components/prefs/pref_service.h"
+ #include "net/base/load_flags.h"
+@@ -155,6 +156,12 @@ QuickWebUpdateService::QuickWebUpdateService(
+ }
+ 
+ QuickWebUpdateService::~QuickWebUpdateService() {
++  // Not earlier, as a page can keep the browser from closing. That clears the
++  // pref.
++  if (install_at_restart_ && staged_version_.IsValid() &&
++      local_state_->GetBoolean(prefs::kRestartLastSessionOnShutdown)) {
++    installer::SetUpdateDue();
++  }
+   g_service = nullptr;
+ }
+ 
+@@ -213,6 +220,10 @@ void QuickWebUpdateService::CheckNow() {
+   }
+ }
+ 
++void QuickWebUpdateService::InstallAtRestart() {
++  install_at_restart_ = staged_version_.IsValid();
++}
++
+ void QuickWebUpdateService::Inspect() {
+   if (state_ != State::kIdle) {
+     return;
+diff --git a/chrome/browser/quickweb_update/quickweb_update_service.h b/chrome/browser/quickweb_update/quickweb_update_service.h
+index 10600e9b72..8eb07f981e 100644
+--- a/chrome/browser/quickweb_update/quickweb_update_service.h
++++ b/chrome/browser/quickweb_update/quickweb_update_service.h
+@@ -35,7 +35,8 @@ class SimpleURLLoader;
+ namespace quickweb_update {
+ 
+ // Looks for a new QuickWeb about once a day, downloads it, and stages it for
+-// the next time the person signs in to Windows. See staged_update.h.
++// the next time the person signs in to Windows, unless they ask for it earlier.
++// See staged_update.h.
+ class QuickWebUpdateService {
+  public:
+   enum class State {
+@@ -62,6 +63,10 @@ class QuickWebUpdateService {
+   // downloads it if the connection costs money by the amount.
+   void CheckNow();
+ 
++  // Installs the staged update, if there is one, when the browser restarts.
++  // The caller restarts it.
++  void InstallAtRestart();
++
+   State state() const { return state_; }
+   int percent() const { return percent_; }
+   const base::Version& staged_version() const { return staged_version_; }
+@@ -94,6 +99,7 @@ class QuickWebUpdateService {
+   int percent_ = 0;
+   base::Version staged_version_;
+   bool by_person_ = false;
++  bool install_at_restart_ = false;
+   base::Time last_failure_;
+ 
+   PrefChangeRegistrar registrar_;
+diff --git a/chrome/browser/resources/settings/about_page/about_page.ts b/chrome/browser/resources/settings/about_page/about_page.ts
+index 4c874974a3..86ae7fe739 100644
+--- a/chrome/browser/resources/settings/about_page/about_page.ts
++++ b/chrome/browser/resources/settings/about_page/about_page.ts
+@@ -163,9 +163,7 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+     }
+ 
+     if (changedPrivateProperties.has('currentUpdateStatusEvent_')) {
+-      // A message says that the update waits for the next Windows sign-in.
+-      this.showRelaunch_ = this.checkStatus_(UpdateStatus.NEARLY_UPDATED) &&
+-          !this.currentUpdateStatusEvent_!.message;
++      this.showRelaunch_ = this.checkStatus_(UpdateStatus.NEARLY_UPDATED);
+     }
+ 
+     if (changedPrivateProperties.has('showRelaunch_')) {
+diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
+index 9ab71a0774..92de4978b6 100644
+--- a/chrome/browser/ui/webui/settings/BUILD.gn
++++ b/chrome/browser/ui/webui/settings/BUILD.gn
+@@ -403,7 +403,10 @@ source_set("impl") {
+ 
+   if (is_win) {
+     sources += [ "settings_utils_win.cc" ]
+-    deps += [ "//chrome/browser/win" ]
++    deps += [
++      "//chrome/browser/quickweb_update",
++      "//chrome/browser/win",
++    ]
+   }
+ 
+   if (is_linux) {
+diff --git a/chrome/browser/ui/webui/settings/browser_lifetime_handler.cc b/chrome/browser/ui/webui/settings/browser_lifetime_handler.cc
+index d7a133cff0..9b6689e45d 100644
+--- a/chrome/browser/ui/webui/settings/browser_lifetime_handler.cc
++++ b/chrome/browser/ui/webui/settings/browser_lifetime_handler.cc
+@@ -28,6 +28,10 @@
+ #include "ui/base/l10n/l10n_util.h"
+ #endif
+ 
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/quickweb_update/quickweb_update_service.h"
++#endif
++
+ namespace settings {
+ 
+ namespace {
+@@ -102,6 +106,11 @@ void BrowserLifetimeHandler::HandleRestart(const base::ListValue& args) {
+ }
+ 
+ void BrowserLifetimeHandler::HandleRelaunch(const base::ListValue& args) {
++#if BUILDFLAG(IS_WIN)
++  if (auto* service = quickweb_update::QuickWebUpdateService::Get()) {
++    service->InstallAtRestart();
++  }
++#endif
+   chrome::AttemptRelaunch();
+ }
+ 
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index 07ce628ced..580c64e38e 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -331,8 +331,10 @@ void AddAboutStrings(content::WebUIDataSource* html_source, Profile* profile) {
+       {"aboutReportAnIssue", IDS_SETTINGS_ABOUT_PAGE_REPORT_AN_ISSUE},
+       {"aboutPrivacyPolicy", IDS_SETTINGS_ABOUT_PAGE_PRIVACY_POLICY},
+ #endif
++#if !BUILDFLAG(IS_WIN)
+       {"aboutRelaunch", IDS_SETTINGS_ABOUT_PAGE_RELAUNCH},
+-#if BUILDFLAG(IS_WIN)
++#else
++      {"aboutRelaunch", IDS_SETTINGS_UPDATE_NOW},
+       {"aboutAutoUpdate", IDS_SETTINGS_AUTO_UPDATE},
+       {"aboutAutoUpdateDescription", IDS_SETTINGS_AUTO_UPDATE_DESCRIPTION},
+ #endif
+diff --git a/chrome/installer/setup/staged_update_unittest.cc b/chrome/installer/setup/staged_update_unittest.cc
+index 99dc461f71..c0cf58adc3 100644
+--- a/chrome/installer/setup/staged_update_unittest.cc
++++ b/chrome/installer/setup/staged_update_unittest.cc
+@@ -130,6 +130,23 @@ TEST_F(StagedUpdateTest, KnowsWhetherTheInstallerRuns) {
+   EXPECT_EQ(UpdateSession::kStaged, GetUpdateSession());
+ }
+ 
++TEST_F(StagedUpdateTest, InstallsNow) {
++  ASSERT_TRUE(StageUpdate(Update()));
++  ASSERT_EQ(UpdateSession::kStaged, GetUpdateSession());
++  SetUpdateDue();
++  EXPECT_EQ(UpdateSession::kNone, GetUpdateSession());
++  // If the browser never starts again, Windows still installs it.
++  EXPECT_NE(L"", RunOnce());
++  EXPECT_TRUE(GetStagedUpdate());
++
++  // One attempt only: a browser that failed to install it doesn't try again.
++  SetUpdateInstalling(base::GetCurrentProcId());
++  SetUpdateDue();
++  EXPECT_EQ(UpdateSession::kInstalling, GetUpdateSession());
++  SetUpdateNotInstalling();
++  EXPECT_EQ(UpdateSession::kStaged, GetUpdateSession());
++}
++
+ TEST_F(StagedUpdateTest, DoesNotWaitForever) {
+   SetUpdateInstalling(base::GetCurrentProcId());
+   base::win::RegKey key(HKEY_CURRENT_USER,
+diff --git a/chrome/installer/util/staged_update.cc b/chrome/installer/util/staged_update.cc
+index ab9d4fba88..eb85871b02 100644
+--- a/chrome/installer/util/staged_update.cc
++++ b/chrome/installer/util/staged_update.cc
+@@ -36,6 +36,8 @@ constexpr wchar_t kRunOnceKey[] =
+     L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
+ constexpr wchar_t kRunOnceName[] = L"QuickWebUpdate";
+ 
++constexpr wchar_t kSessionName[] = L"Session";
++
+ constexpr wchar_t kVersion[] = L"Version";
+ constexpr wchar_t kSize[] = L"Size";
+ constexpr wchar_t kSha256[] = L"SHA256";
+@@ -53,7 +55,7 @@ std::wstring GetUpdateKey() {
+ }
+ 
+ std::wstring GetSessionKey() {
+-  return GetUpdateKey() + L"\\Session";
++  return GetUpdateKey() + L"\\" + kSessionName;
+ }
+ 
+ std::wstring GetPendingKey() {
+@@ -294,6 +296,17 @@ void SetUpdateNotInstalling() {
+   }
+ }
+ 
++void SetUpdateDue() {
++  if (GetUpdateSession() != UpdateSession::kStaged) {
++    return;
++  }
++  base::win::RegKey key(HKEY_CURRENT_USER, GetUpdateKey().c_str(),
++                        KEY_QUERY_VALUE);
++  if (key.Valid()) {
++    key.DeleteKey(kSessionName);
++  }
++}
++
+ bool AddPendingOpen(const std::wstring& arguments) {
+   base::win::RegKey key = CreateVolatileKey(GetPendingKey());
+   return key.Valid() &&
+diff --git a/chrome/installer/util/staged_update.h b/chrome/installer/util/staged_update.h
+index 957268ceb6..44b49ae196 100644
+--- a/chrome/installer/util/staged_update.h
++++ b/chrome/installer/util/staged_update.h
+@@ -100,6 +100,8 @@ enum class UpdateSession {
+ UpdateSession GetUpdateSession();
+ void SetUpdateInstalling(base::ProcessId installer);
+ void SetUpdateNotInstalling();
++// Makes the staged update due, so that the next browser to start installs it.
++void SetUpdateDue();
+ // Whether setup.exe is at it, rather than the installer that unpacks it.
+ bool IsSetupInstallingUpdate();
+ 
+-- 
+2.52.0.windows.1
+
