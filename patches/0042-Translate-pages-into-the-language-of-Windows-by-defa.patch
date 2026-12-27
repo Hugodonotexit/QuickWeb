@@ -1,0 +1,754 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 21:51:29 +1030
+Subject: [PATCH] Translate pages into the language of Windows by default
+
+The right-click menu translated into the first language of the browser's
+own list. It now starts with the language that Windows is shown in, and
+Settings > Languages has a Translate section to choose another one.
+
+The whole language tag is matched, so Traditional Chinese (zh-Hant-HK)
+isn't taken for Simplified Chinese.
+
+featured_search_provider_unittest.cc is no longer built: it needs the AI
+mode code that was removed before, so components_unittests didn't link.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/settings_strings.grdp              |   5 +-
+ chrome/browser/resources/settings/BUILD.gn    |   2 +
+ .../settings/languages_page/languages.ts      |  13 +-
+ .../languages_page_index.html.ts              |   3 +
+ .../languages_page/languages_page_index.ts    |   4 +-
+ .../languages_page/translate_page.html.ts     | 113 ++-------
+ .../settings/languages_page/translate_page.ts | 218 +-----------------
+ .../browser/resources/settings/lazy_load.ts   |   1 +
+ chrome/browser/translate/translate_service.cc |  17 ++
+ .../settings_localized_strings_provider.cc    |   1 +
+ chrome/quickweb_removed_resources.txt         |   2 -
+ components/omnibox/browser/BUILD.gn           |   1 -
+ .../browser/translate_download_manager.cc     |   1 +
+ .../core/browser/translate_download_manager.h |  14 ++
+ .../core/browser/translate_manager.cc         |  13 ++
+ .../browser/translate_manager_unittest.cc     |  33 +++
+ 16 files changed, 132 insertions(+), 309 deletions(-)
+
+diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
+index cbfd12578c..9097d4b833 100644
+--- a/chrome/app/settings_strings.grdp
++++ b/chrome/app/settings_strings.grdp
+@@ -1373,7 +1373,10 @@
+         Remove <ph name="LANGUAGE_NAME">$1<ex>Swahili</ex></ph> from never offer translation languages
+       </message>
+       <message name="IDS_SETTINGS_TRANSLATE_PAGE_TITLE" desc="Name of the settings page which displays translate preferences.">
+-        Google Translate
++        Translate
++      </message>
++      <message name="IDS_SETTINGS_TRANSLATE_SYSTEM_LANGUAGE" desc="First choice in the list of languages to translate pages into. Pages are translated into the language Windows is set to.">
++        Same as Windows
+       </message>
+       <message name="IDS_SETTINGS_TARGET_TRANSLATE_LABEL" desc="Label for the element to select the target language">
+         Translate into this language
+diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
+index 2f5e03f472..0afa33552b 100644
+--- a/chrome/browser/resources/settings/BUILD.gn
++++ b/chrome/browser/resources/settings/BUILD.gn
+@@ -423,6 +423,8 @@ build_webui("build") {
+       "languages_page/languages_util.ts",
+       "languages_page/spell_check_page.html.ts",
+       "languages_page/spell_check_page.ts",
++      "languages_page/translate_page.html.ts",
++      "languages_page/translate_page.ts",
+       "people_page/import_data_browser_proxy.ts",
+       "people_page/import_data_dialog.html.ts",
+       "people_page/import_data_dialog.ts",
+diff --git a/chrome/browser/resources/settings/languages_page/languages.ts b/chrome/browser/resources/settings/languages_page/languages.ts
+index 0984b08e01..67ea609e34 100644
+--- a/chrome/browser/resources/settings/languages_page/languages.ts
++++ b/chrome/browser/resources/settings/languages_page/languages.ts
+@@ -318,7 +318,13 @@ export class LanguageHelperImpl extends EventTarget implements LanguageHelper {
+     }
+     // </if>
+ 
+-    // Update translate target language.
++    this.updateTranslateTarget_();
++  }
++
++  /**
++   * Asks the browser which language pages are translated into.
++   */
++  private updateTranslateTarget_() {
+     this.languageSettingsPrivate_.getTranslateTargetLanguage().then(result => {
+       if (this.languages && this.languages.translateTarget !== result) {
+         this.languages.translateTarget = result;
+@@ -517,6 +523,11 @@ export class LanguageHelperImpl extends EventTarget implements LanguageHelper {
+         this.languages === undefined) {
+       return;
+     }
++    if (!this.translateRecentTargetPref_.value) {
++      // No language was chosen, so the browser picks the system's.
++      this.updateTranslateTarget_();
++      return;
++    }
+     this.languages.translateTarget = this.translateRecentTargetPref_.value;
+   }
+ 
+diff --git a/chrome/browser/resources/settings/languages_page/languages_page_index.html.ts b/chrome/browser/resources/settings/languages_page/languages_page_index.html.ts
+index a773ecb6e9..d3ae95e83e 100644
+--- a/chrome/browser/resources/settings/languages_page/languages_page_index.html.ts
++++ b/chrome/browser/resources/settings/languages_page/languages_page_index.html.ts
+@@ -17,6 +17,9 @@ export function getHtml(this: SettingsLanguagesPageIndexElement) {
+   <settings-spell-check-page slot="view" id="spellCheck">
+   </settings-spell-check-page>
+ 
++  <settings-translate-page slot="view" id="translate">
++  </settings-translate-page>
++
+ <if expr="not is_macosx">
+   <settings-edit-dictionary-page slot="view" id="editDictionary"
+       data-parent-view-id="spellCheck"
+diff --git a/chrome/browser/resources/settings/languages_page/languages_page_index.ts b/chrome/browser/resources/settings/languages_page/languages_page_index.ts
+index 19de76908c..6240ce82f4 100644
+--- a/chrome/browser/resources/settings/languages_page/languages_page_index.ts
++++ b/chrome/browser/resources/settings/languages_page/languages_page_index.ts
+@@ -5,6 +5,7 @@
+ import 'chrome://resources/cr_elements/cr_view_manager/cr_view_manager.js';
+ import './languages_page.js';
+ import './spell_check_page.js';
++import './translate_page.js';
+ // <if expr="not is_macosx">
+ import './edit_dictionary_page.js';
+ 
+@@ -55,7 +56,8 @@ export class SettingsLanguagesPageIndexElement extends
+ 
+   private showDefaultViews_() {
+     this.$.viewManager.switchViews(
+-        ['languages', 'spellCheck'], 'no-animation', 'no-animation');
++        ['languages', 'spellCheck', 'translate'], 'no-animation',
++        'no-animation');
+   }
+ 
+   override currentRouteChanged(newRoute: Route, oldRoute?: Route) {
+diff --git a/chrome/browser/resources/settings/languages_page/translate_page.html.ts b/chrome/browser/resources/settings/languages_page/translate_page.html.ts
+index 91468ce447..36d900c109 100644
+--- a/chrome/browser/resources/settings/languages_page/translate_page.html.ts
++++ b/chrome/browser/resources/settings/languages_page/translate_page.html.ts
+@@ -9,103 +9,24 @@ import type {SettingsTranslatePageElement} from './translate_page.js';
+ export function getHtml(this: SettingsTranslatePageElement) {
+   return html`<!--_html_template_start_-->
+ <settings-section page-title="$i18n{translatePageTitle}">
+-  <settings-toggle-button id="offerTranslateOtherLanguages"
+-      pref-key="translate.enabled" label="$i18n{offerToEnableTranslate}"
+-      sub-label="$i18n{offerToEnableTranslateSublabel}"
+-      @settings-boolean-control-change="${
+-          this.onOfferTranslateOtherLanguagesSettingsBooleanControlChange_}">
+-  </settings-toggle-button>
+-  <cr-collapse ?opened="${!!this.translateEnabledPref_?.value}">
+-    <div class="cr-row continuation">
+-      <div id="targetLanguageLabel" class="flex cr-padded-text"
+-          aria-hidden="true">
+-        $i18n{targetLanguageLabel}
+-      </div>
+-      <select id="targetLanguage" class="md-select"
+-          aria-labelledby="targetLanguageLabel"
+-          @change="${this.onTargetLanguageChange_}">
+-        ${this.getSupportedLanguages_().map(item => html`
+-          <option value="${item.code}"
+-              ?selected="${this.translateLanguageEqual_(
+-                  item.code, this.translateTarget_)}">
+-            ${this.getTargetLanguageDisplayOption_(item)}
+-          </option>
+-        `)}
+-      </select>
++  <div class="cr-row first">
++    <div id="targetLanguageLabel" class="flex cr-padded-text"
++        aria-hidden="true">
++      $i18n{targetLanguageLabel}
+     </div>
+-    <div class="cr-row continuation">
+-      <h2 class="flex">$i18n{automaticallyTranslateLanguages}</h2>
+-      <cr-button id="addAlwaysTranslate" class="header-aligned-button"
+-          aria-label="$i18n{addAutomaticallyTranslateLanguagesAriaLabel}"
+-          @click="${this.onAddAlwaysTranslateLanguagesClick_}">
+-        $i18n{addLanguages}
+-      </cr-button>
+-    </div>
+-    <div class="list-frame">
+-      <div id="alwaysTranslateList" class="vertical-list" role="list">
+-        ${this.getAlwaysTranslateLanguages_().map(item => html`
+-          <div class="list-item" role="listitem">
+-            <div class="start cr-padded-text">${item.displayName}</div>
+-            <cr-icon-button class="icon-delete-gray"
+-                aria-label="${this.i18n(
+-                    'removeAutomaticLanguageAriaLabel', item.displayName)}"
+-                data-code="${item.code}"
+-                @click="${this.onRemoveAlwaysTranslateLanguageClick_}"
+-                title="$i18n{delete}">
+-            </cr-icon-button>
+-          </div>
+-        `)}
+-      </div>
+-      <div id="noAlwaysTranslateLabel" class="list-item" role="listitem"
+-          ?hidden="${this.hasSome_(this.alwaysTranslateLanguages_)}">
+-        $i18n{noLanguagesAdded}
+-      </div>
+-    </div>
+-    <div class="cr-row continuation">
+-      <h2 class="flex">$i18n{neverTranslateLanguages}</h2>
+-      <cr-button id="addNeverTranslate" class="header-aligned-button"
+-          aria-label="$i18n{addNeverTranslateLanguagesAriaLabel}"
+-          @click="${this.onAddNeverTranslateLanguagesClick_}">
+-        $i18n{addLanguages}
+-      </cr-button>
+-    </div>
+-    <div class="list-frame">
+-      <div id="neverTranslateList" class="vertical-list" role="list">
+-        ${this.getNeverTranslateLanguages_().map(item => html`
+-          <div class="list-item" role="listitem">
+-            <div class="start cr-padded-text">${item.displayName}</div>
+-            <cr-icon-button class="icon-delete-gray" value="${item.code}"
+-                ?disabled="${
+-                    this.shouldDisableDeleteNeverTranslateLanguage_()}"
+-                aria-label="${this.i18n(
+-                    'removeNeverLanguageAriaLabel', item.displayName)}"
+-                data-code="${item.code}"
+-                @click="${this.onRemoveNeverTranslateLanguageClick_}"
+-                title="$i18n{delete}">
+-            </cr-icon-button>
+-          </div>
+-        `)}
+-      </div>
+-      <div id="noNeverTranslateLabel" class="list-item" role="listitem"
+-          ?hidden="${this.hasSome_(this.neverTranslateLanguages_)}">
+-        $i18n{noLanguagesAdded}
+-      </div>
+-    </div>
+-  </cr-collapse>
+-  ${this.showAddAlwaysTranslateDialog_ ? html`
+-    <settings-add-languages-dialog id="alwaysTranslateDialog"
+-        .languages="${this.addLanguagesDialogLanguages_}"
+-        @close="${this.onAlwaysTranslateDialogClose_}"
+-        @languages-added="${this.onAlwaysTranslateLanguagesAdded_}">
+-    </settings-add-languages-dialog>
+-  ` : ''}
+-  ${this.showAddNeverTranslateDialog_ ? html`
+-    <settings-add-languages-dialog id="neverTranslateDialog"
+-        .languages="${this.addLanguagesDialogLanguages_}"
+-        @close="${this.onNeverTranslateDialogClose_}"
+-        @languages-added="${this.onNeverTranslateLanguagesAdded_}">
+-    </settings-add-languages-dialog>
+-  ` : ''}
++    <select id="targetLanguage" class="md-select"
++        aria-labelledby="targetLanguageLabel"
++        @change="${this.onTargetLanguageChange_}">
++      <option value="" ?selected="${!this.recentTargetPref_?.value}">
++        $i18n{translateSystemLanguage}
++      </option>
++      ${this.getSupportedLanguages_().map(item => html`
++        <option value="${item.code}" ?selected="${this.isTarget_(item)}">
++          ${this.getTargetLanguageDisplayOption_(item)}
++        </option>
++      `)}
++    </select>
++  </div>
+ </settings-section>
+ <!--_html_template_end_-->`;
+ }
+diff --git a/chrome/browser/resources/settings/languages_page/translate_page.ts b/chrome/browser/resources/settings/languages_page/translate_page.ts
+index 47acef8218..ac6e240d6f 100644
+--- a/chrome/browser/resources/settings/languages_page/translate_page.ts
++++ b/chrome/browser/resources/settings/languages_page/translate_page.ts
+@@ -7,25 +7,14 @@
+  * translate settings.
+  */
+ 
+-import 'chrome://resources/cr_elements/cr_button/cr_button.js';
+-import 'chrome://resources/cr_elements/cr_collapse/cr_collapse.js';
+-import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
+-import 'chrome://resources/cr_elements/icons.html.js';
+-import './add_languages_dialog.js';
+ import './languages.js';
+-import '../controls/settings_toggle_button.js';
+-import '../icons.html.js';
+ import '../settings_page/settings_section.js';
+ 
+ import {getCss as getCrSharedStyleCss} from '//resources/cr_elements/cr_shared_style_lit.css.js';
+ import {getCss as getMdSelectLitCss} from '//resources/cr_elements/md_select_lit.css.js';
+ import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_observer_mixin_lit.js';
+-import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
+-import {assert} from 'chrome://resources/js/assert.js';
+-import {focusWithoutInk} from 'chrome://resources/js/focus_without_ink.js';
+ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ 
+-import type {SettingsToggleButtonElement} from '../controls/settings_toggle_button.js';
+ import {getCss as getSettingsSharedCss} from '../settings_shared_lit.css.js';
+ 
+ import {getLanguageHelperInstance} from './languages.js';
+@@ -36,7 +25,7 @@ import {convertLanguageCodeForChrome, getFullName, isTranslateBaseLanguage} from
+ import {getHtml} from './translate_page.html.js';
+ 
+ const SettingsTranslatePageElementBase =
+-    PrefServiceObserverMixinLit(I18nMixinLit(CrLitElement));
++    PrefServiceObserverMixinLit(CrLitElement);
+ 
+ export class SettingsTranslatePageElement extends
+     SettingsTranslatePageElementBase {
+@@ -59,30 +48,15 @@ export class SettingsTranslatePageElement extends
+   static override get properties() {
+     return {
+       supportedLanguages_: {type: Array},
+-      translateTarget_: {type: String},
+-      alwaysTranslateLanguages_: {type: Array},
+-      neverTranslateLanguages_: {type: Array},
+-
+-      showAddAlwaysTranslateDialog_: {type: Boolean},
+-      showAddNeverTranslateDialog_: {type: Boolean},
+-      addLanguagesDialogLanguages_: {type: Array},
+-      translateEnabledPref_: {type: Object},
++      recentTargetPref_: {type: Object},
+     };
+   }
+ 
+   private accessor supportedLanguages_:
+       chrome.languageSettingsPrivate.Language[] = [];
+-  protected accessor translateTarget_: string = '';
+-  protected accessor alwaysTranslateLanguages_:
+-      chrome.languageSettingsPrivate.Language[] = [];
+-  protected accessor neverTranslateLanguages_:
+-      chrome.languageSettingsPrivate.Language[] = [];
+-  protected accessor translateEnabledPref_:
+-      chrome.settingsPrivate.PrefObject<boolean>|undefined;
+-  protected accessor showAddAlwaysTranslateDialog_: boolean = false;
+-  protected accessor showAddNeverTranslateDialog_: boolean = false;
+-  protected accessor addLanguagesDialogLanguages_:
+-      chrome.languageSettingsPrivate.Language[] = [];
++  // The language chosen here; empty for the one Windows is set to.
++  protected accessor recentTargetPref_:
++      chrome.settingsPrivate.PrefObject<string>|undefined;
+   private languageHelper_: LanguageHelper;
+   private boundOnLanguagesChanged_: ((e: Event) => void)|null = null;
+   private languageSettingsMetricsProxy_: LanguageSettingsMetricsProxy =
+@@ -92,7 +66,7 @@ export class SettingsTranslatePageElement extends
+     super.connectedCallback();
+ 
+     this.mirrorPrefs({
+-      'translate.enabled': 'translateEnabledPref_',
++      'translate_recent_target': 'recentTargetPref_',
+     });
+ 
+     this.languageHelper_ = getLanguageHelperInstance();
+@@ -118,9 +92,6 @@ export class SettingsTranslatePageElement extends
+ 
+   private onLanguagesChanged_(languages: LanguagesModel) {
+     this.supportedLanguages_ = languages.supported;
+-    this.translateTarget_ = languages.translateTarget;
+-    this.alwaysTranslateLanguages_ = languages.alwaysTranslate;
+-    this.neverTranslateLanguages_ = languages.neverTranslate;
+   }
+ 
+   protected onTargetLanguageChange_() {
+@@ -142,184 +113,17 @@ export class SettingsTranslatePageElement extends
+   }
+ 
+   /**
+-   * Checks if a Chrome language code is equal to the translate language code.
+-   * Used in the translate language selector. If the item matches the translate
+-   * target language, it will set that item as selected.
+-   */
+-  protected translateLanguageEqual_(
+-      chromeItemCode: string, translateTarget?: string): boolean {
+-    return !!translateTarget &&
+-        chromeItemCode === convertLanguageCodeForChrome(translateTarget);
+-  }
+-
+-  /**
+-   * A function used for sorting languages alphabetically by display name.
+-   */
+-  private alphabeticalSort_(
+-      first: chrome.languageSettingsPrivate.Language,
+-      second: chrome.languageSettingsPrivate.Language) {
+-    return first.displayName.localeCompare(second.displayName);
+-  }
+-
+-  /**
+-   * A filter function to return true if language is not undefined and has a
+-   * displayName.
+-   */
+-  protected hasDisplayName_(
+-      language: chrome.languageSettingsPrivate.Language|undefined): boolean {
+-    return !!language && !!language.displayName;
+-  }
+-
+-  /**
+-   * Stamps and opens the Add Languages dialog, registering a listener to
+-   * disable the dialog's dom-if again on close.
+-   */
+-  protected onAddAlwaysTranslateLanguagesClick_(e: Event) {
+-    e.preventDefault();
+-    const translatableLanguages = this.getTranslatableLanguages_();
+-    this.addLanguagesDialogLanguages_ = translatableLanguages.filter(
+-        language => !this.alwaysTranslateLanguages_.includes(language));
+-    this.showAddAlwaysTranslateDialog_ = true;
+-  }
+-
+-  protected onAlwaysTranslateDialogClose_() {
+-    this.showAddAlwaysTranslateDialog_ = false;
+-    this.addLanguagesDialogLanguages_ = [];
+-    const toFocus =
+-        this.shadowRoot.querySelector<HTMLElement>('#addAlwaysTranslate');
+-    assert(toFocus);
+-    focusWithoutInk(toFocus);
+-  }
+-
+-  /**
+-   * Helper function fired by the add dialog's on-languages-added event. Adds
+-   * selected languages to the always-translate languages list.
+-   */
+-  protected onAlwaysTranslateLanguagesAdded_(e: CustomEvent<string[]>) {
+-    const languagesToAdd = e.detail;
+-    languagesToAdd.forEach(languageCode => {
+-      this.languageHelper_.setLanguageAlwaysTranslateState(languageCode, true);
+-      this.languageSettingsMetricsProxy_.recordSettingsMetric(
+-          LanguageSettingsActionType.ADD_TO_ALWAYS_TRANSLATE);
+-    });
+-  }
+-
+-  /**
+-   * Removes a language from the always translate languages list.
++   * Whether `item` is the language chosen to translate into.
+    */
+-  protected onRemoveAlwaysTranslateLanguageClick_(e: Event) {
+-    const target = e.currentTarget as HTMLElement;
+-    const languageCode = target.dataset['code']!;
+-    this.languageHelper_.setLanguageAlwaysTranslateState(languageCode, false);
+-    this.languageSettingsMetricsProxy_.recordSettingsMetric(
+-        LanguageSettingsActionType.REMOVE_FROM_ALWAYS_TRANSLATE);
+-  }
+-
+-  /**
+-   * Stamps and opens the Add Languages dialog, registering a listener to
+-   * disable the dialog's dom-if again on close.
+-   */
+-  protected onAddNeverTranslateLanguagesClick_(e: Event) {
+-    e.preventDefault();
+-    const translatableLanguages = this.getTranslatableLanguages_();
+-    this.addLanguagesDialogLanguages_ = translatableLanguages.filter(
+-        language => !this.neverTranslateLanguages_.includes(language));
+-    this.showAddNeverTranslateDialog_ = true;
+-  }
+-
+-  protected onNeverTranslateDialogClose_() {
+-    this.showAddNeverTranslateDialog_ = false;
+-    this.addLanguagesDialogLanguages_ = [];
+-    const toFocus =
+-        this.shadowRoot.querySelector<HTMLElement>('#addNeverTranslate');
+-    assert(toFocus);
+-    focusWithoutInk(toFocus);
+-  }
+-
+-  /**
+-   * Removes a language from the never translate languages list.
+-   */
+-  protected onNeverTranslateLanguagesAdded_(e: CustomEvent<string[]>) {
+-    const languagesToAdd = e.detail;
+-    languagesToAdd.forEach(languageCode => {
+-      this.languageHelper_.disableTranslateLanguage(languageCode);
+-      this.languageSettingsMetricsProxy_.recordSettingsMetric(
+-          LanguageSettingsActionType.ADD_TO_NEVER_TRANSLATE);
+-    });
+-  }
+-
+-  /**
+-   * Removes a language from the never translate languages list.
+-   */
+-  protected onRemoveNeverTranslateLanguageClick_(e: Event) {
+-    const target = e.currentTarget as HTMLElement;
+-    const languageCode = target.dataset['code']!;
+-    this.languageHelper_.enableTranslateLanguage(languageCode);
+-    this.languageSettingsMetricsProxy_.recordSettingsMetric(
+-        LanguageSettingsActionType.REMOVE_FROM_NEVER_TRANSLATE);
+-  }
+-
+-  protected onOfferTranslateOtherLanguagesSettingsBooleanControlChange_(
+-      e: Event) {
+-    this.languageSettingsMetricsProxy_.recordSettingsMetric(
+-        (e.target as SettingsToggleButtonElement).checked ?
+-            LanguageSettingsActionType.ENABLE_TRANSLATE_GLOBALLY :
+-            LanguageSettingsActionType.DISABLE_TRANSLATE_GLOBALLY);
+-  }
+-
+-  /**
+-   * @return Whether the list has any items.
+-   */
+-  protected hasSome_(list?: unknown[]): boolean {
+-    return !!list?.length;
+-  }
+-
+-  /**
+-   * @return Whether the delete button for never translate languages should be
+-   *     disabled.
+-   */
+-  protected shouldDisableDeleteNeverTranslateLanguage_(): boolean {
+-    return this.neverTranslateLanguages_.length === 1;
++  protected isTarget_(item: chrome.languageSettingsPrivate.Language): boolean {
++    const target = this.recentTargetPref_?.value;
++    return !!target && item.code === convertLanguageCodeForChrome(target);
+   }
+ 
+   protected getSupportedLanguages_():
+       chrome.languageSettingsPrivate.Language[] {
+     return this.supportedLanguages_.filter(
+-        language => this.isTranslateSupported_(language));
+-  }
+-
+-  protected getAlwaysTranslateLanguages_():
+-      chrome.languageSettingsPrivate.Language[] {
+-    return this.alwaysTranslateLanguages_
+-        .filter(lang => this.hasDisplayName_(lang))
+-        .slice()
+-        .sort(this.alphabeticalSort_);
+-  }
+-
+-  protected getNeverTranslateLanguages_():
+-      chrome.languageSettingsPrivate.Language[] {
+-    return this.neverTranslateLanguages_
+-        .filter(lang => this.hasDisplayName_(lang))
+-        .slice()
+-        .sort(this.alphabeticalSort_);
+-  }
+-
+-  /**
+-   * Gets the list of languages that chrome can translate
+-   */
+-  private getTranslatableLanguages_():
+-      chrome.languageSettingsPrivate.Language[] {
+-    return this.supportedLanguages_.filter(language => {
+-      return this.isTranslateSupported_(language);
+-    });
+-  }
+-
+-  /**
+-   * Filters only for translate supported languages
+-   */
+-  private isTranslateSupported_(
+-      language: chrome.languageSettingsPrivate.Language): boolean {
+-    return isTranslateBaseLanguage(language);
++        language => isTranslateBaseLanguage(language));
+   }
+ }
+ 
+diff --git a/chrome/browser/resources/settings/lazy_load.ts b/chrome/browser/resources/settings/lazy_load.ts
+index a8a9514b76..b2235d6ac1 100644
+--- a/chrome/browser/resources/settings/lazy_load.ts
++++ b/chrome/browser/resources/settings/lazy_load.ts
+@@ -198,6 +198,7 @@ export {LanguageSettingsActionType, LanguageSettingsMetricsProxyImpl, LanguageSe
+ export type {LanguageSettingsMetricsProxy} from './languages_page/languages_settings_metrics_proxy.js';
+ export type {LanguageHelper, LanguagesModel} from './languages_page/languages_types.js';
+ export {SettingsSpellCheckPageElement} from './languages_page/spell_check_page.js';
++export {SettingsTranslatePageElement} from './languages_page/translate_page.js';
+ export {PageColors} from './page_colors.mojom-webui.js';
+ // </if>
+ 
+diff --git a/chrome/browser/translate/translate_service.cc b/chrome/browser/translate/translate_service.cc
+index 71995f24ec..e25bd0609e 100644
+--- a/chrome/browser/translate/translate_service.cc
++++ b/chrome/browser/translate/translate_service.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "chrome/browser/translate/translate_service.h"
+ 
++#include <string>
++#include <utility>
++#include <vector>
++
+ #include "base/check_is_test.h"
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
+@@ -28,6 +32,11 @@
+ #include "url/gurl.h"
+ #include "url/url_constants.h"
+ 
++#if BUILDFLAG(IS_WIN)
++#include "base/i18n/language_tag.h"
++#include "base/i18n/win/preferred_languages.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chromeos/ash/components/file_manager/app_id.h"
+ #include "extensions/common/constants.h"
+@@ -72,6 +81,14 @@ void TranslateService::Initialize() {
+   if (system_network_context_manager) {
+     download_manager->set_url_loader_factory(
+         system_network_context_manager->GetSharedURLLoaderFactory());
++#if BUILDFLAG(IS_WIN)
++    std::vector<std::string> system_languages;
++    for (const base::i18n::LanguageTag& tag :
++         base::i18n::GetUserPreferredUILanguageList()) {
++      system_languages.emplace_back(tag.tag_string());
++    }
++    download_manager->set_system_languages(std::move(system_languages));
++#endif
+   }
+   download_manager->set_application_locale(
+       g_browser_process->GetApplicationLocale());
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index 580c64e38e..07a7a63807 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -1555,6 +1555,7 @@ void AddLanguagesStrings(content::WebUIDataSource* html_source,
+        IDS_SETTINGS_LANGUAGES_REMOVE_NEVER_ARIA_LABEL},
+       {"translatePageTitle", IDS_SETTINGS_TRANSLATE_PAGE_TITLE},
+       {"targetLanguageLabel", IDS_SETTINGS_TARGET_TRANSLATE_LABEL},
++      {"translateSystemLanguage", IDS_SETTINGS_TRANSLATE_SYSTEM_LANGUAGE},
+       {"automaticallyTranslateLanguages",
+        IDS_SETTINGS_LANGUAGES_AUTOMATIC_TRANSLATE},
+       {"addAutomaticallyTranslateLanguagesAriaLabel",
+diff --git a/chrome/quickweb_removed_resources.txt b/chrome/quickweb_removed_resources.txt
+index 3a56be084f..9f2c48bfcf 100644
+--- a/chrome/quickweb_removed_resources.txt
++++ b/chrome/quickweb_removed_resources.txt
+@@ -701,10 +701,8 @@ IDS_SETTINGS_TAB_SEARCH_POSITION
+ IDS_SETTINGS_TAB_STYLING
+ IDS_SETTINGS_TAB_STYLING_CLASSIC
+ IDS_SETTINGS_TAB_STYLING_MODERN_TRANSPARENT
+-IDS_SETTINGS_TARGET_TRANSLATE_LABEL
+ IDS_SETTINGS_THEME_CHECKBOX_LABEL
+ IDS_SETTINGS_TITLE_AND_COUNT
+-IDS_SETTINGS_TRANSLATE_PAGE_TITLE
+ IDS_SETTINGS_TURN_ON_SYNC_BUTTON_UPDATE_SETTINGS_UI_ENABLED
+ IDS_SETTINGS_WALLETABLE_PASS_DETECTION_TOGGLE_LABEL
+ IDS_SETTINGS_WALLETABLE_PASS_DETECTION_TOGGLE_SUB_LABEL
+diff --git a/components/omnibox/browser/BUILD.gn b/components/omnibox/browser/BUILD.gn
+index b5ed1478db..f96774c2cb 100644
+--- a/components/omnibox/browser/BUILD.gn
++++ b/components/omnibox/browser/BUILD.gn
+@@ -931,7 +931,6 @@ source_set("unit_tests") {
+     "enterprise_search_aggregator_provider_unittest.cc",
+     "enterprise_search_aggregator_suggestions_service_unittest.cc",
+     "favicon_cache_unittest.cc",
+-    "featured_search_provider_unittest.cc",
+     "history_fuzzy_provider_unittest.cc",
+     "history_provider_unittest.cc",
+     "history_quick_provider_unittest.cc",
+diff --git a/components/translate/core/browser/translate_download_manager.cc b/components/translate/core/browser/translate_download_manager.cc
+index 66615ae36a..b46900b9a3 100644
+--- a/components/translate/core/browser/translate_download_manager.cc
++++ b/components/translate/core/browser/translate_download_manager.cc
+@@ -83,6 +83,7 @@ void TranslateDownloadManager::ResetForTesting() {
+   language_list_ = std::make_unique<TranslateLanguageList>();
+   script_ = std::make_unique<TranslateScript>();
+   url_loader_factory_ = nullptr;
++  system_languages_.clear();
+ }
+ 
+ void TranslateDownloadManager::SetTranslateScriptExpirationDelay(int delay_ms) {
+diff --git a/components/translate/core/browser/translate_download_manager.h b/components/translate/core/browser/translate_download_manager.h
+index 2d23355619..dc1fbd7bfa 100644
+--- a/components/translate/core/browser/translate_download_manager.h
++++ b/components/translate/core/browser/translate_download_manager.h
+@@ -8,6 +8,8 @@
+ #include <memory>
+ #include <string>
+ #include <string_view>
++#include <utility>
++#include <vector>
+ 
+ #include "base/memory/scoped_refptr.h"
+ #include "base/sequence_checker.h"
+@@ -49,6 +51,17 @@ class TranslateDownloadManager {
+     application_locale_ = locale;
+   }
+ 
++  // The languages the operating system is set to, most preferred first. Empty
++  // when they aren't known.
++  const std::vector<std::string>& system_languages() {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++    return system_languages_;
++  }
++  void set_system_languages(std::vector<std::string> languages) {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++    system_languages_ = std::move(languages);
++  }
++
+   // The language list.
+   TranslateLanguageList* language_list() {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+@@ -116,6 +129,7 @@ class TranslateDownloadManager {
+   std::unique_ptr<TranslateScript> script_;
+ 
+   std::string application_locale_;
++  std::vector<std::string> system_languages_;
+   scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
+ };
+ 
+diff --git a/components/translate/core/browser/translate_manager.cc b/components/translate/core/browser/translate_manager.cc
+index 5dae8b4359..e5f08c2dc8 100644
+--- a/components/translate/core/browser/translate_manager.cc
++++ b/components/translate/core/browser/translate_manager.cc
+@@ -704,6 +704,19 @@ std::string TranslateManager::GetTargetLanguage(
+     }
+   }
+ 
++  // Unless a language was chosen, translate into the one the system uses.
++  for (const std::string& lang :
++       TranslateDownloadManager::GetInstance()->system_languages()) {
++    // The whole tag is matched, because "zh-Hant-HK" is not the same as "zh".
++    std::optional<LanguageTag> parsed_tag = GetTranslateLanguageIfValid(lang);
++    if (parsed_tag && TranslateDownloadManager::IsSupportedLanguage(
++                          parsed_tag->tag_string())) {
++      target_language_origin =
++          TranslateBrowserMetrics::TargetLanguageOrigin::kApplicationUI;
++      return std::string(parsed_tag->tag_string());
++    }
++  }
++
+   if (language_model) {
+     std::vector<std::string> language_codes;
+     for (const auto& lang : language_model->GetLanguages()) {
+diff --git a/components/translate/core/browser/translate_manager_unittest.cc b/components/translate/core/browser/translate_manager_unittest.cc
+index e6dc382868..7f3a4988c4 100644
+--- a/components/translate/core/browser/translate_manager_unittest.cc
++++ b/components/translate/core/browser/translate_manager_unittest.cc
+@@ -362,6 +362,39 @@ TEST_F(TranslateManagerTest, GetTargetLanguageDefaultsToAppLocale) {
+             TranslateManager::GetTargetLanguage(&translate_prefs_, nullptr));
+ }
+ 
++// The languages of the operating system come before the language model, and
++// after a language that the user has chosen.
++TEST_F(TranslateManagerTest, GetTargetLanguageFromSystemLanguages) {
++  manager_->set_application_locale("ru");
++  mock_language_model_.details = {
++      MockLanguageModel::LanguageDetails("es", 1.0)};
++
++  manager_->set_system_languages({"de-DE", "en-US"});
++  EXPECT_EQ("de", TranslateManager::GetTargetLanguage(&translate_prefs_,
++                                                      &mock_language_model_));
++  EXPECT_EQ("de",
++            TranslateManager::GetTargetLanguage(&translate_prefs_, nullptr));
++
++  // A language that can't be translated to is skipped.
++  ASSERT_FALSE(TranslateDownloadManager::IsSupportedLanguage("xx"));
++  manager_->set_system_languages({"xx", "zh-Hant-HK"});
++  EXPECT_EQ("zh-TW", TranslateManager::GetTargetLanguage(
++                         &translate_prefs_, &mock_language_model_));
++
++  manager_->set_system_languages({"xx"});
++  EXPECT_EQ("es", TranslateManager::GetTargetLanguage(&translate_prefs_,
++                                                      &mock_language_model_));
++
++  // The user's choice wins, until it is cleared.
++  manager_->set_system_languages({"de-DE"});
++  translate_prefs_.SetRecentTargetLanguage("fr");
++  EXPECT_EQ("fr", TranslateManager::GetTargetLanguage(&translate_prefs_,
++                                                      &mock_language_model_));
++  translate_prefs_.SetRecentTargetLanguage("");
++  EXPECT_EQ("de", TranslateManager::GetTargetLanguage(&translate_prefs_,
++                                                      &mock_language_model_));
++}
++
+ // Test that the language model is used if provided.
+ TEST_F(TranslateManagerTest, GetTargetLanguageFromModel) {
+   manager_->set_application_locale("ru");
+-- 
+2.52.0.windows.1
+
