@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 18:46:04 +1030
+Subject: [PATCH] Don't crash when a second film uses the same software
+ PlayReady keys
+
+Windows shuts down the decryption objects of software PlayReady together
+with the player. The next player of the page still called them to refresh
+them, which only hardware PlayReady needs, and the media process crashed.
+Give the next player new objects instead.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ media/cdm/win/media_foundation_cdm.cc         | 15 ++++++++++++++-
+ media/cdm/win/media_foundation_cdm.h          |  4 ++++
+ media/cdm/win/media_foundation_cdm_factory.cc |  4 ++++
+ 3 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/media/cdm/win/media_foundation_cdm.cc b/media/cdm/win/media_foundation_cdm.cc
+index aa5febd740..a051e3caaa 100644
+--- a/media/cdm/win/media_foundation_cdm.cc
++++ b/media/cdm/win/media_foundation_cdm.cc
+@@ -200,9 +200,11 @@ HRESULT SetContentProtectionWindow(
+ class CdmProxyImpl : public MediaFoundationCdmProxy {
+  public:
+   CdmProxyImpl(ComPtr<IMFContentDecryptionModule> mf_cdm,
++               bool is_software_secure,
+                base::RepeatingClosure hardware_context_reset_cb,
+                MediaFoundationCdm::CdmEventCB cdm_event_cb)
+       : mf_cdm_(mf_cdm),
++        is_software_secure_(is_software_secure),
+         hardware_context_reset_cb_(std::move(hardware_context_reset_cb)),
+         cdm_event_cb_(std::move(cdm_event_cb)) {}
+ 
+@@ -263,6 +265,16 @@ class CdmProxyImpl : public MediaFoundationCdmProxy {
+     DVLOG_FUNC(1);
+     base::AutoLock lock(lock_);
+ 
++    // Windows shuts down the objects of software secure playback together with
++    // the player that used them. Calling them crashes, so let the next player
++    // start with new ones. The keys belong to the CDM sessions and stay.
++    if (is_software_secure_) {
++      trusted_input_.Reset();
++      input_trust_authorities_.clear();
++      last_key_ids_.clear();
++      return S_OK;
++    }
++
+     // Refresh all decryptors of the last key IDs.
+     for (const auto& entry : input_trust_authorities_) {
+       const auto& stream_id = entry.first;
+@@ -342,6 +354,7 @@ class CdmProxyImpl : public MediaFoundationCdmProxy {
+   }
+ 
+   ComPtr<IMFContentDecryptionModule> mf_cdm_;
++  const bool is_software_secure_;
+ 
+   // Callbacks to notify hardware context reset and playback error.
+   base::RepeatingClosure hardware_context_reset_cb_;
+@@ -692,7 +705,7 @@ MediaFoundationCdm::GetMediaFoundationCdmProxy() {
+ 
+   if (!cdm_proxy_) {
+     cdm_proxy_ = base::MakeRefCounted<CdmProxyImpl>(
+-        mf_cdm_,
++        mf_cdm_, is_software_secure_,
+         base::BindRepeating(&MediaFoundationCdm::OnHardwareContextReset,
+                             weak_factory_.GetWeakPtr()),
+         base::BindRepeating(&MediaFoundationCdm::OnCdmEvent,
+diff --git a/media/cdm/win/media_foundation_cdm.h b/media/cdm/win/media_foundation_cdm.h
+index 27b569104d..128264c2dc 100644
+--- a/media/cdm/win/media_foundation_cdm.h
++++ b/media/cdm/win/media_foundation_cdm.h
+@@ -70,6 +70,9 @@ class MEDIA_EXPORT MediaFoundationCdm final : public ContentDecryptionModule,
+   MediaFoundationCdm(const MediaFoundationCdm&) = delete;
+   MediaFoundationCdm& operator=(const MediaFoundationCdm&) = delete;
+ 
++  // For software secure CDMs. Must be called before `Initialize()`.
++  void set_is_software_secure() { is_software_secure_ = true; }
++
+   // Initializes `this` and returns whether the initialization succeeds. Must
+   // be called before any other methods.
+   HRESULT Initialize();
+@@ -137,6 +140,7 @@ class MEDIA_EXPORT MediaFoundationCdm final : public ContentDecryptionModule,
+ 
+   // Callback to create `mf_cdm_`.
+   CreateMFCdmCB create_mf_cdm_cb_;
++  bool is_software_secure_ = false;
+ 
+   // Callback to MFCdmFactory's IsTypeSupported().
+   IsTypeSupportedCB is_type_supported_cb_;
+diff --git a/media/cdm/win/media_foundation_cdm_factory.cc b/media/cdm/win/media_foundation_cdm_factory.cc
+index d1cd3d71ed..792768a575 100644
+--- a/media/cdm/win/media_foundation_cdm_factory.cc
++++ b/media/cdm/win/media_foundation_cdm_factory.cc
+@@ -161,6 +161,10 @@ void MediaFoundationCdmFactory::InitializeMediaFoundationCdm(
+       session_message_cb, session_closed_cb, session_keys_change_cb,
+       session_expiration_update_cb);
+ 
++  if (!cdm_config.use_hw_secure_codecs) {
++    cdm->set_is_software_secure();
++  }
++
+   // `cdm_created_cb` should always be run asynchronously.
+   auto bound_cdm_created_cb =
+       base::BindPostTaskToCurrentDefault(std::move(cdm_created_cb));
+-- 
+2.52.0.windows.1
+
