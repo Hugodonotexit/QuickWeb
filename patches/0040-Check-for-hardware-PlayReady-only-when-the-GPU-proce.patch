@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 19:45:20 +1030
+Subject: [PATCH] Check for hardware PlayReady only when the GPU process has
+ started
+
+A page that asked for protected video while the browser started, such as a
+restored Netflix tab, was told that hardware PlayReady isn't supported,
+because nothing was known about the graphics card yet. That answer stayed
+until the browser was restarted. Now the page waits for the GPU process.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ content/browser/media/cdm_registry_impl.cc    | 39 +++++++++++++++++++
+ content/browser/media/cdm_registry_impl.h     |  4 ++
+ .../media/cdm_registry_impl_unittest.cc       | 35 +++++++++++++++++
+ 3 files changed, 78 insertions(+)
+
+diff --git a/content/browser/media/cdm_registry_impl.cc b/content/browser/media/cdm_registry_impl.cc
+index 8025a8a0bd..70ab55527e 100644
+--- a/content/browser/media/cdm_registry_impl.cc
++++ b/content/browser/media/cdm_registry_impl.cc
+@@ -233,6 +233,14 @@ bool IsMediaFoundationHardwareSecurityDisabledByGpuFeature() {
+       gpu::DISABLE_MEDIA_FOUNDATION_HARDWARE_SECURITY);
+ }
+ 
++// True while the browser starts and the GPU process hasn't said yet what the
++// graphics hardware can do. Until then, all of it looks unsupported.
++bool IsWaitingForGpuInfo() {
++  auto* gpu_data_manager = GpuDataManagerImpl::GetInstance();
++  return !gpu_data_manager->IsGpuCompositingDisabled() &&
++         !gpu_data_manager->IsGpuFeatureInfoAvailable();
++}
++
+ bool IsGpuHardwareCompositionDisabled() {
+   auto* gpu_data_manager = GpuDataManagerImpl::GetInstance();
+   return gpu_data_manager->IsGpuCompositingDisabled() ||
+@@ -325,9 +333,18 @@ void CdmRegistryImpl::OnGpuInfoUpdate() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+ #if BUILDFLAG(IS_WIN)
++  if (IsWaitingForGpuInfo()) {
++    return;
++  }
++
+   if (IsGpuHardwareCompositionDisabled()) {
+     SetHardwareSecureCdmStatus(CdmInfo::Status::kGpuCompositionDisabled);
+   }
++
++  if (is_hw_secure_capability_check_waiting_for_gpu_info_) {
++    is_hw_secure_capability_check_waiting_for_gpu_info_ = false;
++    AttemptToFinalizeKeySystemCapabilities();
++  }
+ #endif  // BUILDFLAG(IS_WIN)
+ }
+ 
+@@ -460,6 +477,17 @@ media::CdmCapabilityOrStatus CdmRegistryImpl::GetCapabilityOrStatus(
+     CdmInfo::Robustness robustness) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
++#if BUILDFLAG(IS_WIN)
++  // Let renderers wait instead of telling them that it is unsupported.
++  if (robustness == CdmInfo::Robustness::kHardwareSecure &&
++      is_hw_secure_capability_check_waiting_for_gpu_info_) {
++    auto cdm_info = GetCdmInfo(key_system, robustness);
++    if (cdm_info && cdm_info->status == CdmInfo::Status::kUninitialized) {
++      return base::unexpected(media::CdmCapabilityQueryStatus::kPending);
++    }
++  }
++#endif  // BUILDFLAG(IS_WIN)
++
+   auto [capability, status] = GetCapability(key_system, robustness);
+ 
+   // A capability is pending only while its lazy initialization is in progress
+@@ -548,6 +576,17 @@ void CdmRegistryImpl::AttemptToFinalizeKeySystemCapability(
+     return;
+   }
+ 
++#if BUILDFLAG(IS_WIN)
++  // A result from before that would stay until the browser is restarted.
++  if (robustness == CdmInfo::Robustness::kHardwareSecure &&
++      IsWaitingForGpuInfo()) {
++    DVLOG(1) << robustness << " capability of " << key_system
++             << " has to wait for the GPU process";
++    is_hw_secure_capability_check_waiting_for_gpu_info_ = true;
++    return;
++  }
++#endif  // BUILDFLAG(IS_WIN)
++
+   const auto [capability, status] = GetCapability(key_system, robustness);
+   if (status != CdmInfo::Status::kUninitialized) {
+     media::CdmCapabilityOrStatus cdm_capability_or_status =
+diff --git a/content/browser/media/cdm_registry_impl.h b/content/browser/media/cdm_registry_impl.h
+index 927e5cee87..ab9b065806 100644
+--- a/content/browser/media/cdm_registry_impl.h
++++ b/content/browser/media/cdm_registry_impl.h
+@@ -171,6 +171,10 @@ class CONTENT_EXPORT CdmRegistryImpl : public CdmRegistry,
+   // Whether HW secure capability checking is allowed.
+   bool allow_hw_secure_capability_check_ = false;
+ 
++  // Whether a HW secure capability check was put off because the GPU process
++  // hasn't started yet. OnGpuInfoUpdate() does it then.
++  bool is_hw_secure_capability_check_waiting_for_gpu_info_ = false;
++
+   SEQUENCE_CHECKER(sequence_checker_);
+ 
+   base::WeakPtrFactory<CdmRegistryImpl> weak_ptr_factory_{this};
+diff --git a/content/browser/media/cdm_registry_impl_unittest.cc b/content/browser/media/cdm_registry_impl_unittest.cc
+index 507bd53e7c..1535c5fa50 100644
+--- a/content/browser/media/cdm_registry_impl_unittest.cc
++++ b/content/browser/media/cdm_registry_impl_unittest.cc
+@@ -1018,6 +1018,41 @@ TEST_F(CdmRegistryImplTest, KeySystemCapabilities_DirectCompositionDisabled) {
+   ASSERT_FALSE(cdm_info->capability);
+ }
+ 
++// A page that asks while the browser starts has to wait for the GPU process.
++TEST_F(CdmRegistryImplTest, KeySystemCapabilities_WaitForGpuInfo) {
++  auto* gpu_data_manager = GpuDataManagerImpl::GetInstance();
++  const gpu::GPUInfo gpu_info = gpu_data_manager->GetGPUInfo();
++  gpu_data_manager->SetInitializedForTesting(false);
++  ASSERT_FALSE(gpu_data_manager->IsGpuFeatureInfoAvailable());
++  ASSERT_FALSE(gpu_data_manager->IsGpuCompositingDisabled());
++
++  EXPECT_CALL(capability_cb_,
++              Run(kTestKeySystem, Robustness::kHardwareSecure, _))
++      .WillOnce(RunOnceCallback<2>(GetTestCdmCapability()));
++  RegisterForLazyHardwareSecureInitialization();
++  SelectHardwareSecureDecryption(true);
++
++  // Some other information arrives first, which must not end the wait.
++  gpu_data_manager->UpdateOverlayInfo(gpu::OverlayInfo());
++  GetKeySystemCapabilities();
++  base::RunLoop().RunUntilIdle();
++  ASSERT_EQ(results_[kObserver1].size(), 1u);
++  ASSERT_TRUE(results_[kObserver1][0].at(kTestKeySystem).IsPending());
++  ASSERT_EQ(
++      cdm_registry_.GetCdmInfo(kTestKeySystem, Robustness::kHardwareSecure)
++          ->status,
++      CdmInfo::Status::kUninitialized);
++
++  // The GPU process has started.
++  gpu_data_manager->SetInitializedForTesting(true);
++  gpu_data_manager->UpdateGpuInfo(gpu_info, std::nullopt);
++  base::RunLoop().RunUntilIdle();
++  const auto& support = results_[kObserver1].back().at(kTestKeySystem);
++  ASSERT_FALSE(support.IsPending());
++  ASSERT_EQ(support.hw_cdm_capability_or_status.value(),
++            GetTestCdmCapability());
++}
++
+ TEST_F(CdmRegistryImplTest,
+        KeySystemCapabilities_DisabledBySoftwareEmulatedGpu) {
+   // Simulate enabling direct composition and software emulated GPU.
+-- 
+2.52.0.windows.1
+
