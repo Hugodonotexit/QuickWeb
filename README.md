@@ -9,35 +9,32 @@ QuickWeb started from Chromium and now goes its own way: it doesn't follow every
 
 This repository holds the patches, build scripts and tests. Chromium itself is too large for GitHub, so `setup.cmd` downloads it.
 
+## Install
+
+Download `QuickWebSetup.exe` from the [latest release](https://github.com/Hugodonotexit/QuickWeb/releases/latest) and run it. You can pick the folder and leave out the desktop shortcut. It needs 64-bit Windows 10 or later and installs for your account only, without administrator rights. The installer isn't signed, so Windows may warn about it: choose "More info", then "Run anyway".
+
+QuickWeb updates itself from version 0.0.2 on. It looks for a new release about once a day, downloads it in the background, checks its signature, and installs it the next time you sign in to Windows. To install it sooner, click **Update now** in Settings > About QuickWeb (after version 0.2.0): QuickWeb closes, updates and opens again with your tabs. You can turn automatic updates off on the same page. It asks GitHub for the release and sends nothing about you.
+
+You can also update by running a newer installer: it stays in the same folder, keeps your bookmarks and settings, and brings your tabs back if it had to close QuickWeb. Scripts can use `QuickWebSetup.exe --silent`, with `--install-dir="D:\Apps\QuickWeb"` and `--no-desktop-shortcut` if needed.
+
 ## What's different
 
-- **Active tab limit.** At most 5 tabs stay loaded; the least recently used ones become inactive and reload when you return to them. Change it in Settings > Performance > Memory. A dotted ring around the icon marks a tab that is inactive, and a small lightning bolt marks one that you chose to keep always active.
-- **Minimized windows use less memory.** After 30 seconds, only the current tab and tabs playing music or video stay active, besides those that are pinned, kept always active or have unsaved input. The graphics process also releases its caches when no page can be seen. Settings > Performance > Memory can turn off the first part.
-- **Hidden tabs keep fewer pages.** The back button shows recent pages at once because they stay in memory. A minute after you leave a tab, it keeps only the last one; the others load again when you go back to them. In a test with 5 large pages, that took the memory from 406 to 172 MB.
-- **Inactive tabs come back faster.** A tab starts to load when the mouse rests on it, unless you made it inactive yourself. This follows Settings > Performance > Speed > Preload pages, and stops in Energy Saver.
-- **Ads and trackers are blocked,** using [EasyList and EasyPrivacy](https://easylist.to/). An icon in the address bar shows when something was blocked and can allow it on that site; Settings > Privacy and security > Site settings has the general switch. The lists come with each QuickWeb version. Ads inside a video stream, such as YouTube's, aren't blocked, and some pages show an empty space where an ad was.
-- **Tab islands.** A page and the tabs opened from its links are grouped automatically, and a click on the line in front of the group folds it up. A folded group shows how many tabs it has. Closing all but one of the tabs ends the group; giving it a name keeps it, even after you close it. Settings > Appearance can turn this off. Incognito windows don't do it.
-- **Tab menu.** Right-click a tab to keep it always active, or to make it inactive now.
-- **Memory is really freed.** The processes of closed and inactive tabs end instead of being kept for reuse.
-- **Unused parts give their memory back.** In a test, the graphics process kept 317 MB after a page with 40 pictures was closed, and now keeps 104 MB. The process for cameras ends about a minute after a page last needed it; before, one question of a page about the cameras kept it open until the browser closed.
-- **The right cores on AMD X3D processors.** On those with two groups of cores, such as the 9950X3D, Windows prefers the group with higher clock speeds, but web pages run faster on the one with the larger cache. QuickWeb runs the page you are looking at there, which gave about 15% more in Speedometer. Pages with 8 or more workers still get all cores. Other processors aren't affected.
-- **Downloads use up to 6 connections,** also on sites with HTTP/2 or HTTP/3. When one finishes early, it takes over half of the largest part left.
-- **Interrupted parallel downloads resume correctly.** Chromium's own version, which is off by default on desktop, can damage the file.
-- **Less work at startup.** The browser no longer loads Windows' performance counters at every start (about 0.2 s of CPU time), or runs a profiler whose results only Google Chrome uploads.
-- **Video encoders are looked up only when a page needs one.** This saved about 0.4 s of CPU time on the news and video sites tested.
-- **A smaller program.** Code that rarely runs is compiled for size, which takes the main file from 302 to 286 MB without a measurable difference in speed. Leaving out the parts below and their texts makes the program another 14 MB smaller, and with a blank page it uses 195 instead of 216 MB of memory. PDF files, video and video calls are left out of this and compiled for speed instead: in a test with four PDF files, opening them takes 2 to 4% less time than before and drawing the thumbnails 12 to 15% less. The voice of the reading mode (25 MB) is downloaded only when you first open that mode.
-- **Less repeated work.** Windows is asked for the monitor setup at most once a second instead of for every frame, and measurements that only Google Chrome uploads are skipped.
-- **No Google services in the browser.** Signing in to the browser with Google, Gemini and the other AI tools, Google Lens, the Google links on the new tab page and the settings for them are gone, together with more than 80 built-in pages that few people open, such as chrome://flags and chrome://dino. Google stays available as a search engine, and signing in to Google's websites works as before. Help links open [QuickWeb's own help](HELP.md).
-- **No warnings about dangerous sites.** Those come from Google's Safe Browsing, which needs a key from Google that QuickWeb has never had. Its settings, which had no effect, are gone. Warnings about wrong certificates and unencrypted connections remain, and Windows Defender still checks downloads.
-- **Its own identity.** Name, version, logo, dark blue look, profile folder and settings are separate from Chrome and Chromium.
-- **Sync without an account.** Settings > Your QuickWeb creates a sync code; enter it on your other computers to share bookmarks, passwords, settings, extensions and open tabs. Everything except the list of your computers is encrypted before it is sent. Whoever has the code can read the data, and nobody can recover a lost code. Browsing history isn't synced. The server is quickweb.zetalon.com.
-- **Import from Chrome, Edge and Opera.** QuickWeb offers this the first time it opens. Later, Settings > Your QuickWeb > Import bookmarks and settings copies the bookmarks and history of Google Chrome, Microsoft Edge, Opera or Opera GX, once. Open tabs aren't copied. For passwords, export a CSV file there and import it in QuickWeb's password manager.
-- **Translate without an account.** Right-click a page or selected text to open its translation on Google Translate's website in a new tab. Nothing is sent before you click. Google can't open pages that need a login; select their text instead.
-- **Tools for PDF files.** The sidebar of the PDF viewer has a Tools tab: highlight, underline or strike out text, add comments, rectangles, arrows and your signature, and save the text or pictures of the pages. Organize pages puts pages in another order, turns, deletes and extracts them, and adds other PDFs, pictures or blank pages. The Comments tab lists everything marked in the file. All of it happens on your computer. When pages are left out, the new file has nothing of them, but also no bookmarks, form fields or password. Changing existing text, setting a password and making a file smaller aren't possible.
-- **Start with Windows.** Settings > On startup can open QuickWeb when Windows starts. It is off by default.
-- **H.264 and AAC come from Windows.** Most video sites need these formats. QuickWeb contains no decoder or encoder for them: it uses the graphics card, or Windows' own decoder if the card can't play a video. 10-bit H.264, which few sites use, doesn't play. Windows "N" editions need Microsoft's free Media Feature Pack for this.
-- **Protected video and music.** PlayReady, the copy protection in Windows 11, is on: the software kind, and the hardware kind if the graphics hardware supports it. Chromium has only the hardware kind, which plays the sound of some sites silently. Widevine isn't included. On primevideo.com QuickWeb introduces itself as Edge, because the site uses PlayReady only there. Spotify's web player doesn't play, because Spotify's server gives no PlayReady licences for its songs. Amazon Music may say once that the browser does not support the content, because its page checks only for Widevine; it plays on the next click.
-- **No test experiments.** Chromium's field trial testing configuration is off.
+- **Less memory.** At most 5 tabs stay loaded, and you can change that number. The others reload when you return to them. Right-click a tab to keep it always active.
+- **Faster downloads.** Each file uses up to 6 connections.
+- **Ads and trackers are blocked.** You can allow them on any site from the address bar.
+- **Tab islands.** A page and the tabs opened from its links are grouped automatically.
+- **PDF tools.** Highlight, comment, draw and sign, and reorder, delete or merge pages.
+- **Sync without an account.** One code shares your bookmarks, passwords, settings, extensions and open tabs, encrypted before they are sent. Nobody can recover a lost code.
+- **Import from Chrome, Edge and Opera.** Copies your bookmarks and history.
+- **No Google services in the browser.** Google sign-in, Gemini and Lens are gone. Google's websites work as before.
+- **Faster on AMD X3D processors.** On those with two groups of cores, the page you are looking at runs on the cores with the larger cache.
+
+**Limits:**
+
+- Netflix, Prime Video and Amazon Music play, but Spotify's web player doesn't. If Amazon Music says the browser isn't supported, click play again.
+- There are no warnings about dangerous websites, because they need Google's Safe Browsing.
+
+## Memory and downloads
 
 Measured against an unmodified build with the same compiler settings (one run, 8 sites repeated). QuickWeb's tab limit and ad blocking are on, as they are by default:
 
@@ -75,9 +72,18 @@ The extra connections use HTTP/1.1, even if the page and the first connection us
 
 This only helps when the server limits each connection. If one connection already fills your line, downloads take about as long as before, or slightly longer.
 
+## File size
+
+Version 0.2.0 is about 10% smaller than 0.1.0, because rarely used code is now compiled for size and some Google parts are gone:
+
+| Size | 0.1.0 | 0.2.0 |
+|---|---|---|
+| Installer | 129 MB | 115 MB |
+| Installed | 439 MB | 403 MB |
+
 ## Speed compared with Chrome and Opera
 
-On this PC, QuickWeb scores 9% higher than Chrome in Speedometer and 3% higher in JetStream. **That lead comes from its AMD X3D processor** (see "The right cores" above). On other processors, expect about the same speed as Chrome, because both run the same engine: without this feature, the two scored the same. Downloads are faster when a server limits each connection. Starting takes slightly longer than Chrome.
+On this PC, QuickWeb scores 9% higher than Chrome in Speedometer and 3% higher in JetStream. **That lead comes from its AMD X3D processor** (see "Faster on AMD X3D processors" above). On other processors, expect about the same speed as Chrome, because both run the same engine: without this feature, the two scored the same. Downloads are faster when a server limits each connection. Starting takes slightly longer than Chrome.
 
 | Test | Chrome | Opera | QuickWeb |
 |---|---|---|---|
@@ -118,14 +124,6 @@ The eight times add up to 6.4 s for Chrome, 6.1 s for Opera and 5.6 s for QuickW
 - `bench/compare.mjs` runs these tests.
 
 </details>
-
-## Install
-
-Download `QuickWebSetup.exe` from the [latest release](https://github.com/Hugodonotexit/QuickWeb/releases/latest) and run it. You can pick the folder and leave out the desktop shortcut. It needs 64-bit Windows 10 or later and installs for your account only, without administrator rights. The installer isn't signed, so Windows may warn about it: choose "More info", then "Run anyway".
-
-QuickWeb updates itself from version 0.0.2 on. It looks for a new release about once a day, downloads it in the background, checks its signature, and installs it the next time you sign in to Windows. To install it sooner, click **Update now** in Settings > About QuickWeb (after version 0.2.0): QuickWeb closes, updates and opens again with your tabs. You can turn automatic updates off on the same page. It asks GitHub for the release and sends nothing about you.
-
-You can also update by running a newer installer: it stays in the same folder, keeps your bookmarks and settings, and brings your tabs back if it had to close QuickWeb. Scripts can use `QuickWebSetup.exe --silent`, with `--install-dir="D:\Apps\QuickWeb"` and `--no-desktop-shortcut` if needed.
 
 ## Build
 
