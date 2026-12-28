@@ -1,0 +1,2425 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 00:11:13 +1030
+Subject: [PATCH] Offer copied pictures and recent downloads for uploads
+
+Also open the authenticator from the extensions menu, in a small popup.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/generated_resources.grd            |  22 +
+ chrome/app/settings_strings.grdp              |   3 +
+ chrome/browser/BUILD.gn                       |   3 +
+ .../api/settings_private/prefs_util.cc        |   3 +
+ chrome/browser/file_select_helper.cc          |  70 +-
+ chrome/browser/file_select_helper.h           |  14 +
+ chrome/browser/prefs/BUILD.gn                 |   1 +
+ chrome/browser/prefs/browser_prefs.cc         |   2 +
+ chrome/browser/quickweb_file_picker/BUILD.gn  |  61 ++
+ .../quickweb_file_picker/file_picker.cc       | 768 ++++++++++++++++++
+ .../quickweb_file_picker/file_picker.h        |  57 ++
+ .../quickweb_file_picker/file_picker_prefs.cc |  15 +
+ .../quickweb_file_picker/file_picker_prefs.h  |  20 +
+ .../quickweb_file_picker/recent_files.cc      | 134 +++
+ .../quickweb_file_picker/recent_files.h       |  42 +
+ .../recent_files_unittest.cc                  |  99 +++
+ chrome/browser/quickweb_store/BUILD.gn        |   2 +
+ .../resources/quickweb_authenticator/app.css  |  22 +
+ .../resources/quickweb_authenticator/app.ts   |  45 +-
+ .../resources/quickweb_authenticator/i18n.ts  |  15 +
+ .../downloads_page/downloads_page.html.ts     |   3 +
+ chrome/browser/ui/toolbar/app_menu_model.cc   |  27 +-
+ chrome/browser/ui/views/extensions/BUILD.gn   |   7 +
+ .../views/extensions/extensions_menu_view.cc  |  34 +
+ .../extensions/extensions_toolbar_desktop.cc  |   6 +-
+ .../ui/views/quickweb_authenticator/BUILD.gn  |  35 +
+ .../authenticator_popup.cc                    | 200 +++++
+ .../authenticator_popup.h                     |  21 +
+ .../ui/webui/quickweb_authenticator/BUILD.gn  |   2 +
+ .../authenticator_handler.cc                  |  15 +
+ .../authenticator_handler.h                   |   1 +
+ .../settings_localized_strings_provider.cc    |   1 +
+ 32 files changed, 1708 insertions(+), 42 deletions(-)
+ create mode 100644 chrome/browser/quickweb_file_picker/BUILD.gn
+ create mode 100644 chrome/browser/quickweb_file_picker/file_picker.cc
+ create mode 100644 chrome/browser/quickweb_file_picker/file_picker.h
+ create mode 100644 chrome/browser/quickweb_file_picker/file_picker_prefs.cc
+ create mode 100644 chrome/browser/quickweb_file_picker/file_picker_prefs.h
+ create mode 100644 chrome/browser/quickweb_file_picker/recent_files.cc
+ create mode 100644 chrome/browser/quickweb_file_picker/recent_files.h
+ create mode 100644 chrome/browser/quickweb_file_picker/recent_files_unittest.cc
+ create mode 100644 chrome/browser/ui/views/quickweb_authenticator/BUILD.gn
+ create mode 100644 chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.cc
+ create mode 100644 chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.h
+
+diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
+index 2ab042d5f2..78739d1165 100644
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -3808,6 +3808,28 @@ are declared in tools/grit/grit_args.gni.
+         </message>
+       </if>
+ 
++      <!-- The panel with recent files for uploads -->
++      <if expr="is_win">
++        <message name="IDS_QUICKWEB_FILE_PICKER_TITLE" desc="Title, for screen readers, of the panel that comes up when a website asks for a file">
++          Choose a file to upload
++        </message>
++        <message name="IDS_QUICKWEB_FILE_PICKER_CLIPBOARD" desc="Heading above the picture that was copied, in the panel that comes up when a website asks for a file">
++          Clipboard
++        </message>
++        <message name="IDS_QUICKWEB_FILE_PICKER_DOWNLOADS" desc="Heading above recent downloads, in the panel that comes up when a website asks for a file">
++          Downloads
++        </message>
++        <message name="IDS_QUICKWEB_FILE_PICKER_COPIED_PICTURE" desc="Name of the picture that was copied, in the panel that comes up when a website asks for a file">
++          Copied picture
++        </message>
++        <message name="IDS_QUICKWEB_FILE_PICKER_EXPLORER" desc="Button that opens File Explorer to look for another file, in the panel that comes up when a website asks for a file. Use the name that Windows uses.">
++          Open File Explorer
++        </message>
++        <message name="IDS_QUICKWEB_FILE_PICKER_SELECT" desc="Button that uploads the selected files, in the panel that comes up when a website asks for a file">
++          {COUNT, plural, =1 {Select 1 file} other {Select # files}}
++        </message>
++      </if>
++
+       <!-- Warnings about dangerous sites -->
+       <if expr="is_win">
+         <message name="IDS_QUICKWEB_SITE_WARNING_PRIMARY" desc="Main text of the full-page warning about a dangerous site">
+diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
+index 4e765d2a72..16b4e56089 100644
+--- a/chrome/app/settings_strings.grdp
++++ b/chrome/app/settings_strings.grdp
+@@ -1118,6 +1118,9 @@
+     <message name="IDS_SETTINGS_PROMPT_FOR_DOWNLOAD" desc="Label for the checkbox which enables a prompt for the user to choose a download location for each download instead of using the default.">
+       Ask where to save each file before downloading
+     </message>
++    <message name="IDS_SETTINGS_QUICKWEB_FILE_PICKER" desc="Label for the switch which turns on a panel with the copied picture and recent downloads for uploads.">
++      Offer copied pictures and recent downloads when you upload
++    </message>
+     <message name="IDS_SETTINGS_OPEN_FILE_TYPES_AUTOMATICALLY" desc="The information label for the 'Clear auto-opening settings' button">
+       Open certain file types automatically after downloading
+     </message>
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 403948c9c3..4f4f24492b 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1737,6 +1737,8 @@ source_set("core") {
+       "//chrome/browser/platform_experience:prefs",
+       "//chrome/browser/quickweb_authenticator",
+       "//chrome/browser/quickweb_authenticator:prefs",
++      "//chrome/browser/quickweb_file_picker",
++      "//chrome/browser/quickweb_file_picker:prefs",
+       "//chrome/browser/quickweb_site_warnings",
+       "//chrome/browser/quickweb_site_warnings:prefs",
+       "//chrome/browser/quickweb_store",
+@@ -3351,6 +3353,7 @@ source_set("browser") {
+   }
+   if (is_win) {
+     deps += [
++      "//chrome/browser/quickweb_file_picker:impl",
+       "//chrome/browser/quickweb_site_warnings:impl",
+       "//chrome/browser/quickweb_store:impl",
+     ]
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index 1f9a3c8046..2f9e0bce07 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -84,6 +84,7 @@
+ #include "extensions/common/extension.h"
+ 
+ #if BUILDFLAG(IS_WIN)
++#include "chrome/browser/quickweb_file_picker/file_picker_prefs.h"
+ #include "chrome/browser/quickweb_site_warnings/site_warnings_prefs.h"
+ #include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
+ #endif
+@@ -1245,6 +1246,8 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   (*s_allowlist)[::prefs::kHardwareAccelerationModeEnabled] =
+       settings_api::PrefType::kBoolean;
+ #if BUILDFLAG(IS_WIN)
++  (*s_allowlist)[quickweb_file_picker::kEnabled] =
++      settings_api::PrefType::kBoolean;
+   (*s_allowlist)[quickweb_site_warnings::kEnabled] =
+       settings_api::PrefType::kBoolean;
+   (*s_allowlist)[quickweb_update::kAutoUpdate] =
+diff --git a/chrome/browser/file_select_helper.cc b/chrome/browser/file_select_helper.cc
+index a4371ce077..e6b2842656 100644
+--- a/chrome/browser/file_select_helper.cc
++++ b/chrome/browser/file_select_helper.cc
+@@ -67,6 +67,10 @@
+ #include "chrome/browser/picture_in_picture/scoped_tuck_picture_in_picture.h"
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/quickweb_file_picker/file_picker.h"
++#endif
++
+ using blink::mojom::FileChooserFileInfo;
+ using blink::mojom::FileChooserFileInfoPtr;
+ using blink::mojom::FileChooserParams;
+@@ -826,14 +830,55 @@ void FileSelectHelper::RunFileChooserOnUIThread(
+       NOTREACHED();
+   }
+ 
+-  gfx::NativeWindow owning_window =
+-      platform_util::GetTopLevel(web_contents_->GetNativeView());
+-
+ #if BUILDFLAG(IS_ANDROID)
+   select_file_dialog_->SetAcceptTypes(params->accept_types);
+   select_file_dialog_->SetUseMediaCapture(params->use_media_capture);
+ #endif
+ 
++#if BUILDFLAG(IS_WIN)
++  const bool is_multiple =
++      params->mode == FileChooserParams::Mode::kOpenMultiple;
++  if ((is_multiple || params->mode == FileChooserParams::Mode::kOpen) &&
++      quickweb_file_picker::FilePicker::IsAvailable(web_contents_) &&
++      ChromeSelectFilePolicy(web_contents_).CanOpenSelectFileDialog()) {
++    // Unretained: `this` owns the panel.
++    quickweb_file_picker_ = quickweb_file_picker::FilePicker::Show(
++        web_contents_, is_multiple, select_file_types_->extensions,
++        base::BindOnce(
++            [](FileSelectHelper* self, const std::u16string& title,
++               const base::FilePath& default_path,
++               quickweb_file_picker::FilePicker::Result result) {
++              self->quickweb_file_picker_.reset();
++              self->temporary_files_ = std::move(result.temporary);
++              if (result.open_explorer) {
++                self->ShowSelectFileDialog(title, default_path);
++              } else if (result.files.empty()) {
++                self->FileSelectionCanceled();
++              } else {
++                self->ConvertToFileChooserFileInfoList(
++                    std::vector<ui::SelectedFileInfo>(result.files.begin(),
++                                                      result.files.end()));
++              }
++            },
++            base::Unretained(this), params->title, default_file_path));
++    return;
++  }
++#endif  // BUILDFLAG(IS_WIN)
++
++  ShowSelectFileDialog(params->title, default_file_path);
++}
++
++void FileSelectHelper::ShowSelectFileDialog(
++    const std::u16string& title,
++    const base::FilePath& default_file_path) {
++  if (!render_frame_host_) {
++    RunFileChooserEnd();
++    return;
++  }
++
++  gfx::NativeWindow owning_window =
++      platform_util::GetTopLevel(web_contents_->GetNativeView());
++
+   // Never consider the current scope as hung. The hang watching deadline (if
+   // any) is not valid since the user can take unbounded time to choose the
+   // file.
+@@ -850,7 +895,7 @@ void FileSelectHelper::RunFileChooserOnUIThread(
+       &render_frame_host_->GetMainFrame()->GetLastCommittedURL();
+ 
+   select_file_dialog_->SelectFile(
+-      dialog_type_, params->title, default_file_path, select_file_types_.get(),
++      dialog_type_, title, default_file_path, select_file_types_.get(),
+       file_type_index, base::FilePath::StringType(), owning_window, caller);
+ 
+   select_file_types_.reset();
+@@ -871,6 +916,9 @@ void FileSelectHelper::RunFileChooserEnd() {
+   }
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
++#if BUILDFLAG(IS_WIN)
++  quickweb_file_picker_.reset();
++#endif
+   web_contents_based_canceller_.reset();
+   tab_deactivated_subscription_ = {};
+   directory_enumeration_.reset();
+@@ -954,6 +1002,11 @@ void FileSelectHelper::RenderFrameHostChanged(
+        host = host->GetParentOrOuterDocument()) {
+     if (host == old_host) {
+       render_frame_host_ = nullptr;
++#if BUILDFLAG(IS_WIN)
++      if (quickweb_file_picker_) {
++        RunFileChooserEnd();
++      }
++#endif
+       return;
+     }
+   }
+@@ -961,8 +1014,15 @@ void FileSelectHelper::RenderFrameHostChanged(
+ 
+ void FileSelectHelper::RenderFrameDeleted(
+     content::RenderFrameHost* render_frame_host) {
+-  if (render_frame_host == render_frame_host_)
++  if (render_frame_host == render_frame_host_) {
+     render_frame_host_ = nullptr;
++#if BUILDFLAG(IS_WIN)
++    // Nobody is waiting for the files any more.
++    if (quickweb_file_picker_) {
++      RunFileChooserEnd();
++    }
++#endif
++  }
+ }
+ 
+ void FileSelectHelper::WebContentsDestroyed() {
+diff --git a/chrome/browser/file_select_helper.h b/chrome/browser/file_select_helper.h
+index 4da35a9d0d..b1ae8eae11 100644
+--- a/chrome/browser/file_select_helper.h
++++ b/chrome/browser/file_select_helper.h
+@@ -46,6 +46,12 @@ class DialogModel;
+ struct SelectedFileInfo;
+ }
+ 
++#if BUILDFLAG(IS_WIN)
++namespace quickweb_file_picker {
++class FilePicker;
++}
++#endif
++
+ namespace policy {
+ FORWARD_DECLARE_TEST(DlpFilesControllerAshBrowserTest, FilesUploadCallerPassed);
+ }  // namespace policy
+@@ -141,6 +147,9 @@ class FileSelectHelper : public base::RefCountedThreadSafe<
+       blink::mojom::FileChooserParamsPtr params);
+   void RunFileChooserOnUIThread(const base::FilePath& default_path,
+                                 blink::mojom::FileChooserParamsPtr params);
++  // Opens the dialog of the system.
++  void ShowSelectFileDialog(const std::u16string& title,
++                            const base::FilePath& default_path);
+ 
+   // Cleans up and releases this instance. This must be called after the last
+   // callback is received from the file chooser dialog.
+@@ -317,6 +326,11 @@ class FileSelectHelper : public base::RefCountedThreadSafe<
+   // |listener_| receives the result of the FileSelectHelper.
+   scoped_refptr<content::FileSelectListener> listener_;
+ 
++#if BUILDFLAG(IS_WIN)
++  // The panel with recent files, which comes before the dialog of the system.
++  std::unique_ptr<quickweb_file_picker::FilePicker> quickweb_file_picker_;
++#endif
++
+   // Dialog box used for choosing files to upload from file form fields.
+   scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
+   std::unique_ptr<ui::SelectFileDialog::FileTypeInfo> select_file_types_;
+diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
+index 17585d478a..85cf9b77f0 100644
+--- a/chrome/browser/prefs/BUILD.gn
++++ b/chrome/browser/prefs/BUILD.gn
+@@ -367,6 +367,7 @@ source_set("impl") {
+       "//chrome/browser:font_prewarmer_tab_helper",
+       "//chrome/browser/os_crypt",
+       "//chrome/browser/quickweb_authenticator:prefs",
++      "//chrome/browser/quickweb_file_picker:prefs",
+       "//chrome/browser/quickweb_site_warnings:prefs",
+       "//chrome/browser/quickweb_store:prefs",
+       "//chrome/browser/quickweb_update:prefs",
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index 1747b79f45..cd06f57522 100644
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -529,6 +529,7 @@
+ #include "chrome/browser/media/media_foundation_service_monitor.h"
+ #include "chrome/browser/os_crypt/app_bound_encryption_provider_win.h"
+ #include "chrome/browser/quickweb_authenticator/authenticator_prefs.h"
++#include "chrome/browser/quickweb_file_picker/file_picker_prefs.h"
+ #include "chrome/browser/quickweb_site_warnings/site_warnings_prefs.h"
+ #include "chrome/browser/quickweb_store/store_prefs.h"
+ #include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
+@@ -2587,6 +2588,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+   CertificateManagerPageHandler::RegisterProfilePrefs(registry);
+ #if BUILDFLAG(IS_WIN)
+   quickweb_authenticator::RegisterProfilePrefs(registry);
++  quickweb_file_picker::RegisterProfilePrefs(registry);
+ #endif
+ 
+   actor::ui::RegisterProfilePrefs(registry);
+diff --git a/chrome/browser/quickweb_file_picker/BUILD.gn b/chrome/browser/quickweb_file_picker/BUILD.gn
+new file mode 100644
+index 0000000000..e13a38bd16
+--- /dev/null
++++ b/chrome/browser/quickweb_file_picker/BUILD.gn
+@@ -0,0 +1,61 @@
++# Copyright 2026 The QuickWeb Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++assert(is_win, "QuickWeb is only for Windows")
++
++source_set("prefs") {
++  sources = [
++    "file_picker_prefs.cc",
++    "file_picker_prefs.h",
++  ]
++
++  deps = [ "//components/prefs" ]
++}
++
++source_set("recent_files") {
++  sources = [
++    "recent_files.cc",
++    "recent_files.h",
++  ]
++
++  public_deps = [ "//base" ]
++}
++
++source_set("quickweb_file_picker") {
++  sources = [ "file_picker.h" ]
++
++  public_deps = [ "//base" ]
++}
++
++source_set("impl") {
++  sources = [ "file_picker.cc" ]
++
++  public_deps = [ ":quickweb_file_picker" ]
++
++  deps = [
++    ":prefs",
++    ":recent_files",
++    "//chrome/app:generated_resources",
++    "//chrome/browser:browser_process",
++    "//chrome/browser:icon_manager",
++    "//chrome/browser/download",
++    "//chrome/browser/profiles:profile",
++    "//components/download/public/common:public",
++    "//components/prefs",
++    "//components/tabs:public",
++    "//components/vector_icons",
++    "//content/public/browser",
++    "//services/data_decoder/public/cpp",
++    "//skia",
++    "//ui/accessibility",
++    "//ui/base",
++    "//ui/base/clipboard",
++    "//ui/base/metadata",
++    "//ui/color",
++    "//ui/display",
++    "//ui/events",
++    "//ui/gfx",
++    "//ui/views",
++  ]
++}
+diff --git a/chrome/browser/quickweb_file_picker/file_picker.cc b/chrome/browser/quickweb_file_picker/file_picker.cc
+new file mode 100644
+index 0000000000..0632031724
+--- /dev/null
++++ b/chrome/browser/quickweb_file_picker/file_picker.cc
+@@ -0,0 +1,768 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_file_picker/file_picker.h"
++
++#include <windows.h>
++
++#include <algorithm>
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/scoped_observation.h"
++#include "base/task/cancelable_task_tracker.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/thread_pool.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/download/download_prefs.h"
++#include "chrome/browser/icon_loader.h"
++#include "chrome/browser/icon_manager.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/quickweb_file_picker/file_picker_prefs.h"
++#include "chrome/browser/quickweb_file_picker/recent_files.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/download/public/common/download_item.h"
++#include "components/prefs/pref_service.h"
++#include "components/tabs/public/tab_interface.h"
++#include "components/vector_icons/vector_icons.h"
++#include "content/public/browser/download_manager.h"
++#include "content/public/browser/web_contents.h"
++#include "services/data_decoder/public/cpp/data_decoder.h"
++#include "services/data_decoder/public/cpp/decode_image.h"
++#include "skia/ext/image_operations.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkPath.h"
++#include "ui/accessibility/ax_enums.mojom.h"
++#include "ui/base/clipboard/clipboard.h"
++#include "ui/base/clipboard/file_info.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/base/models/image_model.h"
++#include "ui/base/mojom/dialog_button.mojom.h"
++#include "ui/color/color_id.h"
++#include "ui/color/color_provider.h"
++#include "ui/display/screen.h"
++#include "ui/events/event.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/skia_conversions.h"
++#include "ui/gfx/image/image.h"
++#include "ui/gfx/image/image_skia.h"
++#include "ui/gfx/image/image_skia_rep.h"
++#include "ui/gfx/paint_vector_icon.h"
++#include "ui/gfx/scoped_canvas.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/background.h"
++#include "ui/views/border.h"
++#include "ui/views/bubble/bubble_dialog_delegate_view.h"
++#include "ui/views/controls/button/button.h"
++#include "ui/views/controls/focus_ring.h"
++#include "ui/views/controls/highlight_path_generator.h"
++#include "ui/views/controls/image_view.h"
++#include "ui/views/controls/label.h"
++#include "ui/views/controls/scroll_view.h"
++#include "ui/views/focus/focus_manager.h"
++#include "ui/views/input_event_activation_protector.h"
++#include "ui/views/layout/box_layout.h"
++#include "ui/views/layout/fill_layout.h"
++#include "ui/views/style/typography.h"
++#include "ui/views/vector_icons.h"
++#include "ui/views/widget/widget.h"
++#include "ui/views/widget/widget_observer.h"
++
++namespace quickweb_file_picker {
++
++namespace {
++
++constexpr size_t kMaxFiles = 24;
++constexpr size_t kMaxDownloadsElsewhere = 50;
++
++constexpr int kTileSize = 112;
++constexpr int kTileRadius = 20;
++constexpr int kTileSpacing = 12;
++constexpr int kNameHeight = 24;
++constexpr int kHeadingHeight = 26;
++constexpr int kPadding = 16;
++constexpr int kCheckSize = 22;
++constexpr int kCheckInset = 8;
++// Between the panel and the edges of the page.
++constexpr int kPageMargin = 12;
++
++// Pictures are decoded in a sandbox, and only what fits into this comes back.
++constexpr uint64_t kMaxDecodedSize = 2 * 1024 * 1024;
++
++// The arrow keys go to the tile beside this one.
++bool MoveFocus(views::View* view, const ui::KeyEvent& event) {
++  if (event.key_code() != ui::VKEY_LEFT && event.key_code() != ui::VKEY_RIGHT) {
++    return false;
++  }
++  view->GetFocusManager()->AdvanceFocus(event.key_code() == ui::VKEY_LEFT);
++  return true;
++}
++
++// A file: its picture or icon, with its name below.
++class FileTile : public views::Button {
++  METADATA_HEADER(FileTile, views::Button)
++
++ public:
++  FileTile(const std::u16string& name, bool selectable)
++      : selectable_(selectable) {
++    SetPreferredSize(gfx::Size(kTileSize, kTileSize + kNameHeight));
++    SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(kTileSize, 0, 0, 0)));
++    SetLayoutManager(std::make_unique<views::FillLayout>());
++    auto* label = AddChildView(std::make_unique<views::Label>(
++        name, views::style::CONTEXT_DIALOG_BODY_TEXT,
++        views::style::STYLE_BODY_5));
++    label->SetElideBehavior(gfx::ELIDE_MIDDLE);
++    // It needs an opaque background, and what scrolls has none.
++    label->SetSubpixelRenderingEnabled(false);
++    label->SetCanProcessEventsWithinSubtree(false);
++    // The tile says it already.
++    label->GetViewAccessibility().SetIsIgnored(true);
++
++    GetViewAccessibility().SetName(name);
++    SetTooltipText(name);
++    views::InstallRoundRectHighlightPathGenerator(
++        this, gfx::Insets::TLBR(0, 0, kNameHeight, 0), kTileRadius);
++    // Within the tile, because what scrolls would cut it off at the sides.
++    views::FocusRing::Get(this)->SetHaloInset(1);
++    if (selectable_) {
++      GetViewAccessibility().SetRole(ax::mojom::Role::kCheckBox);
++      UpdateAccessibleCheckedState();
++    }
++  }
++
++  // `image` is drawn in the middle. A picture covers the whole tile.
++  void SetImage(const gfx::ImageSkia& image) {
++    image_ = image;
++    SchedulePaint();
++  }
++
++  bool selected() const { return selected_; }
++  void SetSelected(bool selected) {
++    selected_ = selected;
++    UpdateAccessibleCheckedState();
++    SchedulePaint();
++  }
++
++  // views::Button:
++  void PaintButtonContents(gfx::Canvas* canvas) override {
++    const ui::ColorProvider* colors = GetColorProvider();
++    const gfx::Rect tile(0, 0, kTileSize, kTileSize);
++    {
++      gfx::ScopedCanvas scoped(canvas);
++      canvas->ClipPath(
++          SkPath::RRect(gfx::RectToSkRect(tile), kTileRadius, kTileRadius),
++          /*do_anti_alias=*/true);
++      canvas->FillRect(tile, colors->GetColor(ui::kColorSysSurface5));
++      canvas->DrawImageInt(image_, (kTileSize - image_.width()) / 2,
++                           (kTileSize - image_.height()) / 2);
++      if (GetState() == STATE_HOVERED || GetState() == STATE_PRESSED) {
++        canvas->FillRect(tile,
++                         colors->GetColor(ui::kColorSysStateHoverOnSubtle));
++      }
++    }
++    if (!selectable_) {
++      return;
++    }
++
++    const gfx::PointF center(kTileSize - kCheckInset - kCheckSize / 2.f,
++                             kCheckInset + kCheckSize / 2.f);
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    flags.setColor(colors->GetColor(ui::kColorSysPrimary));
++    canvas->DrawCircle(center, kCheckSize / 2.f, flags);
++    if (!selected_) {
++      flags.setColor(colors->GetColor(ui::kColorSysSurface));
++      canvas->DrawCircle(center, kCheckSize / 2.f - 1.5f, flags);
++      return;
++    }
++    constexpr int kMarkSize = 16;
++    gfx::ScopedCanvas scoped(canvas);
++    canvas->Translate(
++        gfx::Vector2d(center.x() - kMarkSize / 2, center.y() - kMarkSize / 2));
++    gfx::PaintVectorIcon(canvas, views::kCheckIcon, kMarkSize,
++                         colors->GetColor(ui::kColorSysOnPrimary));
++  }
++
++  void OnFocus() override {
++    views::Button::OnFocus();
++    ScrollViewToVisible();
++  }
++
++  bool OnKeyPressed(const ui::KeyEvent& event) override {
++    return MoveFocus(this, event) || views::Button::OnKeyPressed(event);
++  }
++
++  // Buttons call this each time their state changes. They would only be checked
++  // while they are pressed.
++  void UpdateAccessibleCheckedState() override {
++    if (selectable_) {
++      GetViewAccessibility().SetCheckedState(
++          selected_ ? ax::mojom::CheckedState::kTrue
++                    : ax::mojom::CheckedState::kFalse);
++    }
++  }
++
++ private:
++  const bool selectable_;
++  bool selected_ = false;
++  gfx::ImageSkia image_;
++};
++
++BEGIN_METADATA(FileTile)
++END_METADATA
++
++// The last one, which opens File Explorer or takes the selected files.
++class EndTile : public views::Button {
++  METADATA_HEADER(EndTile, views::Button)
++
++ public:
++  EndTile() {
++    SetPreferredSize(gfx::Size(kTileSize, kTileSize));
++    auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kVertical, gfx::Insets(8), 6));
++    layout->set_main_axis_alignment(
++        views::BoxLayout::MainAxisAlignment::kCenter);
++    icon_ = AddChildView(std::make_unique<views::ImageView>());
++    icon_->SetCanProcessEventsWithinSubtree(false);
++    label_ = AddChildView(std::make_unique<views::Label>(
++        std::u16string(), views::style::CONTEXT_DIALOG_BODY_TEXT,
++        views::style::STYLE_BODY_4_MEDIUM));
++    label_->SetMultiLine(true);
++    // It would compare them with the background of the panel, not of the tile.
++    label_->SetAutoColorReadabilityEnabled(false);
++    label_->SetCanProcessEventsWithinSubtree(false);
++    label_->GetViewAccessibility().SetIsIgnored(true);
++    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
++                                                  kTileRadius);
++    SetSelectedCount(0);
++  }
++
++  void SetSelectedCount(int count) {
++    const std::u16string text =
++        count ? l10n_util::GetPluralStringFUTF16(
++                    IDS_QUICKWEB_FILE_PICKER_SELECT, count)
++              : l10n_util::GetStringUTF16(IDS_QUICKWEB_FILE_PICKER_EXPLORER);
++    const ui::ColorId color =
++        count ? ui::kColorSysOnPrimary : ui::kColorSysOnTonalContainer;
++    label_->SetText(text);
++    label_->SetEnabledColor(color);
++    icon_->SetVisible(!count);
++    icon_->SetImage(ui::ImageModel::FromVectorIcon(
++        vector_icons::kFolderOpenIcon, color, 24));
++    SetBackground(views::CreateRoundedRectBackground(
++        count ? ui::kColorSysPrimary : ui::kColorSysTonalContainer,
++        kTileRadius));
++    GetViewAccessibility().SetName(text);
++  }
++
++  // views::Button:
++  bool OnKeyPressed(const ui::KeyEvent& event) override {
++    return MoveFocus(this, event) || views::Button::OnKeyPressed(event);
++  }
++
++ private:
++  raw_ptr<views::ImageView> icon_;
++  raw_ptr<views::Label> label_;
++};
++
++BEGIN_METADATA(EndTile)
++END_METADATA
++
++// Scales a picture so that it covers a tile, and cuts off the rest.
++gfx::ImageSkia CoverTile(const SkBitmap& bitmap, float scale) {
++  const int size = base::ClampRound(kTileSize * scale);
++  const int width = bitmap.width(), height = bitmap.height();
++  if (std::max(width, height) <= size) {
++    // Blowing up a small picture would only blur it.
++    return gfx::ImageSkia(gfx::ImageSkiaRep(bitmap, scale));
++  }
++  const double factor = static_cast<double>(size) / std::min(width, height);
++  const int new_width = std::max(size, base::ClampRound(width * factor)),
++            new_height = std::max(size, base::ClampRound(height * factor));
++  // Something thin and long only shows its middle.
++  const SkIRect middle = SkIRect::MakeXYWH((new_width - size) / 2,
++                                           (new_height - size) / 2, size, size);
++  return gfx::ImageSkia(gfx::ImageSkiaRep(
++      skia::ImageOperations::Resize(bitmap, skia::ImageOperations::RESIZE_BEST,
++                                    new_width, new_height, middle),
++      scale));
++}
++
++// Whether the program that copied asked others to leave it alone, as password
++// managers do.
++bool IsClipboardPrivate() {
++  static const UINT format = ::RegisterClipboardFormat(
++      L"ExcludeClipboardContentFromMonitorProcessing");
++  return ::IsClipboardFormatAvailable(format);
++}
++
++// Saves the picture of the clipboard, because websites take files.
++FilePicker::Result SavePicture(std::vector<uint8_t> png,
++                               std::wstring name,
++                               FilePicker::Result result) {
++  base::FilePath folder;
++  if (base::CreateNewTempDirectory(L"QuickWeb", &folder)) {
++    const base::FilePath path = folder.Append(name);
++    if (base::WriteFile(path, png)) {
++      result.files.insert(result.files.begin(), path);
++      result.temporary.push_back(path);
++    }
++    result.temporary.push_back(folder);
++  }
++  return result;
++}
++
++class FilePickerImpl : public FilePicker, public views::WidgetObserver {
++ public:
++  FilePickerImpl(content::WebContents* web_contents,
++                 bool allow_multiple,
++                 Extensions extensions,
++                 Callback callback)
++      : web_contents_(web_contents),
++        allow_multiple_(allow_multiple),
++        extensions_(std::move(extensions)),
++        callback_(std::move(callback)) {}
++
++  FilePickerImpl(const FilePickerImpl&) = delete;
++  FilePickerImpl& operator=(const FilePickerImpl&) = delete;
++
++  ~FilePickerImpl() override {
++    // The panel loses the focus when it goes, and says so to Cancel().
++    weak_factory_.InvalidateWeakPtrs();
++    panel_factory_.InvalidateWeakPtrs();
++    widget_observation_.Reset();
++    end_tile_ = nullptr;
++    items_.clear();
++    widget_.reset();
++  }
++
++  void Start() {
++    // Programs mark what others shouldn't look at, such as passwords.
++    if (IsClipboardPrivate()) {
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&FilePickerImpl::FindFiles,
++                                    weak_factory_.GetWeakPtr()));
++      return;
++    }
++    ui::Clipboard::GetForCurrentThread()->ReadFilenames(
++        ui::ClipboardBuffer::kCopyPaste, std::nullopt,
++        base::BindOnce(&FilePickerImpl::OnClipboardFilesRead,
++                       weak_factory_.GetWeakPtr()));
++  }
++
++  // views::WidgetObserver:
++  void OnWidgetDestroying(views::Widget* widget) override { Cancel(); }
++
++ private:
++  struct Item {
++    // Empty for a picture on the clipboard that isn't a file yet.
++    base::FilePath path;
++    raw_ptr<FileTile> tile;
++  };
++
++  void OnClipboardFilesRead(std::vector<ui::FileInfo> files) {
++    // The first one has to be a picture: "copy" in File Explorer is often used
++    // for other things than uploads.
++    if (!files.empty() && IsPicture(files[0].path) &&
++        IsWanted(files[0].path, extensions_)) {
++      clipboard_file_ = files[0].path;
++    }
++    if (!files.empty() || !IsWanted(base::FilePath(L"a.png"), extensions_)) {
++      FindFiles();
++      return;
++    }
++    ui::Clipboard::GetForCurrentThread()->ReadPng(
++        ui::ClipboardBuffer::kCopyPaste, std::nullopt,
++        base::BindOnce(&FilePickerImpl::OnClipboardPictureRead,
++                       weak_factory_.GetWeakPtr()));
++  }
++
++  void OnClipboardPictureRead(const std::vector<uint8_t>& png) {
++    clipboard_png_ = png;
++    FindFiles();
++  }
++
++  void FindFiles() {
++    content::BrowserContext* context = web_contents_->GetBrowserContext();
++    const base::FilePath folder =
++        DownloadPrefs::FromBrowserContext(context)->DownloadPath();
++
++    // Those that the user saved to another folder.
++    content::DownloadManager::DownloadVector downloads;
++    context->GetDownloadManager()->GetAllDownloads(&downloads);
++    std::erase_if(downloads, [&](const download::DownloadItem* item) {
++      return item->GetState() != download::DownloadItem::COMPLETE ||
++             item->GetTargetFilePath().DirName() == folder;
++    });
++    std::ranges::sort(downloads, std::ranges::greater(),
++                      &download::DownloadItem::GetEndTime);
++    std::vector<base::FilePath> elsewhere;
++    for (const download::DownloadItem* item : downloads) {
++      if (elsewhere.size() == kMaxDownloadsElsewhere) {
++        break;
++      }
++      elsewhere.push_back(item->GetTargetFilePath());
++    }
++
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++        base::BindOnce(&FindRecentFiles, folder, std::move(elsewhere),
++                       extensions_, kMaxFiles),
++        base::BindOnce(&FilePickerImpl::ShowPanel, weak_factory_.GetWeakPtr()));
++  }
++
++  void ShowPanel(std::vector<base::FilePath> files) {
++    const bool has_clipboard =
++        !clipboard_file_.empty() || !clipboard_png_.empty();
++    if (!has_clipboard && files.empty()) {
++      Result result;
++      result.open_explorer = true;
++      Finish(std::move(result));
++      return;
++    }
++
++    auto groups = std::make_unique<views::View>();
++    groups->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kHorizontal, gfx::Insets(),
++        kTileSpacing));
++    if (has_clipboard) {
++      AddGroup(groups.get(), IDS_QUICKWEB_FILE_PICKER_CLIPBOARD,
++               {clipboard_file_});
++      // The same file again would be of no use.
++      std::erase(files, clipboard_file_);
++    }
++    if (!files.empty()) {
++      AddGroup(groups.get(), IDS_QUICKWEB_FILE_PICKER_DOWNLOADS, files);
++    }
++
++    // The end stays in place, and the files scroll if there are many.
++    const gfx::Rect page = web_contents_->GetContainerBounds();
++    const int files_width = groups->GetPreferredSize().width();
++    const int max_width =
++        std::max(kTileSize, page.width() - 2 * (kPageMargin + kPadding) -
++                                kTileSpacing - kTileSize);
++    int visible_width = files_width;
++    if (files_width > max_width) {
++      // Half a file at the end shows that there are more.
++      constexpr int kStep = kTileSize + kTileSpacing;
++      visible_width =
++          (max_width - kTileSize / 2) / kStep * kStep + kTileSize / 2;
++    }
++    const int height = kHeadingHeight + kTileSize + kNameHeight;
++
++    auto contents = std::make_unique<views::View>();
++    contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kHorizontal, gfx::Insets(),
++        kTileSpacing));
++    auto* scroll_view =
++        contents->AddChildView(std::make_unique<views::ScrollView>(
++            views::ScrollView::ScrollWithLayers::kEnabled));
++    scroll_view->SetBackgroundColor(std::nullopt);
++    scroll_view->SetDrawOverflowIndicator(false);
++    scroll_view->SetVerticalScrollBarMode(
++        views::ScrollView::ScrollBarMode::kDisabled);
++    // The bar follows the theme of Windows, which can be another one.
++    scroll_view->SetHorizontalScrollBarMode(
++        views::ScrollView::ScrollBarMode::kHiddenButEnabled);
++    scroll_view->SetTreatAllScrollEventsAsHorizontal(true);
++    scroll_view->SetPreferredSize(gfx::Size(visible_width, height));
++    // Nobody else does that, and it wouldn't scroll.
++    groups->SizeToPreferredSize();
++    scroll_view->SetContents(std::move(groups));
++
++    auto* end = contents->AddChildView(std::make_unique<views::View>());
++    end->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kVertical,
++        gfx::Insets::TLBR(kHeadingHeight, 0, 0, 0)));
++    end_tile_ = end->AddChildView(std::make_unique<EndTile>());
++    end_tile_->SetCallback(base::BindRepeating(&FilePickerImpl::OnEndPressed,
++                                               base::Unretained(this)));
++
++    const int width = visible_width + kTileSpacing + kTileSize + 2 * kPadding;
++    views::Widget* parent = views::Widget::GetTopLevelWidgetForNativeView(
++        web_contents_->GetNativeView());
++    delegate_ = std::make_unique<views::BubbleDialogDelegate>(
++        nullptr, views::BubbleBorder::TOP_CENTER);
++    delegate_->set_parent_window(parent->GetNativeView());
++    delegate_->SetAnchorRect(GetAnchorRect(page, width));
++    delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
++    delegate_->SetAccessibleTitle(
++        l10n_util::GetStringUTF16(IDS_QUICKWEB_FILE_PICKER_TITLE));
++    delegate_->set_margins(gfx::Insets(kPadding));
++    delegate_->set_corner_radius(kTileRadius + kPadding / 2);
++    delegate_->SetInitiallyFocusedView(items_[0].tile);
++    delegate_->SetContentsView(std::move(contents));
++
++    widget_ = views::BubbleDialogDelegate::CreateBubble(
++        delegate_.get(), base::BindOnce(
++                             [](base::WeakPtr<FilePickerImpl> self,
++                                views::Widget::ClosedReason) {
++                               if (self) {
++                                 self->Cancel();
++                               }
++                             },
++                             weak_factory_.GetWeakPtr()));
++    widget_observation_.Observe(widget_.get());
++    widget_->Show();
++    // A page can make people click twice where the panel comes up.
++    protector_.VisibilityChanged(true);
++
++    LoadPictures(0);
++  }
++
++  // Where the mouse is, as that is what they just clicked. In the middle if it
++  // was the keyboard.
++  gfx::Rect GetAnchorRect(const gfx::Rect& page, int width) const {
++    gfx::Point point = display::Screen::Get()->GetCursorScreenPoint();
++    if (!page.Contains(point)) {
++      point = page.CenterPoint();
++    }
++    const int half = width / 2 + kPageMargin;
++    if (page.width() <= 2 * half) {
++      point.set_x(page.CenterPoint().x());
++    } else {
++      point.set_x(std::clamp(point.x(), page.x() + half, page.right() - half));
++    }
++    return gfx::Rect(point, gfx::Size(1, 1));
++  }
++
++  void AddGroup(views::View* parent,
++                int heading_id,
++                const std::vector<base::FilePath>& files) {
++    auto* group = parent->AddChildView(std::make_unique<views::View>());
++    group->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kVertical));
++    auto* heading = group->AddChildView(
++        std::make_unique<views::Label>(l10n_util::GetStringUTF16(heading_id),
++                                       views::style::CONTEXT_DIALOG_BODY_TEXT,
++                                       views::style::STYLE_BODY_4_MEDIUM));
++    heading->SetSubpixelRenderingEnabled(false);
++    heading->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++    heading->SetVerticalAlignment(gfx::ALIGN_TOP);
++    heading->SetPreferredSize(
++        gfx::Size(std::min(kTileSize, heading->GetPreferredSize().width()),
++                  kHeadingHeight));
++
++    auto* row = group->AddChildView(std::make_unique<views::View>());
++    row->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kHorizontal, gfx::Insets(),
++        kTileSpacing));
++    for (const base::FilePath& path : files) {
++      auto* tile = row->AddChildView(std::make_unique<FileTile>(
++          path.empty() ? l10n_util::GetStringUTF16(
++                             IDS_QUICKWEB_FILE_PICKER_COPIED_PICTURE)
++                       : path.BaseName().LossyDisplayName(),
++          allow_multiple_));
++      tile->SetCallback(base::BindRepeating(&FilePickerImpl::OnFilePressed,
++                                            base::Unretained(this),
++                                            items_.size()));
++      items_.push_back({path, tile});
++    }
++  }
++
++  // One after the other, to need little memory.
++  void LoadPictures(size_t index) {
++    for (; index < items_.size(); ++index) {
++      const base::FilePath& path = items_[index].path;
++      if (path.empty()) {
++        Decode(index, clipboard_png_);
++        return;
++      }
++      if (IsPicture(path)) {
++        base::ThreadPool::PostTaskAndReplyWithResult(
++            FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++            base::BindOnce(&ReadPicture, path),
++            base::BindOnce(&FilePickerImpl::Decode, panel_factory_.GetWeakPtr(),
++                           index));
++        return;
++      }
++      LoadIcon(index);
++    }
++    // Ends the sandboxed process.
++    decoder_.reset();
++  }
++
++  void Decode(size_t index, const std::vector<uint8_t>& data) {
++    if (!decoder_) {
++      decoder_ = std::make_unique<data_decoder::DataDecoder>();
++    }
++    data_decoder::DecodeImage(
++        decoder_.get(), data, data_decoder::mojom::ImageCodec::kDefault,
++        /*shrink_to_fit=*/true, kMaxDecodedSize, gfx::Size(),
++        base::BindOnce(&FilePickerImpl::OnDecoded, panel_factory_.GetWeakPtr(),
++                       index));
++  }
++
++  void OnDecoded(size_t index, const SkBitmap& bitmap) {
++    if (!bitmap.drawsNothing()) {
++      items_[index].tile->SetImage(CoverTile(bitmap, GetScale()));
++    } else if (!items_[index].path.empty()) {
++      LoadIcon(index);
++    }
++    LoadPictures(index + 1);
++  }
++
++  void LoadIcon(size_t index) {
++    g_browser_process->icon_manager()->LoadIcon(
++        items_[index].path, IconLoader::NORMAL, GetScale(),
++        base::BindOnce(&FilePickerImpl::OnIconLoaded,
++                       panel_factory_.GetWeakPtr(), index),
++        &icon_tracker_);
++  }
++
++  void OnIconLoaded(size_t index, gfx::Image icon) {
++    if (!icon.IsEmpty()) {
++      items_[index].tile->SetImage(icon.AsImageSkia());
++    }
++  }
++
++  float GetScale() const {
++    return display::Screen::Get()
++        ->GetDisplayNearestView(widget_->GetNativeView())
++        .device_scale_factor();
++  }
++
++  void OnFilePressed(size_t index, const ui::Event& event) {
++    if (allow_multiple_) {
++      FileTile* tile = items_[index].tile;
++      tile->SetSelected(!tile->selected());
++      end_tile_->SetSelectedCount(std::ranges::count_if(
++          items_, [](const Item& item) { return item.tile->selected(); }));
++      return;
++    }
++    if (!protector_.IsPossiblyUnintendedInteraction(
++            event, /*allow_key_events=*/false)) {
++      Choose({index});
++    }
++  }
++
++  void OnEndPressed(const ui::Event& event) {
++    if (protector_.IsPossiblyUnintendedInteraction(
++            event, /*allow_key_events=*/false)) {
++      return;
++    }
++    std::vector<size_t> chosen;
++    for (size_t i = 0; i < items_.size(); ++i) {
++      if (items_[i].tile->selected()) {
++        chosen.push_back(i);
++      }
++    }
++    if (chosen.empty()) {
++      Result result;
++      result.open_explorer = true;
++      ClosePanel(std::move(result));
++      return;
++    }
++    Choose(chosen);
++  }
++
++  void Choose(const std::vector<size_t>& chosen) {
++    Result result;
++    bool has_png = false;
++    for (size_t i : chosen) {
++      if (items_[i].path.empty()) {
++        has_png = true;
++      } else {
++        result.files.push_back(items_[i].path);
++      }
++    }
++    if (!has_png) {
++      ClosePanel(std::move(result));
++      return;
++    }
++    is_closing_ = true;
++    widget_->Hide();
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++        base::BindOnce(&SavePicture, std::move(clipboard_png_), L"image.png",
++                       std::move(result)),
++        base::BindOnce(&FilePickerImpl::Finish, weak_factory_.GetWeakPtr()));
++  }
++
++  void Cancel() {
++    // Nothing may touch the tiles from here on.
++    panel_factory_.InvalidateWeakPtrs();
++    if (!is_closing_) {
++      ClosePanel(Result());
++    }
++  }
++
++  // Not right away, because this is called by the panel that Finish() destroys.
++  void ClosePanel(Result result) {
++    is_closing_ = true;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&FilePickerImpl::Finish, weak_factory_.GetWeakPtr(),
++                       std::move(result)));
++  }
++
++  // Destroys `this`.
++  void Finish(Result result) { std::move(callback_).Run(std::move(result)); }
++
++  const raw_ptr<content::WebContents> web_contents_;
++  const bool allow_multiple_;
++  const Extensions extensions_;
++  Callback callback_;
++
++  // At most one of these is there.
++  base::FilePath clipboard_file_;
++  std::vector<uint8_t> clipboard_png_;
++
++  bool is_closing_ = false;
++  views::InputEventActivationProtector protector_;
++  std::unique_ptr<data_decoder::DataDecoder> decoder_;
++  base::CancelableTaskTracker icon_tracker_;
++
++  std::unique_ptr<views::BubbleDialogDelegate> delegate_;
++  std::unique_ptr<views::Widget> widget_;
++  std::vector<Item> items_;
++  raw_ptr<EndTile> end_tile_ = nullptr;
++  base::ScopedObservation<views::Widget, views::WidgetObserver>
++      widget_observation_{this};
++
++  // For what is only done as long as the panel is open.
++  base::WeakPtrFactory<FilePickerImpl> panel_factory_{this};
++  base::WeakPtrFactory<FilePickerImpl> weak_factory_{this};
++};
++
++}  // namespace
++
++FilePicker::Result::Result() = default;
++FilePicker::Result::Result(Result&&) = default;
++FilePicker::Result& FilePicker::Result::operator=(Result&&) = default;
++FilePicker::Result::~Result() = default;
++
++// static
++bool FilePicker::IsAvailable(content::WebContents* web_contents) {
++  // Only in tabs: the small window of an extension would close when the panel
++  // opens.
++  return Profile::FromBrowserContext(web_contents->GetBrowserContext())
++             ->GetPrefs()
++             ->GetBoolean(kEnabled) &&
++         tabs::TabInterface::MaybeGetFromContents(web_contents) &&
++         views::Widget::GetTopLevelWidgetForNativeView(
++             web_contents->GetNativeView());
++}
++
++// static
++std::unique_ptr<FilePicker> FilePicker::Show(
++    content::WebContents* web_contents,
++    bool allow_multiple,
++    std::vector<std::vector<base::FilePath::StringType>> extensions,
++    Callback callback) {
++  auto picker = std::make_unique<FilePickerImpl>(
++      web_contents, allow_multiple, std::move(extensions), std::move(callback));
++  picker->Start();
++  return picker;
++}
++
++}  // namespace quickweb_file_picker
+diff --git a/chrome/browser/quickweb_file_picker/file_picker.h b/chrome/browser/quickweb_file_picker/file_picker.h
+new file mode 100644
+index 0000000000..3e65a8dd17
+--- /dev/null
++++ b/chrome/browser/quickweb_file_picker/file_picker.h
+@@ -0,0 +1,57 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_FILE_PICKER_FILE_PICKER_H_
++#define CHROME_BROWSER_QUICKWEB_FILE_PICKER_FILE_PICKER_H_
++
++#include <memory>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/functional/callback_forward.h"
++
++namespace content {
++class WebContents;
++}
++
++namespace quickweb_file_picker {
++
++// A panel over a page that asked for files. It offers the picture on the
++// clipboard and recent downloads, and File Explorer for everything else.
++// Destroying it closes the panel.
++class FilePicker {
++ public:
++  struct Result {
++    Result();
++    Result(Result&&);
++    Result& operator=(Result&&);
++    ~Result();
++
++    // The user wants to look in File Explorer, or there was nothing to offer.
++    bool open_explorer = false;
++    // What the user chose; empty if they closed the panel.
++    std::vector<base::FilePath> files;
++    // What to delete when the page is gone, in this order.
++    std::vector<base::FilePath> temporary;
++  };
++  using Callback = base::OnceCallback<void(Result)>;
++
++  virtual ~FilePicker() = default;
++
++  // Whether the panel can be used for this page, and isn't turned off.
++  static bool IsAvailable(content::WebContents* web_contents);
++
++  // Shows the panel. `extensions` are those of
++  // ui::SelectFileDialog::FileTypeInfo. `callback` is never run right away, and
++  // may destroy the FilePicker.
++  static std::unique_ptr<FilePicker> Show(
++      content::WebContents* web_contents,
++      bool allow_multiple,
++      std::vector<std::vector<base::FilePath::StringType>> extensions,
++      Callback callback);
++};
++
++}  // namespace quickweb_file_picker
++
++#endif  // CHROME_BROWSER_QUICKWEB_FILE_PICKER_FILE_PICKER_H_
+diff --git a/chrome/browser/quickweb_file_picker/file_picker_prefs.cc b/chrome/browser/quickweb_file_picker/file_picker_prefs.cc
+new file mode 100644
+index 0000000000..2da72cc0fe
+--- /dev/null
++++ b/chrome/browser/quickweb_file_picker/file_picker_prefs.cc
+@@ -0,0 +1,15 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_file_picker/file_picker_prefs.h"
++
++#include "components/prefs/pref_registry_simple.h"
++
++namespace quickweb_file_picker {
++
++void RegisterProfilePrefs(PrefRegistrySimple* registry) {
++  registry->RegisterBooleanPref(kEnabled, true);
++}
++
++}  // namespace quickweb_file_picker
+diff --git a/chrome/browser/quickweb_file_picker/file_picker_prefs.h b/chrome/browser/quickweb_file_picker/file_picker_prefs.h
+new file mode 100644
+index 0000000000..13e6544a44
+--- /dev/null
++++ b/chrome/browser/quickweb_file_picker/file_picker_prefs.h
+@@ -0,0 +1,20 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_FILE_PICKER_FILE_PICKER_PREFS_H_
++#define CHROME_BROWSER_QUICKWEB_FILE_PICKER_FILE_PICKER_PREFS_H_
++
++class PrefRegistrySimple;
++
++namespace quickweb_file_picker {
++
++// Whether the picture on the clipboard and recent downloads are offered when a
++// website asks for a file. The user can change this in Settings > Downloads.
++inline constexpr char kEnabled[] = "quickweb_file_picker.enabled";
++
++void RegisterProfilePrefs(PrefRegistrySimple* registry);
++
++}  // namespace quickweb_file_picker
++
++#endif  // CHROME_BROWSER_QUICKWEB_FILE_PICKER_FILE_PICKER_PREFS_H_
+diff --git a/chrome/browser/quickweb_file_picker/recent_files.cc b/chrome/browser/quickweb_file_picker/recent_files.cc
+new file mode 100644
+index 0000000000..002ab7bd04
+--- /dev/null
++++ b/chrome/browser/quickweb_file_picker/recent_files.cc
+@@ -0,0 +1,134 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_file_picker/recent_files.h"
++
++#include <windows.h>
++
++#include <algorithm>
++#include <optional>
++#include <set>
++#include <string>
++#include <utility>
++
++#include "base/containers/fixed_flat_set.h"
++#include "base/files/file_enumerator.h"
++#include "base/files/file_util.h"
++#include "base/strings/strcat_win.h"
++#include "base/strings/string_util.h"
++#include "base/time/time.h"
++
++namespace quickweb_file_picker {
++
++namespace {
++
++constexpr int64_t kMaxPictureSize = 32 * 1024 * 1024;
++
++struct RecentFile {
++  base::FilePath path;
++  base::Time time;
++};
++
++// Copying a file keeps the time it was changed, and saving over a file keeps
++// the time it was made. The later one is when it got here.
++base::Time NewerTime(const FILETIME& made, const FILETIME& changed) {
++  return std::max(base::Time::FromFileTime(made),
++                  base::Time::FromFileTime(changed));
++}
++
++bool IsHidden(DWORD attributes) {
++  return attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
++}
++
++// Files that browsers write to until a download is complete.
++bool IsUnfinished(const base::FilePath& path) {
++  static constexpr auto kExtensions = base::MakeFixedFlatSet<std::wstring_view>(
++      {L".crdownload", L".opdownload", L".part", L".partial", L".tmp"});
++  return kExtensions.contains(base::ToLowerASCII(path.FinalExtension()));
++}
++
++}  // namespace
++
++bool IsWanted(const base::FilePath& path, const Extensions& extensions) {
++  bool has_any = false;
++  for (const auto& group : extensions) {
++    for (const auto& extension : group) {
++      has_any = true;
++      if (base::EndsWith(path.BaseName().value(),
++                         base::StrCat({L".", extension}),
++                         base::CompareCase::INSENSITIVE_ASCII)) {
++        return true;
++      }
++    }
++  }
++  return !has_any;
++}
++
++bool IsPicture(const base::FilePath& path) {
++  static constexpr auto kExtensions = base::MakeFixedFlatSet<std::wstring_view>(
++      {L".avif", L".bmp", L".gif", L".ico", L".jfif", L".jpeg", L".jpg",
++       L".png", L".webp"});
++  return kExtensions.contains(base::ToLowerASCII(path.FinalExtension()));
++}
++
++std::vector<base::FilePath> FindRecentFiles(
++    const base::FilePath& folder,
++    const std::vector<base::FilePath>& elsewhere,
++    const Extensions& extensions,
++    size_t limit) {
++  std::vector<RecentFile> files;
++  std::set<base::FilePath> seen;
++
++  base::FileEnumerator enumerator(folder, /*recursive=*/false,
++                                  base::FileEnumerator::FILES);
++  for (base::FilePath path = enumerator.Next(); !path.empty();
++       path = enumerator.Next()) {
++    const base::FileEnumerator::FileInfo info = enumerator.GetInfo();
++    const WIN32_FIND_DATA& data = info.find_data();
++    if (IsHidden(data.dwFileAttributes) || IsUnfinished(path) ||
++        !IsWanted(path, extensions)) {
++      continue;
++    }
++    seen.insert(path);
++    files.push_back(
++        {path, NewerTime(data.ftCreationTime, data.ftLastWriteTime)});
++  }
++
++  for (const base::FilePath& path : elsewhere) {
++    // Asking for a file on another computer can take very long.
++    WIN32_FILE_ATTRIBUTE_DATA data;
++    if (path.IsNetwork() || IsUnfinished(path) || !IsWanted(path, extensions) ||
++        !seen.insert(path).second ||
++        !::GetFileAttributesEx(path.value().c_str(), GetFileExInfoStandard,
++                               &data) ||
++        IsHidden(data.dwFileAttributes) ||
++        (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
++      continue;
++    }
++    files.push_back(
++        {path, NewerTime(data.ftCreationTime, data.ftLastWriteTime)});
++  }
++
++  const size_t count = std::min(limit, files.size());
++  std::ranges::partial_sort(files, files.begin() + count,
++                            std::ranges::greater(), &RecentFile::time);
++  std::vector<base::FilePath> paths;
++  for (size_t i = 0; i < count; ++i) {
++    paths.push_back(std::move(files[i].path));
++  }
++  return paths;
++}
++
++std::vector<uint8_t> ReadPicture(const base::FilePath& path) {
++  const DWORD attributes = ::GetFileAttributes(path.value().c_str());
++  if (attributes == INVALID_FILE_ATTRIBUTES ||
++      (attributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN |
++                     FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) ||
++      base::GetFileSize(path).value_or(kMaxPictureSize + 1) > kMaxPictureSize) {
++    return {};
++  }
++  return base::ReadFileToBytes(path).value_or(std::vector<uint8_t>());
++}
++
++}  // namespace quickweb_file_picker
+diff --git a/chrome/browser/quickweb_file_picker/recent_files.h b/chrome/browser/quickweb_file_picker/recent_files.h
+new file mode 100644
+index 0000000000..bffca5edbe
+--- /dev/null
++++ b/chrome/browser/quickweb_file_picker/recent_files.h
+@@ -0,0 +1,42 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_FILE_PICKER_RECENT_FILES_H_
++#define CHROME_BROWSER_QUICKWEB_FILE_PICKER_RECENT_FILES_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <vector>
++
++#include "base/files/file_path.h"
++
++namespace quickweb_file_picker {
++
++// Groups of extensions without a dot, as in ui::SelectFileDialog::FileTypeInfo.
++using Extensions = std::vector<std::vector<base::FilePath::StringType>>;
++
++// Whether a website that asked for files with `extensions` wants `path`. No
++// extensions means that it takes anything.
++bool IsWanted(const base::FilePath& path, const Extensions& extensions);
++
++// Whether `path` has the name of a picture that can be shown.
++bool IsPicture(const base::FilePath& path);
++
++// Returns up to `limit` files in `folder` and out of `elsewhere`, the newest
++// first. Leaves out hidden files and downloads that aren't finished. Reads the
++// disk.
++std::vector<base::FilePath> FindRecentFiles(
++    const base::FilePath& folder,
++    const std::vector<base::FilePath>& elsewhere,
++    const Extensions& extensions,
++    size_t limit);
++
++// Reads a picture to show it. Returns nothing if it is very large, or if it
++// would have to be downloaded from OneDrive or the like first.
++std::vector<uint8_t> ReadPicture(const base::FilePath& path);
++
++}  // namespace quickweb_file_picker
++
++#endif  // CHROME_BROWSER_QUICKWEB_FILE_PICKER_RECENT_FILES_H_
+diff --git a/chrome/browser/quickweb_file_picker/recent_files_unittest.cc b/chrome/browser/quickweb_file_picker/recent_files_unittest.cc
+new file mode 100644
+index 0000000000..7fa4ea324b
+--- /dev/null
++++ b/chrome/browser/quickweb_file_picker/recent_files_unittest.cc
+@@ -0,0 +1,99 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_file_picker/recent_files.h"
++
++#include <windows.h>
++
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/time/time.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace quickweb_file_picker {
++
++namespace {
++
++class RecentFilesTest : public testing::Test {
++ protected:
++  void SetUp() override { ASSERT_TRUE(dir_.CreateUniqueTempDir()); }
++
++  // Files here are new, so their times are set to later than now.
++  base::FilePath Add(const wchar_t* name, int minutes) {
++    const base::FilePath path = dir_.GetPath().Append(name);
++    EXPECT_TRUE(base::CreateDirectory(path.DirName()));
++    EXPECT_TRUE(base::WriteFile(path, "x"));
++    const base::Time time = now_ + base::Minutes(minutes);
++    EXPECT_TRUE(base::TouchFile(path, time, time));
++    return path;
++  }
++
++  std::vector<std::wstring> Find(const Extensions& extensions = {},
++                                 size_t limit = 10,
++                                 std::vector<base::FilePath> elsewhere = {}) {
++    std::vector<std::wstring> names;
++    for (const base::FilePath& path :
++         FindRecentFiles(dir_.GetPath(), elsewhere, extensions, limit)) {
++      names.push_back(path.BaseName().value());
++    }
++    return names;
++  }
++
++  const base::Time now_ = base::Time::Now();
++  base::ScopedTempDir dir_;
++};
++
++using Names = std::vector<std::wstring>;
++
++TEST_F(RecentFilesTest, NewestFirst) {
++  Add(L"b.txt", 2);
++  Add(L"c.txt", 3);
++  Add(L"a.txt", 1);
++  EXPECT_EQ(Find(), (Names{L"c.txt", L"b.txt", L"a.txt"}));
++  EXPECT_EQ(Find({}, 2), (Names{L"c.txt", L"b.txt"}));
++}
++
++TEST_F(RecentFilesTest, LeavesOut) {
++  Add(L"a.txt", 1);
++  Add(L"b.txt.crdownload", 2);
++  Add(L"folder\\c.txt", 3);
++  ASSERT_TRUE(::SetFileAttributes(Add(L"desktop.ini", 4).value().c_str(),
++                                  FILE_ATTRIBUTE_HIDDEN));
++  EXPECT_EQ(Find(), Names{L"a.txt"});
++}
++
++TEST_F(RecentFilesTest, OnlyWhatIsWanted) {
++  Add(L"a.PNG", 1);
++  Add(L"b.txt", 2);
++  Add(L"c.tar.gz", 3);
++  Add(L"png", 4);
++  EXPECT_EQ(Find({{L"png", L"jpg"}}), Names{L"a.PNG"});
++  EXPECT_EQ(Find({{L"tar.gz"}}), Names{L"c.tar.gz"});
++  EXPECT_EQ(Find({{L"pdf"}}), Names());
++  EXPECT_EQ(Find({{}}).size(), 4u);
++}
++
++TEST_F(RecentFilesTest, FilesElsewhere) {
++  const base::FilePath a = Add(L"a.txt", 1), b = Add(L"other\\b.txt", 2);
++  const base::FilePath gone = dir_.GetPath().Append(L"gone.txt");
++  EXPECT_EQ(Find({}, 10, {a, b, b, gone, b.DirName()}),
++            (Names{L"b.txt", L"a.txt"}));
++}
++
++TEST_F(RecentFilesTest, NoFolder) {
++  EXPECT_TRUE(
++      FindRecentFiles(dir_.GetPath().Append(L"gone"), {}, {}, 10).empty());
++}
++
++TEST_F(RecentFilesTest, Pictures) {
++  EXPECT_TRUE(IsPicture(base::FilePath(L"a.JPG")));
++  EXPECT_FALSE(IsPicture(base::FilePath(L"a.svg")));
++  EXPECT_FALSE(IsPicture(base::FilePath(L"png")));
++  EXPECT_EQ(ReadPicture(Add(L"a.png", 1)).size(), 1u);
++  EXPECT_TRUE(ReadPicture(dir_.GetPath().Append(L"gone.png")).empty());
++}
++
++}  // namespace
++
++}  // namespace quickweb_file_picker
+diff --git a/chrome/browser/quickweb_store/BUILD.gn b/chrome/browser/quickweb_store/BUILD.gn
+index a2141aed26..449bbcecd9 100644
+--- a/chrome/browser/quickweb_store/BUILD.gn
++++ b/chrome/browser/quickweb_store/BUILD.gn
+@@ -78,6 +78,7 @@ source_set("impl") {
+ test("quickweb_unittests") {
+   sources = [
+     "//chrome/browser/quickweb_authenticator/cloud_folders_unittest.cc",
++    "//chrome/browser/quickweb_file_picker/recent_files_unittest.cc",
+     "store_catalog_unittest.cc",
+     "store_url_unittest.cc",
+   ]
+@@ -87,6 +88,7 @@ test("quickweb_unittests") {
+     "//base/test:run_all_unittests",
+     "//base/test:test_support",
+     "//chrome/browser/quickweb_authenticator",
++    "//chrome/browser/quickweb_file_picker:recent_files",
+     "//crypto",
+     "//testing/gtest",
+     "//url",
+diff --git a/chrome/browser/resources/quickweb_authenticator/app.css b/chrome/browser/resources/quickweb_authenticator/app.css
+index b100afee60..249d3687d5 100644
+--- a/chrome/browser/resources/quickweb_authenticator/app.css
++++ b/chrome/browser/resources/quickweb_authenticator/app.css
+@@ -344,3 +344,25 @@ body.dropping main {
+   outline: 2px dashed var(--accent);
+   outline-offset: 8px;
+ }
++
++.popup header {
++  gap: 8px;
++  padding: 12px;
++}
++
++.popup header input {
++  flex-basis: 120px;
++}
++
++.popup main {
++  padding: 0 12px 12px;
++}
++
++.popup .cards {
++  gap: 8px;
++  grid-template-columns: 1fr;
++}
++
++.popup .middle {
++  margin-top: 48px;
++}
+diff --git a/chrome/browser/resources/quickweb_authenticator/app.ts b/chrome/browser/resources/quickweb_authenticator/app.ts
+index df41ad7638..d59d0ee734 100644
+--- a/chrome/browser/resources/quickweb_authenticator/app.ts
++++ b/chrome/browser/resources/quickweb_authenticator/app.ts
+@@ -22,6 +22,9 @@ import {WrongPasswordError} from './vault.js';
+ 
+ const SOURCE_URL = 'https://github.com/Hugodonotexit/QuickWeb';
+ const SYNC_SETTINGS_URL = 'chrome://settings/people';
++// The small panel that the menu of extensions opens. It shows the codes, and
++// leaves everything else to the page in a tab.
++const IS_POPUP = location.hash === '#popup';
+ const MIN_PASSWORD = 8;
+ // Larger pictures are made smaller before looking for codes.
+ const MAX_PICTURE_SIDE = 3000;
+@@ -221,6 +224,10 @@ async function addAll(accounts: readonly NewAccount[]): Promise<string> {
+   return count ? text('added', {n: count}) : text('alreadyThere');
+ }
+ 
++function openTab() {
++  sendWithPromise('openTab');
++}
++
+ const canvas = document.createElement('canvas');
+ 
+ function readPixels(
+@@ -274,7 +281,7 @@ function chooseFile(accept: string, multiple: boolean) {
+ // Takes the picture of a web page that waits in the browser, if there is one.
+ async function takePicture(): Promise<void> {
+   // It stays there until the accounts are unlocked.
+-  if (model.status !== 'open') {
++  if (IS_POPUP || model.status !== 'open') {
+     return;
+   }
+   const url = await sendWithPromise<string>('takePicture');
+@@ -808,7 +815,8 @@ function renderClosed() {
+   if (model.status === 'unreadable') {
+     main.replaceChildren(
+         h('div', {className: 'middle'}, h('h1', {}, text('title')),
+-          h('p', {}, text('unreadable')), button('reset', openReset)));
++          h('p', {}, text('unreadable')),
++          IS_POPUP ? button('openTab', openTab) : button('reset', openReset)));
+     return;
+   }
+   const password = passwordInput();
+@@ -836,7 +844,7 @@ function renderClosed() {
+   };
+   main.replaceChildren(
+       h('div', {className: 'middle'}, h('h1', {}, text('title')), form,
+-        button('reset', openReset)));
++        IS_POPUP ? null : button('reset', openReset)));
+   password.focus();
+ }
+ 
+@@ -864,7 +872,7 @@ function renderCards() {
+   } else {
+     message.replaceChildren(
+         h('h2', {}, text('empty')), h('p', {}, text('emptyHint')),
+-        button('add', openAdd, 'main'));
++        button('add', IS_POPUP ? openTab : openAdd, 'main'));
+   }
+   tick();
+ }
+@@ -892,8 +900,8 @@ function makeCard(account: Account): Card {
+             account.issuer || account.name),
+           h('div', {className: 'name', title: account.name},
+             account.issuer ? account.name : '')),
+-        button('edit', () => openAccount(account)),
+-        button('remove', () => openRemove(account))),
++        IS_POPUP ? null : button('edit', () => openAccount(account)),
++        IS_POPUP ? null : button('remove', () => openRemove(account))),
+       h('div', {className: 'row'}, code,
+         timed ? seconds :
+                 button(
+@@ -960,6 +968,10 @@ function startOrStop() {
+   if (!document.hidden) {
+     tick();
+     ticker = setInterval(tick, 1000);
++  } else if (IS_POPUP && search.value) {
++    // The next time is for another account.
++    search.value = '';
++    renderCards();
+   }
+ }
+ 
+@@ -991,7 +1003,7 @@ function listen() {
+   });
+   document.addEventListener('paste', event => {
+     const data = event.clipboardData;
+-    if (model.status !== 'open' || !data) {
++    if (IS_POPUP || model.status !== 'open' || !data) {
+       return;
+     }
+     if (data.files.length) {
+@@ -1013,7 +1025,8 @@ function listen() {
+   document.addEventListener('dragover', event => {
+     if (hasFiles(event)) {
+       event.preventDefault();
+-      document.body.classList.toggle('dropping', model.status === 'open');
++      document.body.classList.toggle(
++          'dropping', model.status === 'open' && !IS_POPUP);
+     }
+   });
+   document.addEventListener(
+@@ -1024,7 +1037,7 @@ function listen() {
+       return;
+     }
+     event.preventDefault();
+-    if (model.status === 'open') {
++    if (model.status === 'open' && !IS_POPUP) {
+       const files = [...event.dataTransfer!.files];
+       closeDialogs();
+       run(() => addFromFiles(files));
+@@ -1045,11 +1058,17 @@ async function start(): Promise<void> {
+   lockButton.textContent = text('lock');
+   lockButton.onclick = () => run(() => model.lock());
+   notice.append(
+-      h('span', {}, text('syncPassword')), button('ok', openJoinSync));
++      h('span', {}, text('syncPassword')),
++      button('ok', IS_POPUP ? openTab : openJoinSync));
+   header.hidden = true;
+-  header.append(
+-      h('h1', {}, text('title')), search, button('add', openAdd, 'main'),
+-      lockButton, button('settings', openSettings));
++  if (IS_POPUP) {
++    document.body.classList.add('popup');
++    header.append(search, lockButton, button('openTab', openTab));
++  } else {
++    header.append(
++        h('h1', {}, text('title')), search, button('add', openAdd, 'main'),
++        lockButton, button('settings', openSettings));
++  }
+   document.body.append(header, main, toast);
+   listen();
+   await model.refresh();
+diff --git a/chrome/browser/resources/quickweb_authenticator/i18n.ts b/chrome/browser/resources/quickweb_authenticator/i18n.ts
+index 227d2de2ea..2051d738eb 100644
+--- a/chrome/browser/resources/quickweb_authenticator/i18n.ts
++++ b/chrome/browser/resources/quickweb_authenticator/i18n.ts
+@@ -87,6 +87,7 @@ const en = {
+   resetHint: 'This deletes all accounts saved here on this PC and can’t be undone.',
+   unreadable: 'The accounts saved on this PC can’t be read. They were probably saved by another Windows user.',
+   error: 'Something went wrong.',
++  openTab: 'Open in a tab',
+   openSource: 'Open source',
+ };
+ 
+@@ -174,6 +175,7 @@ const de: Texts = {
+   resetHint: 'Das löscht alle hier auf diesem PC gespeicherten Konten und lässt sich nicht rückgängig machen.',
+   unreadable: 'Die auf diesem PC gespeicherten Konten können nicht gelesen werden. Wahrscheinlich hat sie ein anderer Windows-Benutzer gespeichert.',
+   error: 'Etwas ist schiefgelaufen.',
++  openTab: 'In Tab öffnen',
+   openSource: 'Open Source',
+ };
+ 
+@@ -257,6 +259,7 @@ const fr: Texts = {
+   resetHint: 'Tous les comptes enregistrés ici sur ce PC seront supprimés. Cette action est irréversible.',
+   unreadable: 'Les comptes enregistrés sur ce PC sont illisibles. Ils ont probablement été enregistrés par un autre utilisateur Windows.',
+   error: 'Une erreur s’est produite.',
++  openTab: 'Ouvrir dans un onglet',
+   openSource: 'Open source',
+ };
+ 
+@@ -340,6 +343,7 @@ const es: Texts = {
+   resetHint: 'Esto elimina todas las cuentas guardadas aquí en este PC y no se puede deshacer.',
+   unreadable: 'No se pueden leer las cuentas guardadas en este PC. Probablemente las guardó otro usuario de Windows.',
+   error: 'Algo salió mal.',
++  openTab: 'Abrir en una pestaña',
+   openSource: 'Código abierto',
+ };
+ 
+@@ -423,6 +427,7 @@ const pt: Texts = {
+   resetHint: 'Isto apaga todas as contas guardadas aqui neste PC e não pode ser desfeito.',
+   unreadable: 'Não é possível ler as contas guardadas neste PC. Provavelmente foram guardadas por outro utilizador do Windows.',
+   error: 'Algo deu errado.',
++  openTab: 'Abrir numa guia',
+   openSource: 'Código aberto',
+ };
+ 
+@@ -506,6 +511,7 @@ const it: Texts = {
+   resetHint: 'Elimina tutti gli account salvati qui su questo PC e non può essere annullato.',
+   unreadable: 'Gli account salvati su questo PC non sono leggibili. Probabilmente li ha salvati un altro utente di Windows.',
+   error: 'Qualcosa è andato storto.',
++  openTab: 'Apri in una scheda',
+   openSource: 'Open source',
+ };
+ 
+@@ -589,6 +595,7 @@ const nl: Texts = {
+   resetHint: 'Dit verwijdert alle accounts die hier op deze pc zijn opgeslagen en kan niet ongedaan worden gemaakt.',
+   unreadable: 'De accounts op deze pc kunnen niet worden gelezen. Waarschijnlijk zijn ze door een andere Windows-gebruiker opgeslagen.',
+   error: 'Er ging iets mis.',
++  openTab: 'Openen in tabblad',
+   openSource: 'Open source',
+ };
+ 
+@@ -672,6 +679,7 @@ const pl: Texts = {
+   resetHint: 'Spowoduje to usunięcie wszystkich kont zapisanych tutaj na tym komputerze. Tego nie można cofnąć.',
+   unreadable: 'Nie można odczytać kont zapisanych na tym komputerze. Prawdopodobnie zapisał je inny użytkownik systemu Windows.',
+   error: 'Coś poszło nie tak.',
++  openTab: 'Otwórz w karcie',
+   openSource: 'Otwarte oprogramowanie',
+ };
+ 
+@@ -755,6 +763,7 @@ const ru: Texts = {
+   resetHint: 'Все аккаунты, сохранённые здесь на этом ПК, будут удалены. Отменить это нельзя.',
+   unreadable: 'Не удаётся прочитать аккаунты, сохранённые на этом ПК. Вероятно, их сохранил другой пользователь Windows.',
+   error: 'Что-то пошло не так.',
++  openTab: 'Открыть во вкладке',
+   openSource: 'Открытый исходный код',
+ };
+ 
+@@ -838,6 +847,7 @@ const tr: Texts = {
+   resetHint: 'Bu işlem, bu bilgisayarda burada kayıtlı tüm hesapları siler ve geri alınamaz.',
+   unreadable: 'Bu bilgisayarda kayıtlı hesaplar okunamıyor. Büyük olasılıkla başka bir Windows kullanıcısı kaydetti.',
+   error: 'Bir sorun oluştu.',
++  openTab: 'Sekmede aç',
+   openSource: 'Açık kaynak',
+ };
+ 
+@@ -921,6 +931,7 @@ const ja: Texts = {
+   resetHint: 'この PC に保存されているすべてのアカウントが削除されます。元に戻すことはできません。',
+   unreadable: 'この PC に保存されているアカウントを読み取れません。別の Windows ユーザーが保存した可能性があります。',
+   error: '問題が発生しました。',
++  openTab: 'タブで開く',
+   openSource: 'オープンソース',
+ };
+ 
+@@ -1004,6 +1015,7 @@ const ko: Texts = {
+   resetHint: '이 PC에 저장된 모든 계정이 삭제되며 되돌릴 수 없습니다.',
+   unreadable: '이 PC에 저장된 계정을 읽을 수 없습니다. 다른 Windows 사용자가 저장했을 수 있습니다.',
+   error: '문제가 발생했습니다.',
++  openTab: '탭에서 열기',
+   openSource: '오픈 소스',
+ };
+ 
+@@ -1087,6 +1099,7 @@ const zhCN: Texts = {
+   resetHint: '这会删除此电脑上保存在这里的所有账号，且无法撤销。',
+   unreadable: '无法读取此电脑上保存的账号，可能是由其他 Windows 用户保存的。',
+   error: '出了点问题。',
++  openTab: '在标签页中打开',
+   openSource: '开源',
+ };
+ 
+@@ -1170,6 +1183,7 @@ const zhTW: Texts = {
+   resetHint: '這會刪除此電腦上儲存在這裡的所有帳號，且無法復原。',
+   unreadable: '無法讀取此電腦上儲存的帳號，可能是由其他 Windows 使用者儲存的。',
+   error: '發生問題。',
++  openTab: '在分頁中開啟',
+   openSource: '開放原始碼',
+ };
+ 
+@@ -1253,6 +1267,7 @@ const vi: Texts = {
+   resetHint: 'Thao tác này xóa mọi tài khoản được lưu ở đây trên PC này và không thể hoàn tác.',
+   unreadable: 'Không thể đọc các tài khoản đã lưu trên PC này. Có thể chúng do người dùng Windows khác lưu.',
+   error: 'Đã xảy ra lỗi.',
++  openTab: 'Mở trong thẻ',
+   openSource: 'Mã nguồn mở',
+ };
+ 
+diff --git a/chrome/browser/resources/settings/downloads_page/downloads_page.html.ts b/chrome/browser/resources/settings/downloads_page/downloads_page.html.ts
+index db592aff4d..25d090b06c 100644
+--- a/chrome/browser/resources/settings/downloads_page/downloads_page.html.ts
++++ b/chrome/browser/resources/settings/downloads_page/downloads_page.html.ts
+@@ -35,6 +35,9 @@ export function getHtml(this: SettingsDownloadsPageElement) {
+   <settings-toggle-button class="hr" pref-key="download.prompt_for_download"
+       label="$i18n{promptForDownload}">
+   </settings-toggle-button>
++  <settings-toggle-button class="hr" pref-key="quickweb_file_picker.enabled"
++      label="$i18n{quickwebFilePicker}">
++  </settings-toggle-button>
+   ${this.autoOpenDownloads_ ? html`
+     <div class="cr-row">
+       <div class="flex">$i18n{openFileTypesAutomatically}</div>
+diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/toolbar/app_menu_model.cc
+index 6c14ad2273..7f1b51328b 100644
+--- a/chrome/browser/ui/toolbar/app_menu_model.cc
++++ b/chrome/browser/ui/toolbar/app_menu_model.cc
+@@ -756,12 +756,6 @@ PasswordsAndAutofillSubMenuModel::PasswordsAndAutofillSubMenuModel(
+   SetElementIdentifierAt(GetIndexOfCommandId(IDC_SHOW_PASSWORD_MANAGER).value(),
+                          AppMenuModel::kPasswordManagerMenuItem);
+ 
+-  AddItemWithStringIdAndVectorIcon(this, IDC_SHOW_AUTHENTICATOR,
+-                                   IDS_SHOW_AUTHENTICATOR,
+-                                   features::IsRoundedIconsEnabled()
+-                                       ? vector_icons::kPasskeyIcon
+-                                       : vector_icons::kPasskeyOldIcon);
+-
+   AddItemWithStringIdAndVectorIcon(this, IDC_SHOW_PAYMENT_METHODS,
+                                    IDS_YOUR_SAVED_INFO_PAYMENTS_SUBMENU_OPTION,
+                                    features::IsRoundedIconsEnabled()
+@@ -921,11 +915,6 @@ SaveAndShareSubMenuModel::SaveAndShareSubMenuModel(
+   }
+ }
+ 
+-bool ArePromotionsEnabled() {
+-  PrefService* local_state = g_browser_process->local_state();
+-  return local_state && local_state->GetBoolean(prefs::kPromotionsEnabled);
+-}
+-
+ }  // namespace
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+@@ -1198,6 +1187,10 @@ void ExtensionsMenuModel::Build(BrowserWindowInterface* browser) {
+   SetElementIdentifierAt(
+       GetIndexOfCommandId(IDC_EXTENSIONS_SUBMENU_MANAGE_EXTENSIONS).value(),
+       kManageExtensionsMenuItem);
++  AddItemWithStringIdAndVectorIcon(
++      this, IDC_SHOW_AUTHENTICATOR, IDS_SHOW_AUTHENTICATOR,
++      features::IsRoundedIconsEnabled() ? vector_icons::kPasskeyIcon
++                                        : vector_icons::kPasskeyOldIcon);
+   AddItemWithStringId(IDC_EXTENSIONS_SUBMENU_VISIT_CHROME_WEB_STORE,
+                       IDS_EXTENSIONS_SUBMENU_CHROME_WEBSTORE_ITEM);
+   SetElementIdentifierAt(
+@@ -2318,18 +2311,6 @@ void AppMenuModel::Build() {
+         GetIndexOfCommandId(kSkillsAndExtensionsMenuPlaceholder).value(),
+         BrowserUserEducationInterface::From(browser())->MaybeShowNewBadgeFor(
+             features::kSkillsAndExtensionsAppMenu));
+-  } else if (ArePromotionsEnabled() &&
+-             base::FeatureList::IsEnabled(
+-                 features::kExtensionsCollapseMainMenu) &&
+-             !extensions::ui_util::HasManageableExtensions(
+-                 browser_->GetProfile())) {
+-    AddItemWithStringIdAndVectorIcon(
+-        this, IDC_FIND_EXTENSIONS, IDS_FIND_EXTENSIONS,
+-        features::IsRoundedIconsEnabled()
+-            ? vector_icons::kChromeExtensionIcon
+-            : vector_icons::kExtensionChromeRefreshOldIcon);
+-    SetElementIdentifierAt(GetIndexOfCommandId(IDC_FIND_EXTENSIONS).value(),
+-                           ExtensionsMenuModel::kVisitChromeWebStoreMenuItem);
+   } else {
+     sub_menus_.push_back(std::make_unique<ExtensionsMenuModel>(this, browser_));
+     AddSubMenuWithStringIdAndVectorIcon(
+diff --git a/chrome/browser/ui/views/extensions/BUILD.gn b/chrome/browser/ui/views/extensions/BUILD.gn
+index bd7c40c029..30562e96a3 100644
+--- a/chrome/browser/ui/views/extensions/BUILD.gn
++++ b/chrome/browser/ui/views/extensions/BUILD.gn
+@@ -702,6 +702,13 @@ source_set("extensions_menu_view") {
+     "//ui/color:color_headers",
+     "//ui/gfx/geometry",
+   ]
++
++  if (is_win) {
++    deps += [
++      "//chrome/browser/profiles:profile",
++      "//chrome/browser/ui/views/quickweb_authenticator",
++    ]
++  }
+ }
+ 
+ source_set("extension_action_delegate_desktop") {
+diff --git a/chrome/browser/ui/views/extensions/extensions_menu_view.cc b/chrome/browser/ui/views/extensions/extensions_menu_view.cc
+index 3bbfbd1bdd..bc15dd37cb 100644
+--- a/chrome/browser/ui/views/extensions/extensions_menu_view.cc
++++ b/chrome/browser/ui/views/extensions/extensions_menu_view.cc
+@@ -10,6 +10,7 @@
+ #include "base/check_deref.h"
+ #include "base/feature_list.h"
+ #include "base/i18n/case_conversion.h"
++#include "build/build_config.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/chrome_pages.h"
+ #include "chrome/browser/ui/extensions/extension_action_view_model.h"
+@@ -43,6 +44,11 @@
+ #include "ui/views/view_class_properties.h"
+ #include "ui/views/view_utils.h"
+ 
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.h"
++#endif
++
+ namespace {
+ // If true, allows more than one instance of the ExtensionsMenuView, which may
+ // not be the active instance in g_extensions_dialog.
+@@ -51,6 +57,9 @@ bool g_allow_testing_dialogs = false;
+ ExtensionsMenuView* g_extensions_dialog = nullptr;
+ 
+ constexpr int EXTENSIONS_SETTINGS_ID = 42;
++#if BUILDFLAG(IS_WIN)
++constexpr int AUTHENTICATOR_ID = 43;
++#endif
+ 
+ bool CompareExtensionMenuItemViews(const ExtensionMenuItemView* a,
+                                    const ExtensionMenuItemView* b) {
+@@ -197,6 +206,31 @@ void ExtensionsMenuView::Populate() {
+                             provider->GetDistanceMetric(
+                                 DISTANCE_EXTENSIONS_MENU_BUTTON_ICON_SIZE)));
+ 
++#if BUILDFLAG(IS_WIN)
++  // The built-in authenticator is used like an extension. Guests have none.
++  if (!browser_->GetProfile()->IsGuestSession()) {
++    auto authenticator = CreateBubbleMenuItem(
++        AUTHENTICATOR_ID, l10n_util::GetStringUTF16(IDS_SHOW_AUTHENTICATOR),
++        // This menu closes by itself when the popup gets the focus.
++        base::BindRepeating(
++            [](BrowserWindowInterface* browser, views::BubbleAnchor anchor) {
++              quickweb_authenticator::ShowAuthenticatorPopup(browser, anchor);
++            },
++            browser_, GetAnchor()));
++    authenticator->SetBorder(views::CreateEmptyBorder(footer->GetInsets()));
++    authenticator->SetImageLabelSpacing(footer->GetImageLabelSpacing());
++    authenticator->SetImageModel(
++        views::Button::STATE_NORMAL,
++        ui::ImageModel::FromVectorIcon(
++            features::IsRoundedIconsEnabled() ? vector_icons::kPasskeyIcon
++                                              : vector_icons::kPasskeyOldIcon,
++            ui::kColorIcon,
++            provider->GetDistanceMetric(
++                DISTANCE_EXTENSIONS_MENU_BUTTON_ICON_SIZE)));
++    AddChildView(std::move(authenticator));
++  }
++#endif
++
+   manage_extensions_button_ = footer.get();
+   AddChildView(std::move(footer));
+ 
+diff --git a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
+index 462ab5bd50..9b65ac9d3b 100644
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
+@@ -1177,9 +1177,13 @@ void ExtensionsToolbarDesktop::UpdateContainerVisibility() {
+ 
+ bool ExtensionsToolbarDesktop::ShouldContainerBeVisible() const {
+   // The container (and extensions-menu button) should not be visible if we have
+-  // no extensions.
++  // no extensions. In the main toolbar, the menu also has the authenticator.
+   if (!toolbar_view_model_->HasAnyExtensions()) {
++#if BUILDFLAG(IS_WIN)
++    return display_mode_ == DisplayMode::kNormal;
++#else
+     return false;
++#endif
+   }
+ 
+   // All other display modes are constantly visible.
+diff --git a/chrome/browser/ui/views/quickweb_authenticator/BUILD.gn b/chrome/browser/ui/views/quickweb_authenticator/BUILD.gn
+new file mode 100644
+index 0000000000..7d8cad622a
+--- /dev/null
++++ b/chrome/browser/ui/views/quickweb_authenticator/BUILD.gn
+@@ -0,0 +1,35 @@
++# Copyright 2026 The QuickWeb Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++assert(is_win, "The authenticator is only for Windows")
++
++source_set("quickweb_authenticator") {
++  sources = [
++    "authenticator_popup.cc",
++    "authenticator_popup.h",
++  ]
++
++  public_deps = [
++    "//base",
++    "//ui/views",
++  ]
++
++  deps = [
++    "//chrome/app:generated_resources",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/task_manager",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/prefs",
++    "//chrome/browser/ui/webui:webui_util",
++    "//chrome/common",
++    "//components/input",
++    "//content/public/browser",
++    "//ui/base",
++    "//ui/base/mojom:ui_base_types",
++    "//ui/events",
++    "//ui/gfx/geometry",
++    "//ui/views/controls/webview",
++    "//url",
++  ]
++}
+diff --git a/chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.cc b/chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.cc
+new file mode 100644
+index 0000000000..c7cb7c49f3
+--- /dev/null
++++ b/chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.cc
+@@ -0,0 +1,200 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.h"
++
++#include <memory>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/scoped_observation.h"
++#include "base/supports_user_data.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_observer.h"
++#include "chrome/browser/task_manager/web_contents_tags.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/prefs/prefs_tab_helper.h"
++#include "chrome/browser/ui/webui/webui_embedding_context.h"
++#include "chrome/common/webui_url_constants.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/input/native_web_keyboard_event.h"
++#include "content/public/browser/keyboard_event_processing_result.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/site_instance.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_delegate.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/mojom/dialog_button.mojom.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/rounded_corners_f.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/views/bubble/bubble_border.h"
++#include "ui/views/bubble/bubble_dialog_delegate_view.h"
++#include "ui/views/controls/native/native_view_host.h"
++#include "ui/views/controls/webview/unhandled_keyboard_event_handler.h"
++#include "ui/views/controls/webview/webview.h"
++#include "ui/views/widget/widget.h"
++#include "url/gurl.h"
++
++namespace quickweb_authenticator {
++
++namespace {
++
++constexpr char kUserDataKey[] = "quickweb_authenticator_popup";
++constexpr gfx::Size kSize(360, 440);
++constexpr int kCornerRadius = 12;
++
++// The page locks itself after five minutes without use, so that those who have
++// a password don't have to enter it for every code. Keeping the page longer
++// than that would only take memory.
++constexpr base::TimeDelta kKeepPage = base::Minutes(5);
++
++class AuthenticatorPopup : public base::SupportsUserData::Data,
++                           public content::WebContentsDelegate,
++                           public ProfileObserver {
++ public:
++  explicit AuthenticatorPopup(Profile* profile) : profile_(profile) {
++    profile_observation_.Observe(profile);
++  }
++
++  AuthenticatorPopup(const AuthenticatorPopup&) = delete;
++  AuthenticatorPopup& operator=(const AuthenticatorPopup&) = delete;
++  ~AuthenticatorPopup() override = default;
++
++  static AuthenticatorPopup* Get(Profile* profile) {
++    auto* popup =
++        static_cast<AuthenticatorPopup*>(profile->GetUserData(kUserDataKey));
++    if (!popup) {
++      auto created = std::make_unique<AuthenticatorPopup>(profile);
++      popup = created.get();
++      profile->SetUserData(kUserDataKey, std::move(created));
++    }
++    return popup;
++  }
++
++  void Show(BrowserWindowInterface* browser, views::BubbleAnchor anchor) {
++    Close();
++    forget_timer_.Stop();
++    if (!contents_ || contents_->IsCrashed()) {
++      CreateContents();
++    }
++    // For the button that opens the page in a tab.
++    webui::SetBrowserWindowInterface(contents_.get(), browser);
++
++    auto web_view = std::make_unique<views::WebView>(profile_);
++    web_view->SetWebContents(contents_.get());
++    web_view->SetPreferredSize(kSize);
++    web_view->holder()->SetNativeViewCornerRadii(
++        gfx::RoundedCornersF(kCornerRadius));
++
++    delegate_ = std::make_unique<views::BubbleDialogDelegate>(
++        anchor, views::BubbleBorder::TOP_RIGHT);
++    delegate_->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
++    delegate_->SetAccessibleTitle(
++        l10n_util::GetStringUTF16(IDS_SHOW_AUTHENTICATOR));
++    delegate_->set_margins(gfx::Insets());
++    delegate_->set_corner_radius(kCornerRadius);
++    delegate_->SetInitiallyFocusedView(web_view.get());
++    delegate_->SetContentsView(std::move(web_view));
++    // Unretained: `this` owns the widget.
++    widget_ = views::BubbleDialogDelegate::CreateBubble(
++        delegate_.get(),
++        base::BindOnce(&AuthenticatorPopup::OnClosed, base::Unretained(this)));
++    widget_->Show();
++    contents_->Focus();
++  }
++
++  // content::WebContentsDelegate:
++  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
++      content::WebContents* source,
++      const input::NativeWebKeyboardEvent& event) override {
++    if (widget_ && event.GetType() == blink::WebInputEvent::Type::kRawKeyDown &&
++        event.windows_key_code == ui::VKEY_ESCAPE) {
++      widget_->CloseWithReason(views::Widget::ClosedReason::kEscKeyPressed);
++      return content::KeyboardEventProcessingResult::HANDLED;
++    }
++    return content::KeyboardEventProcessingResult::NOT_HANDLED;
++  }
++
++  bool HandleKeyboardEvent(
++      content::WebContents* source,
++      const input::NativeWebKeyboardEvent& event) override {
++    return widget_ && keyboard_handler_.HandleKeyboardEvent(
++                          event, widget_->GetFocusManager());
++  }
++
++  // ProfileObserver:
++  void OnProfileWillBeDestroyed(Profile* profile) override {
++    Close();
++    forget_timer_.Stop();
++    contents_.reset();
++    profile_observation_.Reset();
++  }
++
++ private:
++  void CreateContents() {
++    const GURL url(GURL(chrome::kChromeUIAuthenticatorURL).Resolve("#popup"));
++    contents_ = content::WebContents::Create(content::WebContents::CreateParams(
++        profile_, content::SiteInstance::CreateForURL(profile_, url)));
++    contents_->SetDelegate(this);
++    PrefsTabHelper::CreateForWebContents(contents_.get());
++    task_manager::WebContentsTags::CreateForToolContents(
++        contents_.get(), IDS_SHOW_AUTHENTICATOR);
++    contents_->GetController().LoadURL(url, content::Referrer(),
++                                       ui::PAGE_TRANSITION_AUTO_TOPLEVEL,
++                                       std::string());
++  }
++
++  // Called by the widget, which therefore can't go yet.
++  void OnClosed(views::Widget::ClosedReason) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&AuthenticatorPopup::Close,
++                                  close_factory_.GetWeakPtr()));
++  }
++
++  void Close() {
++    if (!widget_) {
++      return;
++    }
++    // Loses the focus when it goes, and calls OnClosed() for that.
++    widget_.reset();
++    // That mustn't close the next popup.
++    close_factory_.InvalidateWeakPtrs();
++    delegate_.reset();
++    webui::SetBrowserWindowInterface(contents_.get(), nullptr);
++    contents_->WasHidden();
++    forget_timer_.Start(
++        FROM_HERE, kKeepPage,
++        base::BindOnce(
++            [](std::unique_ptr<content::WebContents>* contents) {
++              contents->reset();
++            },
++            base::Unretained(&contents_)));
++  }
++
++  const raw_ptr<Profile> profile_;
++  std::unique_ptr<content::WebContents> contents_;
++  std::unique_ptr<views::BubbleDialogDelegate> delegate_;
++  std::unique_ptr<views::Widget> widget_;
++  views::UnhandledKeyboardEventHandler keyboard_handler_;
++  base::OneShotTimer forget_timer_;
++  base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
++  base::WeakPtrFactory<AuthenticatorPopup> close_factory_{this};
++};
++
++}  // namespace
++
++void ShowAuthenticatorPopup(BrowserWindowInterface* browser,
++                            views::BubbleAnchor anchor) {
++  AuthenticatorPopup::Get(browser->GetProfile()->GetOriginalProfile())
++      ->Show(browser, anchor);
++}
++
++}  // namespace quickweb_authenticator
+diff --git a/chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.h b/chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.h
+new file mode 100644
+index 0000000000..42ee2fbb36
+--- /dev/null
++++ b/chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.h
+@@ -0,0 +1,21 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_QUICKWEB_AUTHENTICATOR_AUTHENTICATOR_POPUP_H_
++#define CHROME_BROWSER_UI_VIEWS_QUICKWEB_AUTHENTICATOR_AUTHENTICATOR_POPUP_H_
++
++#include "ui/views/bubble/bubble_anchor.h"
++
++class BrowserWindowInterface;
++
++namespace quickweb_authenticator {
++
++// Shows the codes in a small panel, like the one of an extension, so that the
++// page that asks for a code stays in view.
++void ShowAuthenticatorPopup(BrowserWindowInterface* browser,
++                            views::BubbleAnchor anchor);
++
++}  // namespace quickweb_authenticator
++
++#endif  // CHROME_BROWSER_UI_VIEWS_QUICKWEB_AUTHENTICATOR_AUTHENTICATOR_POPUP_H_
+diff --git a/chrome/browser/ui/webui/quickweb_authenticator/BUILD.gn b/chrome/browser/ui/webui/quickweb_authenticator/BUILD.gn
+index f3b0ea3914..d58eb2f47c 100644
+--- a/chrome/browser/ui/webui/quickweb_authenticator/BUILD.gn
++++ b/chrome/browser/ui/webui/quickweb_authenticator/BUILD.gn
+@@ -27,6 +27,8 @@ source_set("quickweb_authenticator") {
+     "//chrome/browser/quickweb_authenticator:prefs",
+     "//chrome/browser/resources/quickweb_authenticator:resources",
+     "//chrome/browser/sync",
++    "//chrome/browser/ui:singleton_tabs",
++    "//chrome/browser/ui/webui:webui_util",
+     "//chrome/common",
+     "//components/content_settings/core/common",
+     "//components/os_crypt/async/browser",
+diff --git a/chrome/browser/ui/webui/quickweb_authenticator/authenticator_handler.cc b/chrome/browser/ui/webui/quickweb_authenticator/authenticator_handler.cc
+index 39d9e7d7d9..0eb076155c 100644
+--- a/chrome/browser/ui/webui/quickweb_authenticator/authenticator_handler.cc
++++ b/chrome/browser/ui/webui/quickweb_authenticator/authenticator_handler.cc
+@@ -25,6 +25,9 @@
+ #include "chrome/browser/quickweb_authenticator/authenticator_prefs.h"
+ #include "chrome/browser/quickweb_authenticator/cloud_folders.h"
+ #include "chrome/browser/sync/sync_service_factory.h"
++#include "chrome/browser/ui/singleton_tabs.h"
++#include "chrome/browser/ui/webui/webui_embedding_context.h"
++#include "chrome/common/webui_url_constants.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/os_crypt/async/browser/os_crypt_async.h"
+ #include "components/os_crypt/async/common/encryptor.h"
+@@ -32,6 +35,7 @@
+ #include "components/sync/base/data_type.h"
+ #include "content/public/browser/web_ui.h"
+ #include "ui/base/l10n/l10n_util.h"
++#include "url/gurl.h"
+ 
+ namespace quickweb_authenticator {
+ 
+@@ -93,6 +97,7 @@ void AuthenticatorHandler::RegisterMessages() {
+   add("saveBackup", &AuthenticatorHandler::HandleSaveBackup);
+   add("loadBackup", &AuthenticatorHandler::HandleLoadBackup);
+   add("takePicture", &AuthenticatorHandler::HandleTakePicture);
++  add("openTab", &AuthenticatorHandler::HandleOpenTab);
+ }
+ 
+ void AuthenticatorHandler::OnJavascriptAllowed() {
+@@ -143,6 +148,16 @@ void AuthenticatorHandler::HandleGetState(const base::ListValue& args) {
+                      weak_factory_.GetWeakPtr(), args[0].GetString()));
+ }
+ 
++void AuthenticatorHandler::HandleOpenTab(const base::ListValue& args) {
++  AllowJavascript();
++  // Only the popup asks for this, and it closes when the tab gets the focus.
++  Resolve(args[0].GetString(), base::Value());
++  if (BrowserWindowInterface* browser =
++          webui::GetBrowserWindowInterface(web_ui()->GetWebContents())) {
++    ShowSingletonTab(browser, GURL(chrome::kChromeUIAuthenticatorURL));
++  }
++}
++
+ void AuthenticatorHandler::OnPlacesFound(const std::string& callback_id,
+                                          base::DictValue places) {
+   g_browser_process->os_crypt_async()->GetInstance(
+diff --git a/chrome/browser/ui/webui/quickweb_authenticator/authenticator_handler.h b/chrome/browser/ui/webui/quickweb_authenticator/authenticator_handler.h
+index 9b946c9770..2a3cf82275 100644
+--- a/chrome/browser/ui/webui/quickweb_authenticator/authenticator_handler.h
++++ b/chrome/browser/ui/webui/quickweb_authenticator/authenticator_handler.h
+@@ -54,6 +54,7 @@ class AuthenticatorHandler : public content::WebUIMessageHandler,
+   void HandleSaveBackup(const base::ListValue& args);
+   void HandleLoadBackup(const base::ListValue& args);
+   void HandleTakePicture(const base::ListValue& args);
++  void HandleOpenTab(const base::ListValue& args);
+ 
+   void OnPlacesFound(const std::string& callback_id, base::DictValue places);
+   void GetStateWithEncryptor(
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index 85f1aa6f88..ccb58228cf 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -835,6 +835,7 @@ void AddDownloadsStrings(content::WebUIDataSource* html_source) {
+       {"downloadLocation", IDS_SETTINGS_DOWNLOAD_LOCATION},
+       {"changeDownloadLocation", IDS_SETTINGS_CHANGE_DOWNLOAD_LOCATION},
+       {"promptForDownload", IDS_SETTINGS_PROMPT_FOR_DOWNLOAD},
++      {"quickwebFilePicker", IDS_SETTINGS_QUICKWEB_FILE_PICKER},
+       {"openFileTypesAutomatically",
+        IDS_SETTINGS_OPEN_FILE_TYPES_AUTOMATICALLY},
+       {"showDownloadsWhenFinished", IDS_SETTINGS_DOWNLOADS_SHOW_WHEN_FINISHED},
+-- 
+2.52.0.windows.1
+

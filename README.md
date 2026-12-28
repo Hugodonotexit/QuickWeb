@@ -26,7 +26,8 @@ You can also update by running a newer installer: it stays in the same folder, k
 - **Tab islands.** A page and the tabs opened from its links are grouped automatically.
 - **PDF tools.** Highlight, comment, draw and sign, and reorder, delete or merge pages.
 - **Sync without an account.** One code shares your bookmarks, passwords, settings, extensions and open tabs, encrypted before they are sent. Nobody can recover a lost code.
-- **Built-in authenticator.** Shows the codes for two-step verification. Scan QR codes, from a web page too, or bring your accounts over from Google Authenticator.
+- **Quick uploads.** When a website asks for a file, your copied picture and recent downloads are offered first.
+- **Built-in authenticator.** Shows the codes for two-step verification, from the puzzle button in the toolbar. Scan QR codes, from a web page too, or bring your accounts over from Google Authenticator.
 - **Extension store.** A small selection of open-source extensions at [quickweb.zetalon.com/store](https://quickweb.zetalon.com/store/). The Chrome Web Store works too.
 - **Import from Chrome, Edge and Opera.** Copies your bookmarks and history.
 - **No Google services in the browser.** Google sign-in, Gemini and Lens are gone. Google's websites work as before.

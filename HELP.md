@@ -67,7 +67,7 @@ Passwords are stored encrypted on your computer, and in your sync data if you us
 A passkey signs you in with your fingerprint, face or PIN through Windows Hello or a phone. Windows keeps the passkeys of this computer: Windows Settings > Accounts > Passkeys.
 
 ### Authenticator
-Shows the codes that websites ask for when two-step verification is on. Open it from the menu > Passwords and autofill > Authenticator, or go to `chrome://authenticator`.
+Shows the codes that websites ask for when two-step verification is on. Click the puzzle button beside the address bar > **Authenticator**, then click a code to copy it, and paste it wherever the website wants it. **Open in a tab** shows the full page, where you add and change accounts. It is also in the menu > Extensions, and at `chrome://authenticator`.
 
 - **Add an account:** if a web page shows the QR code, right-click the page and choose **Scan QR code for Authenticator**. You can also use the camera, or choose, drop or paste a picture, or type in the setup key.
 - **Move from Google Authenticator:** on your phone, open its menu > Transfer accounts > Export accounts, and scan the codes it shows.
@@ -79,6 +79,9 @@ Shows the codes that websites ask for when two-step verification is on. Open it 
 Keep the recovery codes that websites give you somewhere else, in case you lose this PC.
 
 ## Other parts
+
+### Uploading files
+When a website asks for a file, QuickWeb first offers the picture you copied last, then your recent downloads from new to old. Only files of the kind the website accepts are shown. Click one to upload it, or tick several if the website takes more than one. **Open File Explorer** at the end opens the usual window. Nothing is sent to the website until you choose a file. To always go straight to File Explorer, turn off "Offer copied pictures and recent downloads when you upload" in Settings > Downloads.
 
 ### Extensions
 QuickWeb has a small store of its own at [quickweb.zetalon.com/store](https://quickweb.zetalon.com/store/), with open-source extensions. Open one and press **Add to QuickWeb**; QuickWeb shows what it may do before it is added. The same button removes it again. You can also install any other extension from the Chrome Web Store. Extensions from other places can only be loaded with the developer mode on the Extensions page.
