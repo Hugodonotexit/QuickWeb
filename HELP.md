@@ -80,6 +80,14 @@ Keep the recovery codes that websites give you somewhere else, in case you lose 
 
 ## Other parts
 
+### Download connections
+QuickWeb downloads several parts of a file at the same time, each over its own connection. You can change how many in Settings > Downloads:
+
+- **Connections per file:** 1 to 32, normally 6. More helps when a website limits the speed of each connection. Some websites refuse too many, so go back to a lower number if downloads fail. Files from the same website share this number.
+- **Connections for all downloads together:** 4 to 64, normally 32. Choose fewer if downloads slow down everything else. Every file always gets at least one, even if that is more than the limit.
+
+A change also applies to downloads that are running. Websites that can't send parts of a file always use one connection.
+
 ### Uploading files
 When a website asks for a file, QuickWeb first offers the picture you copied last, then your recent downloads from new to old. Only files of the kind the website accepts are shown. Click one to upload it, or tick several if the website takes more than one. **Open File Explorer** at the end opens the usual window. Nothing is sent to the website until you choose a file. To always go straight to File Explorer, turn off "Offer copied pictures and recent downloads when you upload" in Settings > Downloads.
 

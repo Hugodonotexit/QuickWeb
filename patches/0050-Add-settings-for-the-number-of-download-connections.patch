@@ -1,0 +1,1293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 04:12:48 +1030
+Subject: [PATCH] Add settings for the number of download connections
+
+Settings > Downloads has a limit for one file (1 to 32, default 6) and one
+for all downloads together (4 to 64, default 32). Files from the same server
+share the limit for one file, and every download gets at least one
+connection. Free connections go to the download with the fewest. Changes
+apply to running downloads.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/settings_strings.grdp              |  12 ++
+ chrome/browser/BUILD.gn                       |   1 +
+ .../chrome_download_manager_delegate.cc       |  11 ++
+ .../chrome_download_manager_delegate.h        |   6 +
+ .../api/settings_private/prefs_util.cc        |   5 +
+ chrome/browser/prefs/BUILD.gn                 |   1 +
+ chrome/browser/prefs/browser_prefs.cc         |   2 +
+ chrome/browser/quickweb_downloads/BUILD.gn    |  19 +++
+ .../download_connection_prefs.cc              |  47 +++++++
+ .../download_connection_prefs.h               |  30 +++++
+ .../downloads_page/downloads_page.html.ts     |  28 ++++
+ .../settings/downloads_page/downloads_page.ts |  13 ++
+ .../settings_localized_strings_provider.cc    |   8 ++
+ components/download/internal/common/BUILD.gn  |   3 +
+ .../common/download_connection_limiter.cc     |  75 +++++++++++
+ .../common/download_connection_limiter.h      |  76 +++++++++++
+ .../download_connection_limiter_unittest.cc   | 120 ++++++++++++++++++
+ .../internal/common/download_item_impl.cc     |   4 +
+ .../internal/common/download_job_impl.cc      |  36 +++++-
+ .../internal/common/download_job_impl.h       |  14 +-
+ .../internal/common/parallel_download_job.cc  |  90 ++++++++++---
+ .../internal/common/parallel_download_job.h   |  24 +++-
+ .../common/parallel_download_job_unittest.cc  |  53 ++++++++
+ .../common/parallel_download_utils.cc         |   8 +-
+ components/download/public/common/BUILD.gn    |   1 +
+ .../common/download_connection_limits.h       |  28 ++++
+ .../client_socket_pool_base_unittest.cc       |  16 +++
+ net/socket/transport_client_socket_pool.h     |  12 +-
+ 28 files changed, 709 insertions(+), 34 deletions(-)
+ create mode 100644 chrome/browser/quickweb_downloads/BUILD.gn
+ create mode 100644 chrome/browser/quickweb_downloads/download_connection_prefs.cc
+ create mode 100644 chrome/browser/quickweb_downloads/download_connection_prefs.h
+ create mode 100644 components/download/internal/common/download_connection_limiter.cc
+ create mode 100644 components/download/internal/common/download_connection_limiter.h
+ create mode 100644 components/download/internal/common/download_connection_limiter_unittest.cc
+ create mode 100644 components/download/public/common/download_connection_limits.h
+
+diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
+index 16b4e56089..7790041642 100644
+--- a/chrome/app/settings_strings.grdp
++++ b/chrome/app/settings_strings.grdp
+@@ -1121,6 +1121,18 @@
+     <message name="IDS_SETTINGS_QUICKWEB_FILE_PICKER" desc="Label for the switch which turns on a panel with the copied picture and recent downloads for uploads.">
+       Offer copied pictures and recent downloads when you upload
+     </message>
++    <message name="IDS_SETTINGS_QUICKWEB_CONNECTIONS_PER_FILE" desc="Label for the menu with how many connections a download may use at the same time.">
++      Connections per file
++    </message>
++    <message name="IDS_SETTINGS_QUICKWEB_CONNECTIONS_PER_FILE_DESCRIPTION" desc="Description of the menu with how many connections a download may use at the same time.">
++      More can be faster, but some websites refuse too many. Files from the same website share them.
++    </message>
++    <message name="IDS_SETTINGS_QUICKWEB_CONNECTIONS_IN_TOTAL" desc="Label for the menu with how many connections all downloads together may use at the same time.">
++      Connections for all downloads together
++    </message>
++    <message name="IDS_SETTINGS_QUICKWEB_CONNECTIONS_IN_TOTAL_DESCRIPTION" desc="Description of the menu with how many connections all downloads together may use at the same time.">
++      Every file gets at least one
++    </message>
+     <message name="IDS_SETTINGS_OPEN_FILE_TYPES_AUTOMATICALLY" desc="The information label for the 'Clear auto-opening settings' button">
+       Open certain file types automatically after downloading
+     </message>
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 4f4f24492b..f55d55c518 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1737,6 +1737,7 @@ source_set("core") {
+       "//chrome/browser/platform_experience:prefs",
+       "//chrome/browser/quickweb_authenticator",
+       "//chrome/browser/quickweb_authenticator:prefs",
++      "//chrome/browser/quickweb_downloads:prefs",
+       "//chrome/browser/quickweb_file_picker",
+       "//chrome/browser/quickweb_file_picker:prefs",
+       "//chrome/browser/quickweb_site_warnings",
+diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
+index d652fd1930..2c6a36fd0f 100644
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -171,6 +171,10 @@
+ #endif
+ #endif
+ 
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/quickweb_downloads/download_connection_prefs.h"
++#endif
++
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+ #include "chrome/browser/safe_browsing/download_protection/download_protection_util.h"
+ #include "chrome/browser/safe_browsing/safe_browsing_service.h"
+@@ -720,6 +724,10 @@ ChromeDownloadManagerDelegate::ChromeDownloadManagerDelegate(Profile* profile)
+       download_message_bridge_(std::make_unique<DownloadMessageBridge>()),
+ #endif
+       download_prefs_(std::make_unique<DownloadPrefs>(profile)) {
++#if BUILDFLAG(IS_WIN)
++  quickweb_downloads::ApplyConnectionLimits(g_browser_process->local_state(),
++                                            connection_limits_);
++#endif
+ }
+ 
+ ChromeDownloadManagerDelegate::~ChromeDownloadManagerDelegate() {
+@@ -795,6 +803,9 @@ void ChromeDownloadManagerDelegate::SetDownloadMessageBridgeForTesting(
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+ void ChromeDownloadManagerDelegate::Shutdown() {
++#if BUILDFLAG(IS_WIN)
++  connection_limits_.Reset();
++#endif
+   download_prefs_.reset();
+   weak_ptr_factory_.InvalidateWeakPtrs();
+   if (download_manager_) {
+diff --git a/chrome/browser/download/chrome_download_manager_delegate.h b/chrome/browser/download/chrome_download_manager_delegate.h
+index 99d78c875a..d8145f2c52 100644
+--- a/chrome/browser/download/chrome_download_manager_delegate.h
++++ b/chrome/browser/download/chrome_download_manager_delegate.h
+@@ -28,6 +28,7 @@
+ #include "components/download/public/common/download_path_reservation_tracker.h"
+ #include "components/download/public/common/download_target_info.h"
+ #include "components/enterprise/buildflags/buildflags.h"
++#include "components/prefs/pref_change_registrar.h"
+ #include "components/safe_browsing/buildflags.h"
+ #include "components/safe_browsing/content/common/file_type_policies/proto/download_file_types.pb.h"
+ #include "content/public/browser/download_manager.h"
+@@ -471,6 +472,11 @@ class ChromeDownloadManagerDelegate
+   // Whether a file picker dialog is showing.
+   bool is_file_picker_showing_ = false;
+ 
++#if BUILDFLAG(IS_WIN)
++  // Watches the settings for the number of connections.
++  PrefChangeRegistrar connection_limits_;
++#endif
++
+   base::WeakPtrFactory<ChromeDownloadManagerDelegate> weak_ptr_factory_{this};
+ };
+ 
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index 2f9e0bce07..5e30e88314 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -84,6 +84,7 @@
+ #include "extensions/common/extension.h"
+ 
+ #if BUILDFLAG(IS_WIN)
++#include "chrome/browser/quickweb_downloads/download_connection_prefs.h"
+ #include "chrome/browser/quickweb_file_picker/file_picker_prefs.h"
+ #include "chrome/browser/quickweb_site_warnings/site_warnings_prefs.h"
+ #include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
+@@ -1246,6 +1247,10 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   (*s_allowlist)[::prefs::kHardwareAccelerationModeEnabled] =
+       settings_api::PrefType::kBoolean;
+ #if BUILDFLAG(IS_WIN)
++  (*s_allowlist)[quickweb_downloads::kConnectionsPerFile] =
++      settings_api::PrefType::kNumber;
++  (*s_allowlist)[quickweb_downloads::kConnectionsInTotal] =
++      settings_api::PrefType::kNumber;
+   (*s_allowlist)[quickweb_file_picker::kEnabled] =
+       settings_api::PrefType::kBoolean;
+   (*s_allowlist)[quickweb_site_warnings::kEnabled] =
+diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
+index 85cf9b77f0..056390aaf8 100644
+--- a/chrome/browser/prefs/BUILD.gn
++++ b/chrome/browser/prefs/BUILD.gn
+@@ -367,6 +367,7 @@ source_set("impl") {
+       "//chrome/browser:font_prewarmer_tab_helper",
+       "//chrome/browser/os_crypt",
+       "//chrome/browser/quickweb_authenticator:prefs",
++      "//chrome/browser/quickweb_downloads:prefs",
+       "//chrome/browser/quickweb_file_picker:prefs",
+       "//chrome/browser/quickweb_site_warnings:prefs",
+       "//chrome/browser/quickweb_store:prefs",
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index cd06f57522..573c317f8b 100644
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -529,6 +529,7 @@
+ #include "chrome/browser/media/media_foundation_service_monitor.h"
+ #include "chrome/browser/os_crypt/app_bound_encryption_provider_win.h"
+ #include "chrome/browser/quickweb_authenticator/authenticator_prefs.h"
++#include "chrome/browser/quickweb_downloads/download_connection_prefs.h"
+ #include "chrome/browser/quickweb_file_picker/file_picker_prefs.h"
+ #include "chrome/browser/quickweb_site_warnings/site_warnings_prefs.h"
+ #include "chrome/browser/quickweb_store/store_prefs.h"
+@@ -2035,6 +2036,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+   webnn::RegisterLocalPrefs(registry);
+   registry->RegisterStringPref(prefs::kPreviousIsolationState, std::string());
+   registry->RegisterBooleanPref(prefs::kForegroundLaunchOnLogin, false);
++  quickweb_downloads::RegisterLocalStatePrefs(registry);
+   quickweb_site_warnings::RegisterLocalStatePrefs(registry);
+   quickweb_store::RegisterLocalStatePrefs(registry);
+   quickweb_update::RegisterLocalStatePrefs(registry);
+diff --git a/chrome/browser/quickweb_downloads/BUILD.gn b/chrome/browser/quickweb_downloads/BUILD.gn
+new file mode 100644
+index 0000000000..fc311a6889
+--- /dev/null
++++ b/chrome/browser/quickweb_downloads/BUILD.gn
+@@ -0,0 +1,19 @@
++# Copyright 2026 The QuickWeb Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++assert(is_win, "QuickWeb is only for Windows")
++
++source_set("prefs") {
++  sources = [
++    "download_connection_prefs.cc",
++    "download_connection_prefs.h",
++  ]
++
++  deps = [
++    "//base",
++    "//components/download/public/common:public",
++  ]
++
++  public_deps = [ "//components/prefs" ]
++}
+diff --git a/chrome/browser/quickweb_downloads/download_connection_prefs.cc b/chrome/browser/quickweb_downloads/download_connection_prefs.cc
+new file mode 100644
+index 0000000000..f5b8e68b9a
+--- /dev/null
++++ b/chrome/browser/quickweb_downloads/download_connection_prefs.cc
+@@ -0,0 +1,47 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_downloads/download_connection_prefs.h"
++
++#include "base/functional/bind.h"
++#include "components/download/public/common/download_connection_limits.h"
++#include "components/prefs/pref_change_registrar.h"
++#include "components/prefs/pref_registry_simple.h"
++#include "components/prefs/pref_service.h"
++
++namespace quickweb_downloads {
++
++namespace {
++
++void SetLimits(PrefService* local_state) {
++  download::SetDownloadConnectionLimits(
++      local_state->GetInteger(kConnectionsPerFile),
++      local_state->GetInteger(kConnectionsInTotal));
++}
++
++}  // namespace
++
++void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
++  registry->RegisterIntegerPref(kConnectionsPerFile,
++                                download::kDefaultConnectionsPerFile);
++  registry->RegisterIntegerPref(kConnectionsInTotal,
++                                download::kDefaultConnectionsInTotal);
++}
++
++void ApplyConnectionLimits(PrefService* local_state,
++                           PrefChangeRegistrar& registrar) {
++  // Some unit tests have no local state, or one without these settings.
++  if (!local_state || !local_state->FindPreference(kConnectionsPerFile)) {
++    return;
++  }
++  registrar.Init(local_state);
++  // The registrar must not outlive the local state, so neither do these.
++  const auto set_limits =
++      base::BindRepeating(&SetLimits, base::Unretained(local_state));
++  registrar.Add(kConnectionsPerFile, set_limits);
++  registrar.Add(kConnectionsInTotal, set_limits);
++  set_limits.Run();
++}
++
++}  // namespace quickweb_downloads
+diff --git a/chrome/browser/quickweb_downloads/download_connection_prefs.h b/chrome/browser/quickweb_downloads/download_connection_prefs.h
+new file mode 100644
+index 0000000000..97940600b5
+--- /dev/null
++++ b/chrome/browser/quickweb_downloads/download_connection_prefs.h
+@@ -0,0 +1,30 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_DOWNLOADS_DOWNLOAD_CONNECTION_PREFS_H_
++#define CHROME_BROWSER_QUICKWEB_DOWNLOADS_DOWNLOAD_CONNECTION_PREFS_H_
++
++class PrefChangeRegistrar;
++class PrefRegistrySimple;
++class PrefService;
++
++namespace quickweb_downloads {
++
++// How many connections one file, and all downloads together, may use. In the
++// local state, because the best numbers depend on the internet connection of
++// this PC.
++inline constexpr char kConnectionsPerFile[] =
++    "quickweb_downloads.connections_per_file";
++inline constexpr char kConnectionsInTotal[] =
++    "quickweb_downloads.connections_total";
++
++void RegisterLocalStatePrefs(PrefRegistrySimple* registry);
++
++// Makes downloads follow the settings for as long as `registrar` exists.
++void ApplyConnectionLimits(PrefService* local_state,
++                           PrefChangeRegistrar& registrar);
++
++}  // namespace quickweb_downloads
++
++#endif  // CHROME_BROWSER_QUICKWEB_DOWNLOADS_DOWNLOAD_CONNECTION_PREFS_H_
+diff --git a/chrome/browser/resources/settings/downloads_page/downloads_page.html.ts b/chrome/browser/resources/settings/downloads_page/downloads_page.html.ts
+index 25d090b06c..50a4bfb5a1 100644
+--- a/chrome/browser/resources/settings/downloads_page/downloads_page.html.ts
++++ b/chrome/browser/resources/settings/downloads_page/downloads_page.html.ts
+@@ -38,6 +38,34 @@ export function getHtml(this: SettingsDownloadsPageElement) {
+   <settings-toggle-button class="hr" pref-key="quickweb_file_picker.enabled"
+       label="$i18n{quickwebFilePicker}">
+   </settings-toggle-button>
++  <div class="cr-row">
++    <div class="flex cr-padded-text" aria-hidden="true">
++      <div>$i18n{quickwebConnectionsPerFile}</div>
++      <div class="cr-secondary-text">
++        $i18n{quickwebConnectionsPerFileDescription}
++      </div>
++    </div>
++    <settings-dropdown-menu id="connectionsPerFile"
++        label="$i18n{quickwebConnectionsPerFile}"
++        sub-label="$i18n{quickwebConnectionsPerFileDescription}"
++        pref-key="quickweb_downloads.connections_per_file"
++        .menuOptions="${this.connectionsPerFileOptions_}">
++    </settings-dropdown-menu>
++  </div>
++  <div class="cr-row">
++    <div class="flex cr-padded-text" aria-hidden="true">
++      <div>$i18n{quickwebConnectionsInTotal}</div>
++      <div class="cr-secondary-text">
++        $i18n{quickwebConnectionsInTotalDescription}
++      </div>
++    </div>
++    <settings-dropdown-menu id="connectionsInTotal"
++        label="$i18n{quickwebConnectionsInTotal}"
++        sub-label="$i18n{quickwebConnectionsInTotalDescription}"
++        pref-key="quickweb_downloads.connections_total"
++        .menuOptions="${this.connectionsInTotalOptions_}">
++    </settings-dropdown-menu>
++  </div>
+   ${this.autoOpenDownloads_ ? html`
+     <div class="cr-row">
+       <div class="flex">$i18n{openFileTypesAutomatically}</div>
+diff --git a/chrome/browser/resources/settings/downloads_page/downloads_page.ts b/chrome/browser/resources/settings/downloads_page/downloads_page.ts
+index 9b3632016d..4bfaab403b 100644
+--- a/chrome/browser/resources/settings/downloads_page/downloads_page.ts
++++ b/chrome/browser/resources/settings/downloads_page/downloads_page.ts
+@@ -9,12 +9,14 @@
+  */
+ import 'chrome://resources/cr_elements/cr_button/cr_button.js';
+ import '../controls/controlled_button.js';
++import '../controls/settings_dropdown_menu.js';
+ import '../controls/settings_toggle_button.js';
+ import '../settings_page/settings_section.js';
+ 
+ import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
+ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ 
++import type {DropdownMenuOptionList} from '../controls/settings_dropdown_menu.js';
+ import {loadTimeData} from '../i18n_setup.js';
+ import {getSearchManager} from '../search_settings.js';
+ import {PrefServiceObserverMixinLit} from '../settings.js';
+@@ -25,6 +27,10 @@ import {DownloadsBrowserProxyImpl} from './downloads_browser_proxy.js';
+ import {getCss} from './downloads_page.css.js';
+ import {getHtml} from './downloads_page.html.js';
+ 
++function toOptions(values: number[]): DropdownMenuOptionList {
++  return values.map(value => ({value, name: value.toString()}));
++}
++
+ const SettingsDownloadsPageElementBase =
+     PrefServiceObserverMixinLit(WebUiListenerMixinLit(CrLitElement));
+ 
+@@ -78,6 +84,13 @@ export class SettingsDownloadsPageElement extends
+   protected accessor downloadBubblePartialViewControlledByPref_: boolean =
+       loadTimeData.getBoolean('downloadBubblePartialViewControlledByPref');
+ 
++  // At most kMaxConnectionsPerFile and kMaxConnectionsInTotal in
++  // download_connection_limits.h.
++  protected readonly connectionsPerFileOptions_: DropdownMenuOptionList =
++      toOptions([1, 2, 3, 4, 6, 8, 12, 16, 24, 32]);
++  protected readonly connectionsInTotalOptions_: DropdownMenuOptionList =
++      toOptions([4, 8, 12, 16, 24, 32, 48, 64]);
++
+   private browserProxy_: DownloadsBrowserProxy =
+       DownloadsBrowserProxyImpl.getInstance();
+ 
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index ccb58228cf..c00cf9f49e 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -836,6 +836,14 @@ void AddDownloadsStrings(content::WebUIDataSource* html_source) {
+       {"changeDownloadLocation", IDS_SETTINGS_CHANGE_DOWNLOAD_LOCATION},
+       {"promptForDownload", IDS_SETTINGS_PROMPT_FOR_DOWNLOAD},
+       {"quickwebFilePicker", IDS_SETTINGS_QUICKWEB_FILE_PICKER},
++      {"quickwebConnectionsPerFile",
++       IDS_SETTINGS_QUICKWEB_CONNECTIONS_PER_FILE},
++      {"quickwebConnectionsPerFileDescription",
++       IDS_SETTINGS_QUICKWEB_CONNECTIONS_PER_FILE_DESCRIPTION},
++      {"quickwebConnectionsInTotal",
++       IDS_SETTINGS_QUICKWEB_CONNECTIONS_IN_TOTAL},
++      {"quickwebConnectionsInTotalDescription",
++       IDS_SETTINGS_QUICKWEB_CONNECTIONS_IN_TOTAL_DESCRIPTION},
+       {"openFileTypesAutomatically",
+        IDS_SETTINGS_OPEN_FILE_TYPES_AUTOMATICALLY},
+       {"showDownloadsWhenFinished", IDS_SETTINGS_DOWNLOADS_SHOW_WHEN_FINISHED},
+diff --git a/components/download/internal/common/BUILD.gn b/components/download/internal/common/BUILD.gn
+index 7bc2dbbb3d..19794ca90d 100644
+--- a/components/download/internal/common/BUILD.gn
++++ b/components/download/internal/common/BUILD.gn
+@@ -25,6 +25,8 @@ source_set("internal") {
+   sources = [
+     "all_download_event_notifier.cc",
+     "base_file.cc",
++    "download_connection_limiter.cc",
++    "download_connection_limiter.h",
+     "download_create_info.cc",
+     "download_db_cache.cc",
+     "download_db_cache.h",
+@@ -187,6 +189,7 @@ source_set("unit_tests") {
+   sources = [
+     "all_download_event_notifier_unittest.cc",
+     "base_file_unittest.cc",
++    "download_connection_limiter_unittest.cc",
+     "download_db_cache_unittest.cc",
+     "download_file_unittest.cc",
+     "download_item_impl_unittest.cc",
+diff --git a/components/download/internal/common/download_connection_limiter.cc b/components/download/internal/common/download_connection_limiter.cc
+new file mode 100644
+index 0000000000..f7d8594482
+--- /dev/null
++++ b/components/download/internal/common/download_connection_limiter.cc
+@@ -0,0 +1,75 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/download/internal/common/download_connection_limiter.h"
++
++#include <algorithm>
++
++namespace download {
++
++void SetDownloadConnectionLimits(int per_file, int total) {
++  DownloadConnectionLimiter::Get().SetLimits(per_file, total);
++}
++
++// static
++DownloadConnectionLimiter& DownloadConnectionLimiter::Get() {
++  static base::NoDestructor<DownloadConnectionLimiter> limiter;
++  return *limiter;
++}
++
++DownloadConnectionLimiter::DownloadConnectionLimiter() = default;
++DownloadConnectionLimiter::~DownloadConnectionLimiter() = default;
++
++void DownloadConnectionLimiter::SetLimits(int per_file, int total) {
++  per_file = std::clamp(per_file, 1, kMaxConnectionsPerFile);
++  total = std::clamp(total, 1, kMaxConnectionsInTotal);
++  if (per_file == per_file_ && total == total_) {
++    return;
++  }
++  per_file_ = per_file;
++  total_ = total;
++  NotifyClients();
++}
++
++void DownloadConnectionLimiter::AddClient(Client* client) {
++  clients_.push_back(client);
++}
++
++void DownloadConnectionLimiter::RemoveClient(Client* client) {
++  std::erase(clients_, client);
++  NotifyClients();
++}
++
++int DownloadConnectionLimiter::GetAvailable(const Client& client) const {
++  int all = 0;
++  // Besides the first connection of each file, which it always gets.
++  int extra_to_server = 0;
++  for (const Client* other : clients_) {
++    const int count = other->GetConnectionCount();
++    all += count;
++    if (count > 1 && other->GetServer() == client.GetServer()) {
++      extra_to_server += count - 1;
++    }
++  }
++  return std::max(0, std::min(total_ - all, per_file_ - 1 - extra_to_server));
++}
++
++bool DownloadConnectionLimiter::MayOpenConnection(const Client& client) const {
++  if (!GetAvailable(client)) {
++    return false;
++  }
++  const int count = client.GetConnectionCount();
++  return std::ranges::none_of(clients_, [&](const Client* other) {
++    return other != &client && other->GetConnectionCount() < count &&
++           other->CanUseMoreConnections() && GetAvailable(*other);
++  });
++}
++
++void DownloadConnectionLimiter::NotifyClients() {
++  for (Client* client : clients_) {
++    client->OnConnectionsAvailable();
++  }
++}
++
++}  // namespace download
+diff --git a/components/download/internal/common/download_connection_limiter.h b/components/download/internal/common/download_connection_limiter.h
+new file mode 100644
+index 0000000000..f1f63e108a
+--- /dev/null
++++ b/components/download/internal/common/download_connection_limiter.h
+@@ -0,0 +1,76 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_DOWNLOAD_INTERNAL_COMMON_DOWNLOAD_CONNECTION_LIMITER_H_
++#define COMPONENTS_DOWNLOAD_INTERNAL_COMMON_DOWNLOAD_CONNECTION_LIMITER_H_
++
++#include <string>
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "base/no_destructor.h"
++#include "components/download/public/common/download_connection_limits.h"
++#include "components/download/public/common/download_export.h"
++
++namespace download {
++
++// Shares out the connections between the downloads of all profiles. It only
++// counts what the downloads say they use, so nothing has to be given back.
++// Lives on the UI thread, like the downloads.
++class COMPONENTS_DOWNLOAD_EXPORT DownloadConnectionLimiter {
++ public:
++  class Client {
++   public:
++    // The connections in use. 0 if the download is paused or over.
++    virtual int GetConnectionCount() const = 0;
++
++    // Whether there is work for one more connection, limits aside.
++    virtual bool CanUseMoreConnections() const = 0;
++
++    // Whose connections these are. Files from the same server share the limit
++    // for one file, because many servers refuse people who open more.
++    virtual const std::string& GetServer() const = 0;
++
++    // There may be a connection for this download now.
++    virtual void OnConnectionsAvailable() = 0;
++
++   protected:
++    virtual ~Client() = default;
++  };
++
++  static DownloadConnectionLimiter& Get();
++
++  DownloadConnectionLimiter(const DownloadConnectionLimiter&) = delete;
++  DownloadConnectionLimiter& operator=(const DownloadConnectionLimiter&) =
++      delete;
++
++  void SetLimits(int per_file, int total);
++  int per_file() const { return per_file_; }
++
++  void AddClient(Client* client);
++  void RemoveClient(Client* client);
++
++  // How many more connections the limits leave for `client`.
++  int GetAvailable(const Client& client) const;
++
++  // Whether `client` may open one more. Lets downloads with fewer go first.
++  bool MayOpenConnection(const Client& client) const;
++
++  // Call this when a download uses fewer connections than before.
++  void NotifyClients();
++
++ private:
++  friend class base::NoDestructor<DownloadConnectionLimiter>;
++
++  DownloadConnectionLimiter();
++  ~DownloadConnectionLimiter();
++
++  int per_file_ = kDefaultConnectionsPerFile;
++  int total_ = kDefaultConnectionsInTotal;
++  std::vector<raw_ptr<Client>> clients_;
++};
++
++}  // namespace download
++
++#endif  // COMPONENTS_DOWNLOAD_INTERNAL_COMMON_DOWNLOAD_CONNECTION_LIMITER_H_
+diff --git a/components/download/internal/common/download_connection_limiter_unittest.cc b/components/download/internal/common/download_connection_limiter_unittest.cc
+new file mode 100644
+index 0000000000..dcc870b3a1
+--- /dev/null
++++ b/components/download/internal/common/download_connection_limiter_unittest.cc
+@@ -0,0 +1,120 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/download/internal/common/download_connection_limiter.h"
++
++#include <string>
++#include <utility>
++
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace download {
++namespace {
++
++class TestClient : public DownloadConnectionLimiter::Client {
++ public:
++  explicit TestClient(std::string server, int count = 1)
++      : count(count), server_(std::move(server)) {
++    DownloadConnectionLimiter::Get().AddClient(this);
++  }
++  ~TestClient() override {
++    DownloadConnectionLimiter::Get().RemoveClient(this);
++  }
++
++  int GetConnectionCount() const override { return count; }
++  bool CanUseMoreConnections() const override { return hungry; }
++  const std::string& GetServer() const override { return server_; }
++  void OnConnectionsAvailable() override { ++notified; }
++
++  int available() const {
++    return DownloadConnectionLimiter::Get().GetAvailable(*this);
++  }
++  bool may_open() const {
++    return DownloadConnectionLimiter::Get().MayOpenConnection(*this);
++  }
++
++  int count;
++  bool hungry = true;
++  int notified = 0;
++
++ private:
++  const std::string server_;
++};
++
++class DownloadConnectionLimiterTest : public testing::Test {
++ public:
++  ~DownloadConnectionLimiterTest() override {
++    SetDownloadConnectionLimits(kDefaultConnectionsPerFile,
++                                kDefaultConnectionsInTotal);
++  }
++};
++
++TEST_F(DownloadConnectionLimiterTest, LimitsOneFile) {
++  SetDownloadConnectionLimits(4, 32);
++  TestClient a("a");
++  EXPECT_EQ(3, a.available());
++  a.count = 4;
++  EXPECT_EQ(0, a.available());
++  // More than allowed, after resuming or a lower limit.
++  a.count = 9;
++  EXPECT_EQ(0, a.available());
++  EXPECT_FALSE(a.may_open());
++}
++
++TEST_F(DownloadConnectionLimiterTest, LimitsTheTotal) {
++  SetDownloadConnectionLimits(8, 10);
++  TestClient a("a", 8);
++  TestClient b("b");
++  EXPECT_EQ(1, b.available());
++  b.count = 2;
++  EXPECT_EQ(0, b.available());
++  // Paused or finished.
++  a.count = 0;
++  EXPECT_EQ(6, b.available());
++}
++
++TEST_F(DownloadConnectionLimiterTest, SharesTheLimitForOneServer) {
++  SetDownloadConnectionLimits(6, 32);
++  TestClient a("a", 4);
++  TestClient b("a");
++  TestClient c("c");
++  EXPECT_EQ(2, a.available());
++  EXPECT_EQ(2, b.available());
++  EXPECT_EQ(5, c.available());
++}
++
++TEST_F(DownloadConnectionLimiterTest, FewestConnectionsFirst) {
++  SetDownloadConnectionLimits(8, 10);
++  TestClient a("a", 6);
++  TestClient b("b", 2);
++  EXPECT_FALSE(a.may_open());
++  EXPECT_TRUE(b.may_open());
++  // Has nothing to split, so it must not block others.
++  b.hungry = false;
++  EXPECT_TRUE(a.may_open());
++}
++
++TEST_F(DownloadConnectionLimiterTest, NotifiesOnChanges) {
++  TestClient a("a");
++  SetDownloadConnectionLimits(8, 10);
++  EXPECT_EQ(1, a.notified);
++  SetDownloadConnectionLimits(8, 10);
++  EXPECT_EQ(1, a.notified);
++  {
++    TestClient b("b");
++  }
++  EXPECT_EQ(2, a.notified);
++}
++
++TEST_F(DownloadConnectionLimiterTest, IgnoresNonsense) {
++  TestClient a("a");
++  SetDownloadConnectionLimits(-5, 0);
++  EXPECT_EQ(0, a.available());
++  EXPECT_EQ(1, DownloadConnectionLimiter::Get().per_file());
++  SetDownloadConnectionLimits(1000000, 1000000);
++  EXPECT_EQ(kMaxConnectionsPerFile - 1, a.available());
++}
++
++}  // namespace
++}  // namespace download
+diff --git a/components/download/internal/common/download_item_impl.cc b/components/download/internal/common/download_item_impl.cc
+index adbf39e0f8..651d21583e 100644
+--- a/components/download/internal/common/download_item_impl.cc
++++ b/components/download/internal/common/download_item_impl.cc
+@@ -47,6 +47,7 @@
+ #include "base/trace_event/trace_event.h"
+ #include "base/uuid.h"
+ #include "build/build_config.h"
++#include "components/download/internal/common/download_connection_limiter.h"
+ #include "components/download/internal/common/download_job_impl.h"
+ #include "components/download/internal/common/parallel_download_utils.h"
+ #include "components/download/public/common/download_danger_type.h"
+@@ -2549,6 +2550,9 @@ void DownloadItemImpl::TransitionTo(DownloadInternalState new_state) {
+   DVLOG(20) << __func__ << "() from:" << DebugDownloadStateString(old_state)
+             << " to:" << DebugDownloadStateString(state_)
+             << " this = " << DebugString(true);
++  // The connections of a download that is over are free for others.
++  DownloadConnectionLimiter::Get().NotifyClients();
++
+   bool is_done =
+       (state_ == COMPLETE_INTERNAL || state_ == INTERRUPTED_INTERNAL ||
+        state_ == RESUMING_INTERNAL || state_ == CANCELLED_INTERNAL);
+diff --git a/components/download/internal/common/download_job_impl.cc b/components/download/internal/common/download_job_impl.cc
+index dbbc11619d..e606606b58 100644
+--- a/components/download/internal/common/download_job_impl.cc
++++ b/components/download/internal/common/download_job_impl.cc
+@@ -4,18 +4,50 @@
+ 
+ #include "components/download/internal/common/download_job_impl.h"
+ 
++#include "base/no_destructor.h"
++#include "components/download/public/common/download_item.h"
++
+ namespace download {
+ 
+ DownloadJobImpl::DownloadJobImpl(DownloadItem* download_item,
+                                  CancelRequestCallback cancel_request_callback,
+                                  bool is_parallizable)
+     : DownloadJob(download_item, std::move(cancel_request_callback)),
+-      is_parallizable_(is_parallizable) {}
++      is_parallizable_(is_parallizable) {
++  DownloadConnectionLimiter::Get().AddClient(this);
++}
+ 
+-DownloadJobImpl::~DownloadJobImpl() = default;
++DownloadJobImpl::~DownloadJobImpl() {
++  DownloadConnectionLimiter::Get().RemoveClient(this);
++}
+ 
+ bool DownloadJobImpl::IsParallelizable() const {
+   return is_parallizable_;
+ }
+ 
++void DownloadJobImpl::Pause() {
++  DownloadJob::Pause();
++  DownloadConnectionLimiter::Get().NotifyClients();
++}
++
++int DownloadJobImpl::GetConnectionCount() const {
++  // The connections of a paused download stay open, but others may use the
++  // bandwidth.
++  return !is_paused() && !download_item_->AllDataSaved() &&
++                 download_item_->GetState() == DownloadItem::IN_PROGRESS
++             ? 1
++             : 0;
++}
++
++bool DownloadJobImpl::CanUseMoreConnections() const {
++  return false;
++}
++
++const std::string& DownloadJobImpl::GetServer() const {
++  static const base::NoDestructor<std::string> kNone;
++  return *kNone;
++}
++
++void DownloadJobImpl::OnConnectionsAvailable() {}
++
+ }  // namespace download
+diff --git a/components/download/internal/common/download_job_impl.h b/components/download/internal/common/download_job_impl.h
+index a2ad039857..7f270129da 100644
+--- a/components/download/internal/common/download_job_impl.h
++++ b/components/download/internal/common/download_job_impl.h
+@@ -5,6 +5,9 @@
+ #ifndef COMPONENTS_DOWNLOAD_INTERNAL_COMMON_DOWNLOAD_JOB_IMPL_H_
+ #define COMPONENTS_DOWNLOAD_INTERNAL_COMMON_DOWNLOAD_JOB_IMPL_H_
+ 
++#include <string>
++
++#include "components/download/internal/common/download_connection_limiter.h"
+ #include "components/download/public/common/download_export.h"
+ #include "components/download/public/common/download_job.h"
+ 
+@@ -12,7 +15,9 @@ namespace download {
+ 
+ class DownloadItem;
+ 
+-class COMPONENTS_DOWNLOAD_EXPORT DownloadJobImpl : public DownloadJob {
++class COMPONENTS_DOWNLOAD_EXPORT DownloadJobImpl
++    : public DownloadJob,
++      public DownloadConnectionLimiter::Client {
+  public:
+   DownloadJobImpl(DownloadItem* download_item,
+                   CancelRequestCallback cancel_request_callback,
+@@ -25,6 +30,13 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadJobImpl : public DownloadJob {
+ 
+   // DownloadJob implementation.
+   bool IsParallelizable() const override;
++  void Pause() override;
++
++  // DownloadConnectionLimiter::Client implementation.
++  int GetConnectionCount() const override;
++  bool CanUseMoreConnections() const override;
++  const std::string& GetServer() const override;
++  void OnConnectionsAvailable() override;
+ 
+  private:
+   // Whether the download can be parallized.
+diff --git a/components/download/internal/common/parallel_download_job.cc b/components/download/internal/common/parallel_download_job.cc
+index 98d7d8b4f1..7467537ac3 100644
+--- a/components/download/internal/common/parallel_download_job.cc
++++ b/components/download/internal/common/parallel_download_job.cc
+@@ -10,6 +10,7 @@
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/time/time.h"
++#include "components/download/internal/common/download_connection_limiter.h"
+ #include "components/download/internal/common/parallel_download_utils.h"
+ #include "components/download/public/common/download_create_info.h"
+ #include "components/download/public/common/download_features.h"
+@@ -19,6 +20,7 @@
+ #include "net/http/http_connection_info.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "net/url_request/referrer_policy.h"
++#include "url/scheme_host_port.h"
+ 
+ namespace download {
+ namespace {
+@@ -36,6 +38,7 @@ ParallelDownloadJob::ParallelDownloadJob(
+         url_loader_factory_provider,
+     DownloadJobFactory::WakeLockProviderBinder wake_lock_provider_binder)
+     : DownloadJobImpl(download_item, std::move(cancel_request_callback), true),
++      server_(url::SchemeHostPort(create_info.url()).Serialize()),
+       initial_request_offset_(create_info.offset),
+       initial_request_used_quic_(
+           net::HttpConnectionInfoToCoarse(create_info.connection_info) ==
+@@ -101,7 +104,7 @@ void ParallelDownloadJob::Resume(bool resume_request) {
+     worker.second->Resume();
+ 
+   // A request may have finished just before the download was paused.
+-  if (static_cast<int>(active_offsets_.size()) < max_requests_) {
++  if (MayHaveMoreRequests()) {
+     split_timer_.Start(FROM_HERE, kSplitDelay, this,
+                        &ParallelDownloadJob::SplitRemainingSlices);
+   }
+@@ -151,6 +154,7 @@ void ParallelDownloadJob::OnInputStreamReady(
+     active_offsets_.erase(worker->offset());
+     max_requests_ =
+         std::min(max_requests_, static_cast<int>(active_offsets_.size()));
++    DownloadConnectionLimiter::Get().NotifyClients();
+   }
+ 
+   bool success =
+@@ -172,32 +176,74 @@ void ParallelDownloadJob::OnRequestFinished(int64_t offset) {
+   if (!active_offsets_.erase(offset) || is_canceled_ || is_paused()) {
+     return;
+   }
+-  split_timer_.Start(FROM_HERE, kSplitDelay, this,
+-                     &ParallelDownloadJob::SplitRemainingSlices);
++  // Starts the timer of this download too, if it has work for a new request.
++  DownloadConnectionLimiter::Get().NotifyClients();
+ }
+ 
+-void ParallelDownloadJob::SplitRemainingSlices() {
+-  if (is_canceled_ || is_paused() ||
+-      download_item_->GetState() != DownloadItem::DownloadState::IN_PROGRESS) {
+-    return;
++int ParallelDownloadJob::GetConnectionCount() const {
++  const int count = is_canceled_ ? 0 : DownloadJobImpl::GetConnectionCount();
++  return count && requests_sent_ ? static_cast<int>(active_offsets_.size())
++                                 : count;
++}
++
++bool ParallelDownloadJob::CanUseMoreConnections() const {
++  return MayHaveMoreRequests() && GetNextOffset().has_value();
++}
++
++const std::string& ParallelDownloadJob::GetServer() const {
++  return server_;
++}
++
++void ParallelDownloadJob::OnConnectionsAvailable() {
++  // The received slices may be out of date, so look at them after the delay.
++  if (MayHaveMoreRequests() && !split_timer_.IsRunning()) {
++    split_timer_.Start(FROM_HERE, kSplitDelay, this,
++                       &ParallelDownloadJob::SplitRemainingSlices);
+   }
++}
+ 
+-  // The slices are cleared when all data has been received, while the item is
+-  // still in progress.
+-  if (download_item_->AllDataSaved() ||
+-      download_item_->GetReceivedSlices().empty()) {
+-    return;
++bool ParallelDownloadJob::MayHaveMoreRequests() const {
++  return requests_sent_ && !is_canceled_ && !is_paused() &&
++         static_cast<int>(active_offsets_.size()) <
++             std::min(max_requests_, GetParallelRequestCount());
++}
++
++std::optional<int64_t> ParallelDownloadJob::GetNextOffset() const {
++  if (download_item_->GetState() != DownloadItem::DownloadState::IN_PROGRESS ||
++      download_item_->AllDataSaved()) {
++    return std::nullopt;
+   }
++  DownloadItem::ReceivedSlices slices = download_item_->GetReceivedSlices();
++  if (slices.empty()) {
++    // There are no slices while only one request has written data, or when all
++    // data has been received.
++    const int64_t received_bytes = download_item_->GetReceivedBytes();
++    if (received_bytes <= 0) {
++      return std::nullopt;
++    }
++    slices.emplace_back(0, received_bytes);
++  }
++  std::optional<int64_t> offset =
++      FindOffsetToSplit(slices, active_offsets_,
++                        download_item_->GetTotalBytes(), GetMinSliceSize());
++  return offset && !workers_.contains(*offset) ? offset : std::nullopt;
++}
+ 
+-  while (static_cast<int>(active_offsets_.size()) < max_requests_) {
+-    std::optional<int64_t> offset =
+-        FindOffsetToSplit(download_item_->GetReceivedSlices(), active_offsets_,
+-                          download_item_->GetTotalBytes(), GetMinSliceSize());
+-    if (!offset || workers_.contains(*offset)) {
+-      return;
++void ParallelDownloadJob::SplitRemainingSlices() {
++  DownloadConnectionLimiter& limiter = DownloadConnectionLimiter::Get();
++  bool opened = false;
++  while (MayHaveMoreRequests()) {
++    std::optional<int64_t> offset = GetNextOffset();
++    if (!offset || !limiter.MayOpenConnection(*this)) {
++      break;
+     }
+     active_offsets_.insert(*offset);
+     CreateRequest(*offset);
++    opened = true;
++  }
++  // Others may have waited because this download had fewer connections.
++  if (opened) {
++    limiter.NotifyClients();
+   }
+ }
+ 
+@@ -248,7 +294,10 @@ void ParallelDownloadJob::BuildParallelRequests() {
+       slices_to_download = FindSlicesForRemainingContent(
+           first_slice_offset,
+           content_length_ - first_slice_offset + initial_request_offset_,
+-          GetParallelRequestCount(), GetMinSliceSize());
++          std::min(
++              GetParallelRequestCount(),
++              1 + DownloadConnectionLimiter::Get().GetAvailable(*this)),
++          GetMinSliceSize());
+     }
+   }
+ 
+@@ -264,7 +313,8 @@ void ParallelDownloadJob::BuildParallelRequests() {
+     return;
+ 
+   active_offsets_.insert(initial_request_offset_);
+-  max_requests_ = GetParallelRequestCount();
++  // When resuming, every hole gets a request, even beyond the limits: without
++  // one, the download would fail when the others finish.
+   ForkSubRequests(slices_to_download);
+ 
+   requests_sent_ = true;
+diff --git a/components/download/internal/common/parallel_download_job.h b/components/download/internal/common/parallel_download_job.h
+index 5beb43f8b8..abf98e997e 100644
+--- a/components/download/internal/common/parallel_download_job.h
++++ b/components/download/internal/common/parallel_download_job.h
+@@ -5,8 +5,11 @@
+ #ifndef COMPONENTS_DOWNLOAD_INTERNAL_COMMON_PARALLEL_DOWNLOAD_JOB_H_
+ #define COMPONENTS_DOWNLOAD_INTERNAL_COMMON_PARALLEL_DOWNLOAD_JOB_H_
+ 
++#include <limits>
+ #include <memory>
++#include <optional>
+ #include <set>
++#include <string>
+ #include <unordered_map>
+ 
+ #include "base/timer/timer.h"
+@@ -45,6 +48,10 @@ class COMPONENTS_DOWNLOAD_EXPORT ParallelDownloadJob
+   void Pause() override;
+   void Resume(bool resume_request) override;
+   void CancelRequestWithOffset(int64_t offset) override;
++  int GetConnectionCount() const override;
++  bool CanUseMoreConnections() const override;
++  const std::string& GetServer() const override;
++  void OnConnectionsAvailable() override;
+ 
+  protected:
+   // DownloadJobImpl implementation.
+@@ -78,8 +85,14 @@ class COMPONENTS_DOWNLOAD_EXPORT ParallelDownloadJob
+   // new requests soon, so that its connection's share of the bandwidth is used.
+   void OnRequestFinished(int64_t offset);
+ 
++  // Whether the limit for one file allows another request.
++  bool MayHaveMoreRequests() const;
++
++  // Where another request would start, or nullopt if there is no work for one.
++  std::optional<int64_t> GetNextOffset() const;
++
+   // Splits the largest remaining parts of the file between the requests that
+-  // are downloading them and new requests, until there are `max_requests_`.
++  // are downloading them and new requests, until the limits are reached.
+   // Without this, the slowest connection decides when the download finishes.
+   void SplitRemainingSlices();
+ 
+@@ -99,6 +112,9 @@ class COMPONENTS_DOWNLOAD_EXPORT ParallelDownloadJob
+   // from |offset| and will be half open.
+   virtual void CreateRequest(int64_t offset);
+ 
++  // The scheme, host and port of the file.
++  const std::string server_;
++
+   // Information about the initial request when download is started.
+   int64_t initial_request_offset_;
+ 
+@@ -127,9 +143,9 @@ class COMPONENTS_DOWNLOAD_EXPORT ParallelDownloadJob
+   // Offsets of the requests that are still downloading, or waiting to.
+   std::set<int64_t> active_offsets_;
+ 
+-  // The most requests to have at the same time. Reduced when the server refuses
+-  // a request.
+-  int max_requests_ = 0;
++  // The most requests that the server allows at the same time, as far as known.
++  // Set when it refuses one.
++  int max_requests_ = std::numeric_limits<int>::max();
+ 
+   // If we have sent parallel requests.
+   bool requests_sent_;
+diff --git a/components/download/internal/common/parallel_download_job_unittest.cc b/components/download/internal/common/parallel_download_job_unittest.cc
+index 4688a39981..ecce11e1f3 100644
+--- a/components/download/internal/common/parallel_download_job_unittest.cc
++++ b/components/download/internal/common/parallel_download_job_unittest.cc
+@@ -17,6 +17,7 @@
+ #include "base/test/mock_callback.h"
+ #include "base/test/task_environment.h"
+ #include "components/download/internal/common/parallel_download_utils.h"
++#include "components/download/public/common/download_connection_limits.h"
+ #include "components/download/public/common/download_create_info.h"
+ #include "components/download/public/common/download_destination_observer.h"
+ #include "components/download/public/common/download_file_impl.h"
+@@ -138,6 +139,7 @@ class ParallelDownloadJobForTest : public ParallelDownloadJob {
+   }
+ 
+   int GetParallelRequestCount() const override { return request_count_; }
++  void set_request_count(int count) { request_count_ = count; }
+   int64_t GetMinSliceSize() const override { return min_slice_size_; }
+   int GetMinRemainingTimeInSeconds() const override {
+     return min_remaining_time_;
+@@ -399,6 +401,57 @@ TEST_F(ParallelDownloadJobTest, DoesNotSplitCompletedFile) {
+ }
+ 
+ // Paused and cancelled downloads don't start new requests.
++// A new download only takes the connections that others leave.
++TEST_F(ParallelDownloadJobTest, StaysWithinTotalLimit) {
++  SetDownloadConnectionLimits(6, 3);
++  CreateParallelJob(0, 1200, DownloadItem::ReceivedSlices(), 6, 1, 10);
++  BuildParallelRequests();
++  EXPECT_EQ(2u, job_->workers().size());
++
++  // One more after the limit was raised. The part from 0 is one of the largest.
++  set_received_slices({DownloadItem::ReceivedSlice(0, 10),
++                       DownloadItem::ReceivedSlice(400, 10),
++                       DownloadItem::ReceivedSlice(800, 10)});
++  SetDownloadConnectionLimits(6, 4);
++  task_environment_.FastForwardBy(base::Seconds(1));
++  EXPECT_EQ(3u, job_->workers().size());
++  DestroyParallelJob();
++  SetDownloadConnectionLimits(kDefaultConnectionsPerFile,
++                              kDefaultConnectionsInTotal);
++}
++
++// A download that started with one connection has no slices, but can still get
++// more.
++TEST_F(ParallelDownloadJobTest, SplitsSingleRequest) {
++  CreateParallelJob(0, 1200, DownloadItem::ReceivedSlices(), 1, 1, 10);
++  BuildParallelRequests();
++  EXPECT_TRUE(job_->workers().empty());
++  EXPECT_CALL(*download_item_, GetReceivedBytes()).WillRepeatedly(Return(200));
++  job_->set_request_count(2);
++  SetDownloadConnectionLimits(5, kDefaultConnectionsInTotal);
++  task_environment_.FastForwardBy(base::Seconds(1));
++  EXPECT_EQ(1u, job_->workers().size());
++  VerifyWorker(700, 0);
++  DestroyParallelJob();
++  SetDownloadConnectionLimits(kDefaultConnectionsPerFile,
++                              kDefaultConnectionsInTotal);
++}
++
++// Finished requests are not replaced while there are more than allowed.
++TEST_F(ParallelDownloadJobTest, FollowsLowerLimit) {
++  CreateParallelJob(0, 1200, DownloadItem::ReceivedSlices(), 3, 1, 10);
++  BuildParallelRequests();
++  EXPECT_EQ(2u, job_->workers().size());
++  job_->set_request_count(1);
++  set_received_slices({DownloadItem::ReceivedSlice(0, 10),
++                       DownloadItem::ReceivedSlice(400, 400),
++                       DownloadItem::ReceivedSlice(800, 10)});
++  FinishRequest(400);
++  task_environment_.FastForwardBy(base::Seconds(1));
++  EXPECT_EQ(2u, job_->workers().size());
++  DestroyParallelJob();
++}
++
+ TEST_F(ParallelDownloadJobTest, DoesNotSplitWhilePausedOrCanceled) {
+   CreateParallelJob(0, 300, DownloadItem::ReceivedSlices(), 3, 10, 10);
+   BuildParallelRequests();
+diff --git a/components/download/internal/common/parallel_download_utils.cc b/components/download/internal/common/parallel_download_utils.cc
+index d8cf9ce225..72f2a9ea08 100644
+--- a/components/download/internal/common/parallel_download_utils.cc
++++ b/components/download/internal/common/parallel_download_utils.cc
+@@ -9,6 +9,7 @@
+ #include "base/metrics/field_trial_params.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/time/time.h"
++#include "components/download/internal/common/download_connection_limiter.h"
+ #include "components/download/public/common/download_features.h"
+ #include "components/download/public/common/download_save_info.h"
+ #include "components/download/public/common/parallel_download_configs.h"
+@@ -20,11 +21,6 @@ namespace {
+ // Default value for |kMinSliceSizeFinchKey|, when no parameter is specified.
+ const int64_t kMinSliceSizeParallelDownload = 1365333;
+ 
+-// Default value for |kParallelRequestCountFinchKey|, when no parameter is
+-// specified. The requests after the first one have their own socket pool group,
+-// which allows 6 connections per host.
+-const int kParallelRequestCount = 6;
+-
+ // The default remaining download time in seconds required for parallel request
+ // creation.
+ const int kDefaultRemainingTimeInSeconds = 2;
+@@ -210,7 +206,7 @@ int GetParallelRequestCountConfig() {
+       features::kParallelDownloading, kParallelRequestCountFinchKey);
+   int result;
+   return base::StringToInt(finch_value, &result) ? result
+-                                                 : kParallelRequestCount;
++             : DownloadConnectionLimiter::Get().per_file();
+ }
+ 
+ base::TimeDelta GetParallelRequestDelayConfig() {
+diff --git a/components/download/public/common/BUILD.gn b/components/download/public/common/BUILD.gn
+index 51c53482e2..a1f9b3000a 100644
+--- a/components/download/public/common/BUILD.gn
++++ b/components/download/public/common/BUILD.gn
+@@ -18,6 +18,7 @@ component("public") {
+   sources = [
+     "all_download_event_notifier.h",
+     "base_file.h",
++    "download_connection_limits.h",
+     "download_content.h",
+     "download_create_info.h",
+     "download_danger_type.cc",
+diff --git a/components/download/public/common/download_connection_limits.h b/components/download/public/common/download_connection_limits.h
+new file mode 100644
+index 0000000000..ea0b87bcee
+--- /dev/null
++++ b/components/download/public/common/download_connection_limits.h
+@@ -0,0 +1,28 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_DOWNLOAD_PUBLIC_COMMON_DOWNLOAD_CONNECTION_LIMITS_H_
++#define COMPONENTS_DOWNLOAD_PUBLIC_COMMON_DOWNLOAD_CONNECTION_LIMITS_H_
++
++#include "components/download/public/common/download_export.h"
++
++namespace download {
++
++// The socket pools allow as many connections per server for downloads, see
++// kMaxHttp11OnlySocketsPerGroup.
++inline constexpr int kMaxConnectionsPerFile = 32;
++inline constexpr int kMaxConnectionsInTotal = 64;
++
++inline constexpr int kDefaultConnectionsPerFile = 6;
++inline constexpr int kDefaultConnectionsInTotal = 32;
++
++// Sets how many connections one file and all downloads together may use. Also
++// applies to downloads that are running: they use more soon, or fewer as their
++// requests finish. Every download gets at least one connection.
++COMPONENTS_DOWNLOAD_EXPORT void SetDownloadConnectionLimits(int per_file,
++                                                            int total);
++
++}  // namespace download
++
++#endif  // COMPONENTS_DOWNLOAD_PUBLIC_COMMON_DOWNLOAD_CONNECTION_LIMITS_H_
+diff --git a/net/socket/client_socket_pool_base_unittest.cc b/net/socket/client_socket_pool_base_unittest.cc
+index 604f59897e..ff5c78f065 100644
+--- a/net/socket/client_socket_pool_base_unittest.cc
++++ b/net/socket/client_socket_pool_base_unittest.cc
+@@ -1066,6 +1066,22 @@ TEST_F(ClientSocketPoolBaseTest, TotalLimit) {
+   EXPECT_EQ(ClientSocketPoolTest::kIndexOutOfBounds, GetOrderOfRequest(8));
+ }
+ 
++// The browser limits the separate connections of downloads, so only the limit
++// for the whole pool applies to them.
++TEST_F(ClientSocketPoolBaseTest, Http11OnlyGroupHasHigherLimit) {
++  CreatePool(kDefaultMaxSockets, kDefaultMaxSocketsPerGroup);
++  const ClientSocketPool::GroupId group(
++      url::SchemeHostPort(url::kHttpScheme, "a", 80),
++      PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
++      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
++      handles::kInvalidNetworkHandle, /*http11_only=*/true);
++  for (int i = 0; i < kDefaultMaxSockets; ++i) {
++    EXPECT_THAT(StartRequest(group, DEFAULT_PRIORITY), IsOk());
++  }
++  EXPECT_THAT(StartRequest(group, DEFAULT_PRIORITY), IsError(ERR_IO_PENDING));
++  ReleaseAllConnections(ClientSocketPoolTest::NO_KEEP_ALIVE);
++}
++
+ TEST_F(ClientSocketPoolBaseTest, TotalLimitReachedNewGroup) {
+   CreatePool(kDefaultMaxSockets, kDefaultMaxSocketsPerGroup);
+ 
+diff --git a/net/socket/transport_client_socket_pool.h b/net/socket/transport_client_socket_pool.h
+index 2e3771840b..ead78e22eb 100644
+--- a/net/socket/transport_client_socket_pool.h
++++ b/net/socket/transport_client_socket_pool.h
+@@ -8,6 +8,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include <algorithm>
+ #include <list>
+ #include <map>
+ #include <memory>
+@@ -68,6 +69,10 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
+       public NetworkChangeNotifier::IPAddressObserver,
+       public SSLClientContext::Observer {
+  public:
++  // How many sockets a group for separate HTTP/1.1 connections may have. As
++  // many as a download may use, see download::kMaxConnectionsPerFile.
++  static constexpr size_t kMaxHttp11OnlySocketsPerGroup = 32;
++
+   // Reasons for closing sockets. Exposed here for testing.
+   static const char kCertDatabaseChanged[];
+   static const char kCertVerifierChanged[];
+@@ -354,7 +359,12 @@ class NET_EXPORT_PRIVATE TransportClientSocketPool
+     }
+ 
+     bool HasAvailableSocketSlot(size_t max_sockets_per_group) const {
+-      return NumActiveSocketSlots() < max_sockets_per_group;
++      // The browser limits the extra connections of downloads itself.
++      return NumActiveSocketSlots() <
++             (group_id_.http11_only()
++                  ? std::max(max_sockets_per_group,
++                             kMaxHttp11OnlySocketsPerGroup)
++                  : max_sockets_per_group);
+     }
+ 
+     size_t NumActiveSocketSlots() const {
+-- 
+2.52.0.windows.1
+

@@ -20,7 +20,7 @@ You can also update by running a newer installer: it stays in the same folder, k
 ## What's different
 
 - **Less memory.** At most 5 tabs stay loaded, and you can change that number. The others reload when you return to them. Right-click a tab to keep it always active.
-- **Faster downloads.** Each file uses up to 6 connections.
+- **Faster downloads.** Each file uses up to 6 connections. You can choose another number, up to 32, and a limit for all downloads together.
 - **Ads and trackers are blocked.** You can allow them on any site from the address bar.
 - **Warnings about dangerous sites.** Known phishing sites are checked against a list on your PC, so nobody is told which sites you visit.
 - **Tab islands.** A page and the tabs opened from its links are grouped automatically.
@@ -154,6 +154,7 @@ With Node 22 or later, from the `bench` folder:
 node tabs_test.mjs
 node ui_test.mjs
 node download_test.mjs
+node download_limits_test.mjs
 node codec_test.mjs
 node encode_test.mjs
 node drm_test.mjs
