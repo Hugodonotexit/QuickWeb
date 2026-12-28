@@ -3,7 +3,7 @@
 
 # QuickWeb
 
-A web browser for Windows that aims to use less memory and CPU. Version 0.2.0. Based on Chromium 159.0.8154.113.
+A web browser for Windows that aims to use less memory and CPU. Version 0.2.1. Based on Chromium 159.0.8154.113.
 
 QuickWeb started from Chromium and now goes its own way: it doesn't follow every Chromium release. Security fixes are brought in, and now and then it moves to a newer base when security needs it.
 
@@ -13,7 +13,7 @@ This repository holds the patches, build scripts and tests. Chromium itself is t
 
 Download `QuickWebSetup.exe` from the [latest release](https://github.com/Hugodonotexit/QuickWeb/releases/latest) and run it. You can pick the folder and leave out the desktop shortcut. It needs 64-bit Windows 10 or later and installs for your account only, without administrator rights. The installer isn't signed, so Windows may warn about it: choose "More info", then "Run anyway".
 
-QuickWeb updates itself from version 0.0.2 on. It looks for a new release about once a day, downloads it in the background, checks its signature, and installs it the next time you sign in to Windows. To install it sooner, click **Update now** in Settings > About QuickWeb (after version 0.2.0): QuickWeb closes, updates and opens again with your tabs. You can turn automatic updates off on the same page. It asks GitHub for the release and sends nothing about you.
+QuickWeb updates itself from version 0.0.2 on. It looks for a new release about once a day, downloads it in the background, checks its signature, and installs it the next time you sign in to Windows. To install it sooner, click **Update now** in Settings > About QuickWeb (from version 0.2.1 on): QuickWeb closes, updates and opens again with your tabs. You can turn automatic updates off on the same page. It asks GitHub for the release and sends nothing about you.
 
 You can also update by running a newer installer: it stays in the same folder, keeps your bookmarks and settings, and brings your tabs back if it had to close QuickWeb. Scripts can use `QuickWebSetup.exe --silent`, with `--install-dir="D:\Apps\QuickWeb"` and `--no-desktop-shortcut` if needed.
 
@@ -22,7 +22,7 @@ You can also update by running a newer installer: it stays in the same folder, k
 - **Less memory.** At most 5 tabs stay loaded, and you can change that number. The others reload when you return to them. Right-click a tab to keep it always active.
 - **Faster downloads.** Each file uses up to 6 connections.
 - **Ads and trackers are blocked.** You can allow them on any site from the address bar.
-- **Warnings about dangerous sites (after version 0.2.0).** Known phishing sites are checked against a list on your PC, so nobody is told which sites you visit.
+- **Warnings about dangerous sites.** Known phishing sites are checked against a list on your PC, so nobody is told which sites you visit.
 - **Tab islands.** A page and the tabs opened from its links are grouped automatically.
 - **PDF tools.** Highlight, comment, draw and sign, and reorder, delete or merge pages.
 - **Sync without an account.** One code shares your bookmarks, passwords, settings, extensions and open tabs, encrypted before they are sent. Nobody can recover a lost code.

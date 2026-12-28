@@ -50,7 +50,7 @@ QuickWeb warns you before it opens a site that is known for stealing passwords o
 QuickWeb also warns when a site's certificate is wrong, when a connection isn't encrypted, and about some types of files that can harm a computer. Windows Defender checks downloaded files as well. Don't enter passwords or keep a file after such a warning unless you are sure about it.
 
 ### Dangerous site warnings
-The warnings start after version 0.2.0. If the site you are about to open is on the list, QuickWeb shows a red page instead and doesn't contact the site. **Back to safety** takes you back.
+If the site you are about to open is on the list, QuickWeb shows a red page instead and doesn't contact the site. **Back to safety** takes you back.
 
 - **Where the list comes from:** the free [Phishing.Database](https://github.com/Phishing-Database/Phishing.Database) project. QuickWeb downloads it from phish.co.za about once a day (about 4 MB).
 - **Privacy:** the list is checked on your PC. The sites you visit aren't sent to anyone.
