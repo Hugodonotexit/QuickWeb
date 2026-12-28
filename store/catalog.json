@@ -1,221 +1,268 @@
 {
-  "version": 1,
   "items": [
     {
       "id": "ddkjiahejlhfcafbddmgiahcphecmpfh",
       "name": "uBlock Origin Lite",
       "summary": "Blocks ads, trackers and more with extra filter lists of your choice.",
+      "about": "The lighter sibling of uBlock Origin. It hands its filter lists to the browser, so nothing has to run in the background while you browse.\n\nQuickWeb already blocks ads and trackers by itself. Add this one if you want more lists, stricter modes for certain websites, or to pick elements of a page to hide.",
       "author": "Raymond Hill",
       "category": "Privacy",
       "license": "GPL-3.0",
-      "homepage": "https://github.com/uBlockOrigin/uBOL-home"
+      "homepage": "https://github.com/uBlockOrigin/uBOL-home",
+      "source": "https://github.com/uBlockOrigin/uBOL-home"
     },
     {
       "id": "pkehgijcmpdhfbdbbnkijodmdjhbjlgp",
       "name": "Privacy Badger",
       "summary": "Learns which companies follow you across websites, and stops them.",
+      "about": "Instead of a fixed list of ads, it looks for companies that follow you from one website to another and blocks those. It also asks websites not to sell or share your data, and swaps some social media buttons and embedded videos for ones that load only when you click them.",
       "author": "Electronic Frontier Foundation",
       "category": "Privacy",
       "license": "GPL-3.0",
-      "homepage": "https://privacybadger.org/"
+      "homepage": "https://privacybadger.org/",
+      "source": "https://github.com/EFForg/privacybadger"
     },
     {
       "id": "mdjildafknihdffpkfmmpnpoiajfjnjd",
       "name": "Consent-O-Matic",
       "summary": "Answers cookie pop-ups for you, the way you prefer.",
+      "about": "Say once what you agree to, and it fills in the cookie pop-ups of many websites that way. It is made by researchers at Aarhus University, and declines everything optional until you change that.",
       "author": "CAVI, Aarhus University",
       "category": "Privacy",
       "license": "MIT",
-      "homepage": "https://github.com/cavi-au/Consent-O-Matic"
+      "homepage": "https://github.com/cavi-au/Consent-O-Matic",
+      "source": "https://github.com/cavi-au/Consent-O-Matic"
     },
     {
       "id": "edibdbjcniadpccecjdfdjjppcpchdlm",
       "name": "I still don't care about cookies",
       "summary": "Gets rid of cookie warnings on most websites.",
+      "about": "Hides cookie warnings, or accepts what is needed to get rid of them. It is a version of \"I don't care about cookies\" that the community keeps going.\n\nThis is about convenience: if you would rather refuse cookies, look at Consent-O-Matic.",
       "author": "OhMyGuus",
       "category": "Privacy",
       "license": "GPL-3.0",
-      "homepage": "https://github.com/OhMyGuus/I-Still-Dont-Care-About-Cookies"
+      "homepage": "https://github.com/OhMyGuus/I-Still-Dont-Care-About-Cookies",
+      "source": "https://github.com/OhMyGuus/I-Still-Dont-Care-About-Cookies"
     },
     {
       "id": "gcknhkkoolaabfmlnjonogaaifnjlfnp",
       "name": "FoxyProxy",
       "summary": "Switches between proxies, by hand or by website.",
+      "about": "Keep several proxies ready and switch between them from the toolbar, or let the address decide which one is used. You need a proxy of your own: it doesn't come with any.",
       "author": "FoxyProxy",
       "category": "Privacy",
       "license": "GPL-2.0",
-      "homepage": "https://github.com/foxyproxy/browser-extension"
+      "homepage": "https://github.com/foxyproxy/browser-extension",
+      "source": "https://github.com/foxyproxy/browser-extension"
     },
     {
       "id": "nngceckbapebfimnlniiiahkandclblb",
       "name": "Bitwarden",
       "summary": "Keeps your passwords in your own vault, on all your devices.",
+      "about": "Saves and fills in your passwords, passkeys and cards, and makes strong passwords. The vault is encrypted before it leaves your computer, and is the same on your phone and other computers.\n\nIt needs a free Bitwarden account, or a server of your own.",
       "author": "Bitwarden",
       "category": "Passwords",
       "license": "GPL-3.0",
-      "homepage": "https://bitwarden.com/"
+      "homepage": "https://bitwarden.com/",
+      "source": "https://github.com/bitwarden/clients"
     },
     {
       "id": "oboonakemofpalcgghocfoadofidjkkk",
       "name": "KeePassXC-Browser",
       "summary": "Fills in passwords from KeePassXC on your computer. Needs that program.",
+      "about": "Connects the browser to KeePassXC, which keeps your passwords in a file on your own computer. Install that program first and turn on browser integration in its settings.",
       "author": "KeePassXC Team",
       "category": "Passwords",
       "license": "GPL-3.0",
-      "homepage": "https://github.com/keepassxreboot/keepassxc-browser"
+      "homepage": "https://github.com/keepassxreboot/keepassxc-browser",
+      "source": "https://github.com/keepassxreboot/keepassxc-browser"
     },
     {
       "id": "mnjggcdmjocbbbhaepdhchncahnbgone",
       "name": "SponsorBlock",
       "summary": "Skips sponsors, intros and other interruptions in YouTube videos.",
+      "about": "Skips the parts of YouTube videos that people have marked: sponsors, intros, reminders to subscribe and more. You choose which kinds to skip, and can mark parts yourself.",
       "author": "Ajay Ramachandran",
       "category": "Video and music",
       "license": "GPL-3.0",
-      "homepage": "https://sponsor.ajay.app/"
+      "homepage": "https://sponsor.ajay.app/",
+      "source": "https://github.com/ajayyy/SponsorBlock"
     },
     {
       "id": "gebbhagfogifgggkldgodflihgfeippi",
       "name": "Return YouTube Dislike",
       "summary": "Shows how many people dislike a video again.",
+      "about": "Brings back the number under the dislike button. It is an estimate, made from old data and from the votes of people who use the extension.",
       "author": "Dmitry Selivanov",
       "category": "Video and music",
       "license": "GPL-3.0",
-      "homepage": "https://returnyoutubedislike.com/"
+      "homepage": "https://returnyoutubedislike.com/",
+      "source": "https://github.com/Anarios/return-youtube-dislike"
     },
     {
       "id": "nffaoalbilbmmfgbnbgppjihopabppdk",
       "name": "Video Speed Controller",
       "summary": "Speeds up and slows down any video, with shortcuts.",
+      "about": "Adds a small speed control to videos on nearly any website, with keys to go faster, slower, back and forward. It goes well beyond the usual double speed.",
       "author": "Ilya Grigorik",
       "category": "Video and music",
       "license": "MIT",
-      "homepage": "https://github.com/igrigorik/videospeed"
+      "homepage": "https://github.com/igrigorik/videospeed",
+      "source": "https://github.com/igrigorik/videospeed"
     },
     {
       "id": "hhinaapppaileiechjoiifaancjggfjm",
       "name": "Web Scrobbler",
       "summary": "Keeps a record of the music you listen to on Last.fm, ListenBrainz and others.",
+      "about": "Notices what you play on hundreds of music websites and adds it to your Last.fm, Libre.fm or ListenBrainz history. It needs an account with one of them.",
       "author": "Web Scrobbler",
       "category": "Video and music",
       "license": "MIT",
-      "homepage": "https://webscrobbler.com/"
+      "homepage": "https://webscrobbler.com/",
+      "source": "https://github.com/web-scrobbler/web-scrobbler"
     },
     {
       "id": "dbepggeogbaibhgnhhndojpepiihcmeb",
       "name": "Vimium",
       "summary": "Lets you browse with the keyboard alone, in the spirit of Vim.",
+      "about": "Press F and every link gets a letter to open it with. There are keys for scrolling, tabs, history and search too. Press ? to see them all.",
       "author": "Phil Crosby and Ilya Sukhar",
       "category": "Productivity",
       "license": "MIT",
-      "homepage": "https://github.com/philc/vimium"
+      "homepage": "https://github.com/philc/vimium",
+      "source": "https://github.com/philc/vimium"
     },
     {
       "id": "gfbliohnnapiefjpjlpjnehglfpaknnc",
       "name": "Surfingkeys",
       "summary": "Keyboard control for everything, which you can program yourself.",
+      "about": "Like Vimium, and you can write your own commands in JavaScript. It also has a Vim editor for text fields and a search bar for tabs, bookmarks and history.",
       "author": "brookhong",
       "category": "Productivity",
       "license": "MIT",
-      "homepage": "https://github.com/brookhong/Surfingkeys"
+      "homepage": "https://github.com/brookhong/Surfingkeys",
+      "source": "https://github.com/brookhong/Surfingkeys"
     },
     {
       "id": "mpiodijhokgodhhofbcjdecpffjipkle",
       "name": "SingleFile",
       "summary": "Saves a complete page as one HTML file.",
+      "about": "Puts a page with its pictures, fonts and styles into a single HTML file that opens in any browser, also when the website is gone. It can save the selection, all tabs, or pages as you visit them.",
       "author": "Gildas Lormeau",
       "category": "Productivity",
       "license": "AGPL-3.0",
-      "homepage": "https://github.com/gildas-lormeau/SingleFile"
+      "homepage": "https://github.com/gildas-lormeau/SingleFile",
+      "source": "https://github.com/gildas-lormeau/SingleFile"
     },
     {
       "id": "ekhagklcjbdpajgpjgmbionohlpdbjgc",
       "name": "Zotero Connector",
       "summary": "Saves articles, books and other sources to Zotero.",
+      "about": "One click saves an article, book or web page to your Zotero library, with its details and, where it can, the PDF. It works with the Zotero program or a zotero.org account.",
       "author": "Corporation for Digital Scholarship",
       "category": "Productivity",
       "license": "AGPL-3.0",
-      "homepage": "https://www.zotero.org/"
+      "homepage": "https://www.zotero.org/",
+      "source": "https://github.com/zotero/zotero-connectors"
     },
     {
       "id": "ibplnjkanclpjokhdolnendpplpjiace",
       "name": "Simple Translate",
       "summary": "Translates the text you select, right where it is.",
+      "about": "Select some text and press the button that appears to see the translation there. The selected text is sent to the translation service you choose, Google Translate or DeepL.",
       "author": "sienori",
       "category": "Productivity",
       "license": "MPL-2.0",
-      "homepage": "https://github.com/sienori/simple-translate"
+      "homepage": "https://github.com/sienori/simple-translate",
+      "source": "https://github.com/sienori/simple-translate"
     },
     {
       "id": "cnojnbdhbhnkbcieeekonklommdnndci",
       "name": "Search by Image",
       "summary": "Finds where a picture comes from, with many search engines.",
+      "about": "Right-click a picture, or select a part of the page, and search for it with Google, Bing, Yandex, TinEye and many others, also all at once.",
       "author": "Armin Sebastian",
       "category": "Productivity",
       "license": "GPL-3.0",
-      "homepage": "https://github.com/dessant/search-by-image"
+      "homepage": "https://github.com/dessant/search-by-image",
+      "source": "https://github.com/dessant/search-by-image"
     },
     {
       "id": "pnidmkljnhbjfffciajlcpeldoljnidn",
       "name": "Linkwarden",
       "summary": "Saves pages to your Linkwarden collection.",
+      "about": "Saves the page you are on to Linkwarden, a collection of links that also keeps copies of the pages. It needs an account there, or a server of your own.",
       "author": "Linkwarden",
       "category": "Productivity",
       "license": "MIT",
-      "homepage": "https://github.com/linkwarden/browser-extension"
+      "homepage": "https://github.com/linkwarden/browser-extension",
+      "source": "https://github.com/linkwarden/browser-extension"
     },
     {
       "id": "eimadpbcbfnmbkopoojfekhnkhdbieeh",
       "name": "Dark Reader",
       "summary": "Gives every website a dark theme.",
+      "about": "Turns bright pages dark by working out new colours for each website. Brightness and contrast can be set for all websites or for one, and it can follow the time of day.",
       "author": "Dark Reader Ltd",
       "category": "Look and feel",
       "license": "MIT",
-      "homepage": "https://darkreader.org/"
+      "homepage": "https://darkreader.org/",
+      "source": "https://github.com/darkreader/darkreader"
     },
     {
       "id": "clngdbkpkpeebahjckkjfobafhncgmne",
       "name": "Stylus",
       "summary": "Changes how websites look, with styles from others or your own.",
+      "about": "Changes the look of websites with styles written in CSS. Install ones that others have made or write your own in its editor.",
       "author": "Stylus Team",
       "category": "Look and feel",
       "license": "GPL-3.0",
-      "homepage": "https://github.com/openstyles/stylus"
+      "homepage": "https://github.com/openstyles/stylus",
+      "source": "https://github.com/openstyles/stylus"
     },
     {
       "id": "jinjaccalgkegednnccohejagnlnfdag",
       "name": "Violentmonkey",
       "summary": "Runs user scripts that change how websites work.",
+      "about": "Runs small scripts that add to or change websites. Install them from places like Greasy Fork, or write your own.\n\nA script can do a lot on the pages it runs on, so only add ones you trust.",
       "author": "Violentmonkey",
       "category": "Developer tools",
       "license": "MIT",
-      "homepage": "https://violentmonkey.github.io/"
+      "homepage": "https://violentmonkey.github.io/",
+      "source": "https://github.com/violentmonkey/violentmonkey"
     },
     {
       "id": "hlepfoohegkhhmjieoechaddaejaokhf",
       "name": "Refined GitHub",
       "summary": "Makes GitHub simpler and adds useful features.",
+      "about": "Adds many small improvements to GitHub: clearer pages, useful buttons and shortcuts. Each of them can be turned off.",
       "author": "Federico Brigante and others",
       "category": "Developer tools",
       "license": "MIT",
-      "homepage": "https://github.com/refined-github/refined-github"
+      "homepage": "https://github.com/refined-github/refined-github",
+      "source": "https://github.com/refined-github/refined-github"
     },
     {
       "id": "fmkadmapgofadopljbjfkapdkoienihi",
       "name": "React Developer Tools",
       "summary": "Shows the React components of a page in the developer tools.",
+      "about": "Adds the Components and Profiler tabs to the developer tools, for websites made with React. See and change props and state, and find out what is slow to render.",
       "author": "Meta",
       "category": "Developer tools",
       "license": "MIT",
-      "homepage": "https://react.dev/"
+      "homepage": "https://react.dev/",
+      "source": "https://github.com/facebook/react"
     },
     {
       "id": "nhdogjmejiglipccpnnnanhbledajbpd",
       "name": "Vue.js devtools",
       "summary": "Shows the Vue components of a page in the developer tools.",
+      "about": "Adds a Vue tab to the developer tools, for websites made with Vue. Look at components, routes and Pinia stores, and follow events over time.",
       "author": "Vue.js Team",
       "category": "Developer tools",
       "license": "MIT",
-      "homepage": "https://devtools.vuejs.org/"
+      "homepage": "https://devtools.vuejs.org/",
+      "source": "https://github.com/vuejs/devtools"
     }
   ]
 }

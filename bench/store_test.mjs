@@ -1,7 +1,7 @@
-// Tests chrome://store. Usage: node store_test.mjs [outdir] [folder for screenshots] [--signed]
-// Opens a small window, because the question before installing is a window of its own; it is answered without the mouse.
-// Installs one real extension from the Chrome Web Store, so it needs the network. The profile is thrown away.
-// --signed also tests a newer catalogue and an extension that QuickWeb hosts itself. For that it signs a catalogue with the real key, only in memory.
+// Tests the extension store: its website, and what QuickWeb does with it. Usage: node store_test.mjs [outdir] [folder for screenshots] [--signed] [--only=website,install,outsiders,forged,others]
+// First run `node ../store/store.mjs mirror` and `build`: this serves the website from ../store/build on this computer.
+// Opens small windows, because the questions before adding and removing are windows of their own; they are answered without the mouse.
+// The profiles are thrown away. --signed also tests other catalogues. For that it signs them with the real key, only in memory.
 // Needs openssl, which comes with Git.
 import {exe} from './browser.mjs';
 import {sleep} from './cdp.mjs';
@@ -10,97 +10,141 @@ import {createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign
 import {createServer} from 'node:https';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
-import {join} from 'node:path';
-const [build = 'Baseline', shots] = process.argv.slice(2).filter(a => !a.startsWith('--')), signed = process.argv.includes('--signed');
+import {extname, join} from 'node:path';
+const [build = 'Baseline', shots] = process.argv.slice(2).filter(a => !a.startsWith('--')), signed = process.argv.includes('--signed'), only = process.argv.find(a => a.startsWith('--only='))?.slice(7).split(',');
 let failed = 0; const check = (name, ok, info = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); failed += !ok; };
-const until = async (test, ms = 6000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) { const r = await test(); if (r) return r; } return false; };
+const until = async (test, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) { const r = await test(); if (r) return r; } return false; };
 const temp = () => mkdtempSync(join(tmpdir(), 'qwstore-')), remove = dir => { try { rmSync(dir, {recursive: true, force: true, maxRetries: 5, retryDelay: 300}); } catch {} };
-const catalog = JSON.parse(readFileSync('../store/catalog.json', 'utf8')), text = readFileSync('../store/quickweb-store.txt', 'utf8');
-
-const start = async (flags, fn) => {
-  const dir = temp(), proc = spawn(exe(build), [`--user-data-dir=${dir}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--lang=en-US', '--disable-component-update', '--window-size=1100,850', '--window-position=40,40', ...flags, 'about:blank'], {stdio: 'ignore'});
-  let ws;
-  try {
-    const lines = await until(() => { try { const l = readFileSync(join(dir, 'DevToolsActivePort'), 'utf8').trim().split('\n'); return l.length === 2 && l; } catch {} }, 20000);
-    ws = new WebSocket(`ws://127.0.0.1:${lines[0].trim()}${lines[1].trim()}`); await new Promise(r => ws.onopen = r);
-    let id = 0; const pend = new Map(); ws.onmessage = e => { const m = JSON.parse(e.data); pend.get(m.id)?.(m); pend.delete(m.id); }; ws.onclose = () => { for (const p of pend.values()) p({error: 1}); };
-    const send = (method, params = {}, sessionId) => new Promise((r, j) => { pend.set(++id, m => m.error ? j(new Error(m.error.message ?? 'the browser has ended')) : r(m.result)); ws.send(JSON.stringify({id, method, params, sessionId})); });
-    const {targetId} = await send('Target.createTarget', {url: 'chrome://store/'}), {sessionId} = await send('Target.attachToTarget', {targetId, flatten: true});
-    const p = async js => { const r = await send('Runtime.evaluate', {expression: `(() => {${js}})()`, returnByValue: true}, sessionId); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
-    await until(() => p(`return document.querySelectorAll('#items article').length`).catch(() => 0), 10000);
-    // Answers the question of the installer; gives what it says.
-    const answer = name => new Promise(r => execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'uia.ps1', '-BrowserPid', proc.pid, '-Click', name], (e, out) => r(out)));
-    const shot = async name => { if (shots) writeFileSync(join(shots, name), (await send('Page.captureScreenshot', {}, sessionId)).data, 'base64'); };
-    return await fn({p, answer, shot, dir});
-  } finally {
-    const gone = new Promise(r => proc.once('exit', r)); if (ws?.readyState === 1) ws.send(JSON.stringify({id: 1e9, method: 'Browser.close'})); else proc.kill();
-    await Promise.race([gone, sleep(8000)]); await sleep(300); remove(dir);
-  }
-};
-const label = (p, id) => p(`return document.querySelector('button[data-id="${id}"]')?.textContent`), press = (p, id) => p(`document.querySelector('button[data-id="${id}"]').click()`), message = p => p(`return document.querySelector('#message').textContent`);
+const SITE = '../store/build', items = JSON.parse(readFileSync('../store/catalog.json', 'utf8')).items, text = readFileSync(`${SITE}/store/catalog.txt`, 'utf8'), catalog = JSON.parse(text.slice(text.indexOf('\n')));
+const vimium = catalog.items.find(i => i.file.startsWith('vimium-')), id = vimium.id;
 
 const cert = temp(), keyFile = join(cert, 'key.pem'), certFile = join(cert, 'cert.pem');
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', keyFile, '-out', certFile, '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost'], {stdio: 'ignore', env: {...process.env, MSYS_NO_PATHCONV: '1'}});
 const spki = createHash('sha256').update(createPublicKey(new X509Certificate(readFileSync(certFile)).toString()).export({type: 'spki', format: 'der'})).digest('base64');
-const serve = async files => {
-  const seen = [], server = createServer({key: readFileSync(keyFile), cert: readFileSync(certFile)}, (q, r) => { seen.push(q.url); const f = files[q.url]; r.writeHead(f ? 200 : 404); r.end(f); });
+const TYPES = {'.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.svg': 'image/svg+xml', '.txt': 'text/plain'};
+const CSP = "default-src 'none'; script-src 'self'; img-src 'self'; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+// The website, with the rules of the real server. `other` replaces files.
+const serve = async (other = {}) => {
+  other = {'/logo.svg': readFileSync('../branding/logo.svg'), ...other}; const seen = [], server = createServer({key: readFileSync(keyFile), cert: readFileSync(certFile)}, (q, r) => {
+    const path = q.url.split('?')[0]; seen.push(path);
+    const name = path === '/store/' ? '/store/index.html' : /^\/store\/(add|remove)\//.test(path) ? '/store/needs-quickweb.html' : path, file = [name, name + '.html'].find(f => extname(f) && existsSync(SITE + f));
+    const data = other[path] ?? (file && !path.includes('..') ? readFileSync(SITE + file) : undefined);
+    const type = TYPES[extname(other[path] ? path : file ?? '')] ?? 'application/octet-stream';
+    r.writeHead(data === undefined ? 404 : 200, {'Content-Type': other[path] && !extname(path) ? TYPES['.html'] : type, ...path.startsWith('/store/') ? {'Content-Security-Policy': CSP} : {}}); r.end(data);
+  });
   await new Promise(r => server.listen(0, '127.0.0.1', r)); const base = `https://localhost:${server.address().port}`;
-  return {seen, base, flags: [`--ignore-certificate-errors-spki-list=${spki}`, `--quickweb-store-url=${base}/list`], close: () => { server.close(); server.closeAllConnections(); }};
+  return {seen, other, base, close: () => { server.close(); server.closeAllConnections(); }};
 };
 
-const shop = () => start([], async ({p, answer, shot}) => {
-  const count = () => p(`return document.querySelectorAll('#items article').length`), n = catalog.items.length;
-  check('every extension is there', await count() === n, `${await count()} of ${n}`); await shot('store.png');
-  await p(`const s = document.querySelector('#search'); s.value = 'bitwarden'; s.dispatchEvent(new Event('input'))`);
-  const found = await p(`return [...document.querySelectorAll('#items h2')].map(e => e.textContent).join()`); check('search', /Bitwarden/.test(found) && await count() < 4, found);
-  await p(`const s = document.querySelector('#search'); s.value = 'zzzz'; s.dispatchEvent(new Event('input'))`); check('nothing found', await p(`return !document.querySelector('#empty').hidden`));
-  await p(`const s = document.querySelector('#search'); s.value = ''; s.dispatchEvent(new Event('input')); document.querySelectorAll('#categories button')[1].click()`);
-  const first = await p(`return document.querySelectorAll('#categories button')[1].textContent`); check('categories', await count() === catalog.items.filter(i => i.category === first).length, first);
-  await p(`document.querySelector('#categories button').click()`);
-  const item = catalog.items.find(i => /ublock origin lite/i.test(i.name)) ?? catalog.items[0], id = item.id;
-  await press(p, id); check('it says it is busy', await label(p, id) === 'Adding…');
-  const said = await answer('^Cancel$'); check('it asks before installing', /CLICKED/.test(said) && said.includes(item.name), said.replace(/\s+/g, ' ').slice(0, 260));
-  check('Cancel installs nothing', await until(async () => await label(p, id) === 'Add') && !await message(p), await message(p));
-  await press(p, id); await answer('^Add extension$');
-  check('Add extension installs it', await until(async () => await label(p, id) === 'Added', 20000) && (await message(p)).includes('has been added'), await message(p)); await shot('added.png');
-  await press(p, id); check('then the button leads to its settings', await until(() => p(`return location.href.startsWith('chrome://extensions/?id=${id}')`).catch(() => false)));
-});
+const start = async (site, fn, {dir = temp(), keep = false, flags = []} = {}) => {
+  rmSync(join(dir, 'DevToolsActivePort'), {force: true});  // of the time before
+  const proc = spawn(exe(build), [`--user-data-dir=${dir}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--lang=en-US', '--disable-component-update', '--window-size=1100,850', '--window-position=40,40', `--ignore-certificate-errors-spki-list=${spki}`, `--quickweb-store-url=${site.base}/store/`, ...flags, 'about:blank'], {stdio: 'ignore'});
+  let ws;
+  try {
+    const lines = await until(() => { try { const l = readFileSync(join(dir, 'DevToolsActivePort'), 'utf8').trim().split('\n'); return l.length === 2 && l; } catch {} }, 20000);
+    ws = new WebSocket(`ws://127.0.0.1:${lines[0].trim()}${lines[1].trim()}`); await new Promise((r, j) => { ws.onopen = r; ws.onerror = () => j(new Error('no connection to the browser')); });
+    let n = 0; const pend = new Map(); ws.onmessage = e => { const m = JSON.parse(e.data); pend.get(m.id)?.(m); pend.delete(m.id); }; ws.onclose = () => { for (const p of pend.values()) p({error: 1}); };
+    const send = (method, params = {}, sessionId) => new Promise((r, j) => { pend.set(++n, m => m.error ? j(new Error(m.error.message ?? 'the browser has ended')) : r(m.result)); ws.send(JSON.stringify({id: n, method, params, sessionId})); });
+    const open = async (path, browserContextId) => {
+      const {targetId} = await send('Target.createTarget', {url: 'about:blank', browserContextId}), {sessionId} = await send('Target.attachToTarget', {targetId, flatten: true});
+      const run = async (js, userGesture = false) => { const r = await send('Runtime.evaluate', {expression: `(() => {${js}})()`, returnByValue: true, userGesture}, sessionId); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
+      const page = {
+        run, go: async path => { const url = path.startsWith('https:') ? path : site.base + path; await send('Page.navigate', {url}, sessionId); await until(() => run(`return location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`).catch(() => false)); },
+        press: (gesture = true) => run(`document.querySelector('#button').click()`, gesture), label: () => run(`return document.querySelector('#button')?.textContent`).catch(() => ''), status: () => run(`return document.querySelector('#status')?.textContent`).catch(() => ''),
+        title: () => run('return document.title').catch(() => ''), state: () => run('return document.documentElement.dataset.quickwebStore'),
+        shot: async (name, size) => { if (!shots) return; if (size) { await send('Emulation.setDeviceMetricsOverride', {width: size[0], height: size[1], deviceScaleFactor: 1, mobile: size[0] < 600}, sessionId); await sleep(300); } writeFileSync(join(shots, name), (await send('Page.captureScreenshot', {}, sessionId)).data, 'base64'); if (size) await send('Emulation.clearDeviceMetricsOverride', {}, sessionId); },
+      };
+      await page.go(path); return page;
+    };
+    // Answers a question of the browser; gives what it says.
+    const answer = name => new Promise(r => execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'uia.ps1', '-BrowserPid', proc.pid, '-Click', name], (e, out) => r(out)));
+    return await fn({open, answer, send});
+  } finally {
+    const gone = new Promise(r => proc.once('exit', r)); if (ws?.readyState === 1) ws.send(JSON.stringify({id: 1e9, method: 'Browser.close'})); else proc.kill();
+    await Promise.race([gone, sleep(8000)]); await sleep(300); if (!keep) remove(dir);
+  }
+};
+const ADD = 'Add to QuickWeb', REMOVE = 'Remove from QuickWeb';
 
+const website = async () => {
+  const site = await serve(); try { await start(site, async ({open}) => {
+    const p = await open('/store/'), count = () => p.run(`return document.querySelectorAll('.card:not([hidden])').length`), type = value => p.run(`const s = document.querySelector('#search'); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('input'))`);
+    check('every extension is there, with its icon', await count() === items.length && await until(() => p.run(`document.querySelectorAll('.card img').forEach(i => i.loading = 'eager'); return [...document.querySelectorAll('img')].every(i => i.complete && i.naturalWidth)`)), `${await count()} of ${items.length}`);
+    check('QuickWeb isn\'t told to download QuickWeb', await until(() => p.run(`return getComputedStyle(document.querySelector('.needs')).display === 'none'`)));
+    await p.shot('store.png', [1280, 900]); await p.shot('store_phone.png', [390, 844]);
+    await type('bitwarden'); check('search', await count() === 1, await p.run(`return document.querySelector('.card:not([hidden]) h3').textContent`)); await type('zzzz'); check('nothing found', await count() === 0 && await p.run(`return document.querySelector('#empty').textContent.includes('zzzz')`)); await type('');
+    const links = await p.run(`return [...document.querySelectorAll('.card h3 a')].map(a => a.getAttribute('href'))`), bad = [];
+    for (const link of links) { await p.go(link); const ok = await p.run(`return document.querySelector('#button').dataset.id.length === 32 && document.querySelector('.facts dd').textContent && document.querySelector('.item__head img').naturalWidth && document.documentElement.scrollWidth <= innerWidth`); if (!ok) bad.push(link); }
+    check('every extension has a page', links.length === items.length && !bad.length, bad.join());
+    await p.go('/store/bitwarden'); await p.shot('item.png', [1280, 900]); await p.shot('item_phone.png', [390, 844]);
+  }); } finally { site.close(); }
+};
+
+const install = async () => {
+  const site = await serve(); try { await start(site, async ({open, answer}) => {
+    const p = await open('/store/vimium'); check('the button', await p.label() === ADD);
+    await p.press(); check('it says it is busy', await until(async () => await p.label() === 'Adding…', 2000));
+    let said = await answer('^Cancel$'); check('it asks before adding', /CLICKED/.test(said) && said.includes('Vimium'), said.replace(/\s+/g, ' ').slice(0, 300));
+    check('Cancel adds nothing', await until(async () => await p.label() === ADD) && !await p.status(), await p.status());
+    await p.press(); await answer('^Add extension$'); check('Add extension adds it', await until(async () => await p.label() === REMOVE, 20000), await p.status()); await p.shot('added.png');
+    check('the page stayed where it was', await p.run('return location.pathname') === '/store/vimium');
+    await p.go('/store/'); check('the list shows it', await until(() => p.run(`return document.querySelector('[data-item="${id}"] .card__state').textContent === 'Added'`)));
+    check('the website only learns about its own', await p.run(`return Object.keys(JSON.parse(document.documentElement.dataset.quickwebStore).items).join()`) === id);
+    await p.go('/store/vimium'); await until(async () => await p.label() === REMOVE); await p.press(); said = await answer('^Cancel$'); check('it asks before removing', /CLICKED/.test(said) && await p.label() === REMOVE, said.replace(/\s+/g, ' ').slice(0, 200));
+    await sleep(1500); await p.press(); await answer('^Remove$'); check('Remove removes it', await until(async () => await p.label() === ADD));
+  }); } finally { site.close(); }
+};
+
+const outsiders = async () => {
+  const EXPLAINED = 'That button only works in QuickWeb - QuickWeb', link = `<title>x</title><a id="button" href="/store/add/${id}">x</a><a id="store" href="/store/vimium">x</a>`;
+  const site = await serve({'/evil': link, '/store': link}); try { await start(site, async ({open, send}) => {
+    const p = await open('/store/vimium'); await until(() => p.state());
+    await p.press(false); check('a script can\'t press the button', await until(async () => await p.title() === EXPLAINED), await p.title());
+    for (const path of ['/evil', `${site.base.replace('localhost', '127.0.0.1')}/evil`]) { await p.go(path); await p.press(); check(`nor can another page (${path.slice(0, 14)})`, await until(async () => await p.title() === EXPLAINED), await p.title()); }
+    await p.go('/evil'); check('other pages learn nothing', await p.state() === undefined);
+    await p.run(`document.querySelector('#store').click()`, true); check('a link from elsewhere leads to a working page', await until(() => p.state().catch(() => 0)) && await p.label() === ADD);
+    await p.go(`/store/add/${id}`); check('an address that was typed is explained', await p.title() === EXPLAINED); check('no package was downloaded', !site.seen.some(path => path.endsWith('.crx')));
+    const {browserContextId} = await send('Target.createBrowserContext'), q = await open('/store/vimium', browserContextId);
+    check('Incognito says why it can\'t', await until(async () => /normal window/.test(await q.status())) && await q.run(`return document.querySelector('#button').hidden`), await q.status());
+  }); } finally { site.close(); }
+};
+
+const sealed = (json, key) => `${sign(null, Buffer.from('QuickWeb store\n' + json), key).toString('base64')}\n${json}`;
 const forged = async () => {
-  // A newer catalogue with one extension, signed by someone else.
-  const json = JSON.stringify({version: 9999, items: [catalog.items[0]]}), {privateKey} = generateKeyPairSync('ed25519');
-  const s = await serve({'/list': `${sign(null, Buffer.from('QuickWeb store\n' + json), privateKey).toString('base64')}\n${json}`});
-  try { await start(s.flags, async ({p}) => { await until(() => s.seen.length); await sleep(1500); check('a catalogue with a wrong signature is refused', s.seen.length === 1 && await p(`return document.querySelectorAll('#items article').length`) === catalog.items.length, `${s.seen.length} requests`); }); } finally { s.close(); }
-  const t = await serve({'/list': text.replace('"items"', '"items" ')});
-  try { await start(t.flags, async ({p}) => { await until(() => t.seen.length); await sleep(1500); check('and so is a changed one', t.seen.length === 1 && await p(`return document.querySelectorAll('#items article').length`) === catalog.items.length); }); } finally { t.close(); }
+  const site = await serve(), other = site.other, refuse = async (p, name) => { const n = site.seen.length; await p.press(); check(name, await until(async () => /couldn't be downloaded|couldn't be added/.test(await p.status())) && await p.label() === ADD && site.seen.length > n, await p.status()); };
+  try { await start(site, async ({open}) => {
+    const p = await open('/store/vimium'); await until(() => p.state());
+    other['/store/catalog.txt'] = sealed(JSON.stringify({...catalog, version: 9999}), generateKeyPairSync('ed25519').privateKey); await refuse(p, 'a catalogue signed by someone else is refused');
+    other['/store/catalog.txt'] = text.replace('"items"', '"items" '); await refuse(p, 'and so is a changed one');
+    check('nothing was downloaded', !site.seen.some(path => path.endsWith('.crx'))); delete other['/store/catalog.txt'];
+    const file = `/store/files/${vimium.file}`; other[file] = readFileSync(`${SITE}/store/files/${catalog.items.find(i => i.file.startsWith('stylus-')).file}`); await refuse(p, 'another package in its place is refused');
+    other[file] = Buffer.concat([readFileSync(SITE + file), Buffer.from('x')]); await refuse(p, 'and so is a changed package'); await p.shot('refused.png');
+  }); } finally { site.close(); }
 };
 
-const hosted = async () => {
+const others = async () => {
   // Packs a small extension the way store.mjs does.
-  const key = generateKeyPairSync('rsa', {modulusLength: 2048}), der = key.publicKey.export({type: 'spki', format: 'der'}), raw = createHash('sha256').update(der).digest().subarray(0, 16), id = [...raw.toString('hex')].map(d => String.fromCharCode(97 + parseInt(d, 16))).join('');
-  const dir = temp(), src = join(dir, 'src'); mkdirSync(src); writeFileSync(join(src, 'manifest.json'), JSON.stringify({manifest_version: 3, name: 'Hosted here', version: '1.0', description: 'A test', permissions: ['tabs']}));
+  const key = generateKeyPairSync('rsa', {modulusLength: 2048}), der = key.publicKey.export({type: 'spki', format: 'der'}), raw = createHash('sha256').update(der).digest().subarray(0, 16), own = [...raw.toString('hex')].map(d => String.fromCharCode(97 + parseInt(d, 16))).join('');
+  const dir = temp(), src = join(dir, 'src'); mkdirSync(src); writeFileSync(join(src, 'manifest.json'), JSON.stringify({manifest_version: 3, name: 'Our own', version: '1.0', description: 'A test', permissions: ['tabs']}));
   execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-a', '-c', '-f', join(dir, 'a.zip'), '-C', src, 'manifest.json']); const zip = readFileSync(join(dir, 'a.zip')); remove(dir);
   const field = (n, d) => { const v = x => { const b = []; do { b.push(x % 128 | (x > 127 ? 128 : 0)); x = Math.floor(x / 128); } while (x); return Buffer.from(b); }; return Buffer.concat([v(n * 8 + 2), v(d.length), d]); };
   const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; }, data = field(1, raw), sig = sign('sha256', Buffer.concat([Buffer.from('CRX3 SignedData\0'), u32(data.length), data, zip]), key.privateKey);
-  const header = Buffer.concat([field(2, Buffer.concat([field(1, der), field(2, sig)])), field(10000, data)]), crx = Buffer.concat([Buffer.from('Cr24'), u32(3), u32(header.length), header, zip]);
-  const files = {'/good.crx': crx, '/bad.crx': Buffer.concat([crx, Buffer.from('x')])}, s = await serve(files), hash = createHash('sha256').update(crx).digest('hex');
-  const item = (id, name, url) => ({id, name, summary: 'A test', author: 'Me', category: 'Test', license: 'MIT', homepage: 'https://example.com/', package: {url: s.base + url, sha256: hash}});
-  const update = createPrivateKey(readFileSync(join(homedir(), '.quickweb', 'update-signing-key.pem')));
-  const list = version => { for (const url of ['good', 'bad']) { const json = JSON.stringify({version, items: [item(id, 'Hosted here', `/${url}.crx`)]}); files[`/${url}`] = `${sign(null, Buffer.from('QuickWeb store\n' + json), update).toString('base64')}\n${json}`; } };
-  list(catalog.version + 1);
+  const header = Buffer.concat([field(2, Buffer.concat([field(1, der), field(2, sig)])), field(10000, data)]), crx = Buffer.concat([Buffer.from('Cr24'), u32(3), u32(header.length), header, zip]), hash = createHash('sha256').update(crx).digest('hex');
+  const update = createPrivateKey(readFileSync(join(homedir(), '.quickweb', 'update-signing-key.pem'))), list = (version, chrome) => sealed(JSON.stringify({version, items: [{id: own, file: 'own-1.0.crx', sha256: hash, chrome}]}), update);
+  const other = {'/store/own.html': readFileSync(`${SITE}/store/vimium.html`, 'utf8').replaceAll(id, own), '/store/files/own-1.0.crx': crx, '/store/catalog.txt': list(catalog.version + 1, true)}, site = await serve(other), profile = temp();
   try {
-    files['/list'] = files['/bad'];
-    await start(s.flags, async ({p}) => {
-      check('a newer catalogue replaces the old one', await until(async () => await p(`return document.querySelectorAll('#items article').length`) === 1));
-      await press(p, id); check('a package that isn\'t the one in the catalogue is refused', await until(async () => (await message(p)).includes('couldn\'t be added'), 10000), await message(p));
-    });
-    files['/list'] = files['/good'];
-    await start(s.flags, async ({p, answer}) => {
-      await until(() => label(p, id)); await press(p, id); const said = await answer('^Add extension$');
-      check('a package that QuickWeb hosts can be installed', await until(async () => await label(p, id) === 'Added', 10000), `${await message(p)} ${said.replace(/\s+/g, ' ').slice(0, 200)}`);
-    });
-  } finally { s.close(); }
+    await start(site, async ({open, answer}) => {
+      const p = await open('/store/own.html'); await until(() => p.state()); await p.press();
+      check('a package without Google\'s signature can\'t pass for one from the Chrome Web Store', await until(async () => /couldn't be added/.test(await p.status())), await p.status());
+      site.other['/store/catalog.txt'] = list(catalog.version + 2, false); await p.press(); const said = await answer('^Add extension$');
+      check('an extension of our own can be added', await until(async () => await p.label() === REMOVE), said.replace(/\s+/g, ' ').slice(0, 200));
+      await p.go('/store/vimium'); await p.press(); check('one that was taken out can\'t', await until(async () => /isn't in the store/.test(await p.status())), await p.status());
+    }, {dir: profile, keep: true});
+    delete site.other['/store/catalog.txt'];
+    await start(site, async ({open}) => { const p = await open('/store/vimium'); await until(() => p.state()); await p.press(); check('an older catalogue is refused, also after a restart', await until(async () => /couldn't be downloaded/.test(await p.status())), await p.status()); }, {dir: profile});
+  } finally { site.close(); }
 };
 
-for (const r of await Promise.allSettled([shop(), forged(), ...(signed ? [hosted()] : [])])) if (r.reason) check('no errors', false, r.reason.stack);
+const tests = {website, install, outsiders, forged, others};
+for (const group of only ? [only.map(name => tests[name])] : [[website, install], [outsiders, forged], signed ? [others] : []]) for (const r of await Promise.allSettled(group.map(f => { const began = Date.now(); return f().finally(() => console.log(`      ${f.name}: ${Math.round((Date.now() - began) / 1000)} s`)); }))) if (r.reason) check('no errors', false, r.reason.stack);
 remove(cert); console.log(failed ? `${failed} failed` : 'all passed'); process.exit(failed ? 1 : 0);

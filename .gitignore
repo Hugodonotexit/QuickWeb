@@ -10,3 +10,4 @@ bench/results/
 QuickWebSetup.exe
 quickweb-update.txt
 *.pem
+store/build/

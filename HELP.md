@@ -81,7 +81,7 @@ Keep the recovery codes that websites give you somewhere else, in case you lose 
 ## Other parts
 
 ### Extensions
-QuickWeb has a small store of its own at `chrome://store`, with open-source extensions. They are downloaded from the Chrome Web Store, and QuickWeb shows what each may do before it is added. You can also install any other extension from the Chrome Web Store. Extensions from other places can only be loaded with the developer mode on the Extensions page.
+QuickWeb has a small store of its own at [quickweb.zetalon.com/store](https://quickweb.zetalon.com/store/), with open-source extensions. Open one and press **Add to QuickWeb**; QuickWeb shows what it may do before it is added. The same button removes it again. You can also install any other extension from the Chrome Web Store. Extensions from other places can only be loaded with the developer mode on the Extensions page.
 
 ### Tab groups
 Right-click a tab to put it in a group. Tabs opened from a page can join its group by themselves.

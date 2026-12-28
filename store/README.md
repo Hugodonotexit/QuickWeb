@@ -1,6 +1,6 @@
 # The extension store
 
-`chrome://store` in QuickWeb shows the extensions listed in [catalog.json](catalog.json).
+https://quickweb.zetalon.com/store/ shows the extensions listed in [catalog.json](catalog.json). QuickWeb adds one when you press **Add to QuickWeb** there.
 
 ## Suggest an extension
 
@@ -16,27 +16,36 @@ Open a pull request that adds it to `catalog.json`. It has to:
   "id": "the 32 letters at the end of its address in the Chrome Web Store",
   "name": "Name",
   "summary": "What it does, in one sentence.",
+  "about": "A few sentences more for its page.\n\nThis starts a new paragraph.",
   "author": "Who makes it",
   "category": "One of those already used",
   "license": "MIT",
-  "homepage": "https://github.com/…"
+  "homepage": "https://…",
+  "source": "https://github.com/…"
 }
 ```
 
-Then run `node store/store.mjs check`, which downloads every extension and looks at its manifest. Only change `catalog.json`: the other files are made when the maintainer signs the catalogue.
+Then run `node store/store.mjs check`, which downloads every extension and looks at its manifest. Only change `catalog.json`: `packages.json` and `catalog.txt` are made when the maintainer updates the store.
 
 ## How it works
 
-- `quickweb-store.txt` is the catalogue with an Ed25519 signature. QuickWeb downloads it when the page is opened, and ignores it if the signature is wrong or the version isn't higher than the one it has.
-- The extensions themselves come from the Chrome Web Store and have to carry its signature. QuickWeb asks before it adds one, and lists what the extension may do.
-- An extension can also be hosted here, with a `package` that names its address and SHA-256. None is yet.
+- The website is plain files on quickweb.zetalon.com, made from `catalog.json`, `web/` and the extensions themselves. The icons, versions and permissions on it come from the packages.
+- The packages are copies from the Chrome Web Store, unchanged and with its signature. Once added, an extension gets its updates from the Chrome Web Store.
+- `catalog.txt` lists the packages with their SHA-256, and has an Ed25519 signature. When you press the button, QuickWeb downloads the list and the package, and refuses them if the signature or the SHA-256 is wrong, or if the list is older than one it has seen. So someone who breaks into the server can't change what QuickWeb adds.
+- QuickWeb asks before it adds or removes an extension. The button only works on the store's own pages, when you press it yourself.
+- An extension can also be packaged here instead of coming from the Chrome Web Store. It then gets its updates from this server. None does yet.
 
 ## For the maintainer
 
 ```bash
-node store/store.mjs check          # test every extension
-node store/store.mjs sign           # sign catalog.json; pushing it to main publishes it
-node store/store.mjs pack <folder>  # package an extension that is hosted here
+node store/store.mjs update         # everything below up to publish, in one go
+node store/store.mjs mirror         # get the newest version of every extension
+node store/store.mjs sign           # sign the list
+node store/store.mjs build          # make the website in store/build
+node store/store.mjs publish        # upload it
+node store/store.mjs pack <folder>  # package an extension of our own
 ```
 
-`sign` needs the key in `~/.quickweb`. `pack` makes a key per extension in `~/.quickweb/extensions`. Back them up: an extension whose key is lost can't be updated.
+`sign` needs the key in `~/.quickweb`. `pack` makes a key per extension in `~/.quickweb/extensions`. Back them up: an extension whose key is lost can't be updated. `publish` uses `ssh second`, or the server in `QUICKWEB_STORE_SERVER`.
+
+To test the store in QuickWeb without the server, run `node store_test.mjs` in `bench`.

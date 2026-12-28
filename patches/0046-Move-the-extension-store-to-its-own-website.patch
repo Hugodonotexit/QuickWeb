@@ -1,0 +1,2558 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 22:05:27 +1030
+Subject: [PATCH] Move the extension store to its own website
+
+chrome://store is gone. The store is at https://quickweb.zetalon.com/store/,
+and QuickWeb adds or removes an extension when its button is pressed there.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .gn                                           |   1 -
+ chrome/browser/BUILD.gn                       |   7 +-
+ ...ent_browser_client_navigation_throttles.cc |   2 +
+ chrome/browser/prefs/BUILD.gn                 |   1 +
+ chrome/browser/prefs/browser_prefs.cc         |   2 +
+ chrome/browser/quickweb_store/BUILD.gn        |  57 ++-
+ .../browser/quickweb_store/store_catalog.cc   |  62 +--
+ chrome/browser/quickweb_store/store_catalog.h |  32 +-
+ .../quickweb_store/store_catalog_unittest.cc  |  90 ++---
+ chrome/browser/quickweb_store/store_prefs.cc  |  15 +
+ chrome/browser/quickweb_store/store_prefs.h   |  20 +
+ .../quickweb_store/store_tab_helper.cc        | 380 ++++++++++++++++++
+ .../browser/quickweb_store/store_tab_helper.h | 116 ++++++
+ .../browser/quickweb_store/store_throttle.cc  |  77 ++++
+ .../browser/quickweb_store/store_throttle.h   |  35 ++
+ chrome/browser/quickweb_store/store_url.cc    |  61 +++
+ chrome/browser/quickweb_store/store_url.h     |  32 ++
+ .../quickweb_store/store_url_unittest.cc      |  50 +++
+ chrome/browser/resources/BUILD.gn             |   5 +-
+ .../browser/resources/quickweb_store/BUILD.gn |  31 --
+ .../browser/resources/quickweb_store/app.css  | 191 ---------
+ .../browser/resources/quickweb_store/app.ts   | 188 ---------
+ .../resources/quickweb_store/index.html       |  30 --
+ .../quickweb_store/quickweb-store.txt         |   2 -
+ chrome/browser/ui/BUILD.gn                    |   4 +
+ chrome/browser/ui/chrome_pages.cc             |   3 +-
+ chrome/browser/ui/incognito_allowed_url.cc    |   1 -
+ chrome/browser/ui/webui/BUILD.gn              |   1 -
+ .../browser/ui/webui/chrome_web_ui_configs.cc |   2 -
+ .../browser/ui/webui/quickweb_store/BUILD.gn  |  36 --
+ .../ui/webui/quickweb_store/store_handler.cc  | 327 ---------------
+ .../ui/webui/quickweb_store/store_handler.h   |  88 ----
+ .../ui/webui/quickweb_store/store_ui.cc       |  32 --
+ .../ui/webui/quickweb_store/store_ui.h        |  38 --
+ chrome/chrome_paks.gni                        |   6 +-
+ chrome/common/webui_url_constants.h           |   2 -
+ extensions/browser/webstore_installer.h       |   9 +-
+ tools/gritsettings/resource_ids.spec          |   4 -
+ 38 files changed, 931 insertions(+), 1109 deletions(-)
+ create mode 100644 chrome/browser/quickweb_store/store_prefs.cc
+ create mode 100644 chrome/browser/quickweb_store/store_prefs.h
+ create mode 100644 chrome/browser/quickweb_store/store_tab_helper.cc
+ create mode 100644 chrome/browser/quickweb_store/store_tab_helper.h
+ create mode 100644 chrome/browser/quickweb_store/store_throttle.cc
+ create mode 100644 chrome/browser/quickweb_store/store_throttle.h
+ create mode 100644 chrome/browser/quickweb_store/store_url.cc
+ create mode 100644 chrome/browser/quickweb_store/store_url.h
+ create mode 100644 chrome/browser/quickweb_store/store_url_unittest.cc
+ delete mode 100644 chrome/browser/resources/quickweb_store/BUILD.gn
+ delete mode 100644 chrome/browser/resources/quickweb_store/app.css
+ delete mode 100644 chrome/browser/resources/quickweb_store/app.ts
+ delete mode 100644 chrome/browser/resources/quickweb_store/index.html
+ delete mode 100644 chrome/browser/resources/quickweb_store/quickweb-store.txt
+ delete mode 100644 chrome/browser/ui/webui/quickweb_store/BUILD.gn
+ delete mode 100644 chrome/browser/ui/webui/quickweb_store/store_handler.cc
+ delete mode 100644 chrome/browser/ui/webui/quickweb_store/store_handler.h
+ delete mode 100644 chrome/browser/ui/webui/quickweb_store/store_ui.cc
+ delete mode 100644 chrome/browser/ui/webui/quickweb_store/store_ui.h
+
+diff --git a/.gn b/.gn
+index 8eecd8ec12..8acd030feb 100644
+--- a/.gn
++++ b/.gn
+@@ -213,7 +213,6 @@ no_check_generated_targets = [
+   "//chrome/browser/resources/tab_strip_internals:resources",
+   "//chrome/browser/resources/updater:resources",
+   "//chrome/browser/resources/quickweb_authenticator:resources",
+-  "//chrome/browser/resources/quickweb_store:resources",
+   "//chrome/browser/resources/usb_internals:resources",
+   "//chrome/browser/resources/user_education_internals:resources",
+   "//chrome/browser/resources/watermark:resources",
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index b8ea194e59..403948c9c3 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1739,6 +1739,8 @@ source_set("core") {
+       "//chrome/browser/quickweb_authenticator:prefs",
+       "//chrome/browser/quickweb_site_warnings",
+       "//chrome/browser/quickweb_site_warnings:prefs",
++      "//chrome/browser/quickweb_store",
++      "//chrome/browser/quickweb_store:prefs",
+       "//chrome/browser/quickweb_update",
+       "//chrome/browser/quickweb_update:prefs",
+       "//chrome/browser/shortcuts",
+@@ -3348,7 +3350,10 @@ source_set("browser") {
+     ]
+   }
+   if (is_win) {
+-    deps += [ "//chrome/browser/quickweb_site_warnings:impl" ]
++    deps += [
++      "//chrome/browser/quickweb_site_warnings:impl",
++      "//chrome/browser/quickweb_store:impl",
++    ]
+   }
+   if (is_win || is_chromeos) {
+     deps += [
+diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+index 1c03bf0857..f15263fb2b 100644
+--- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
++++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+@@ -164,6 +164,7 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include "chrome/browser/quickweb_site_warnings/site_warnings_throttle.h"
++#include "chrome/browser/quickweb_store/store_throttle.h"
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+@@ -429,6 +430,7 @@ void CreateAndAddChromeThrottlesForNavigation(
+ 
+ #if BUILDFLAG(IS_WIN)
+   quickweb_site_warnings::SiteWarningsThrottle::MaybeCreateAndAdd(registry);
++  quickweb_store::StoreThrottle::MaybeCreateAndAdd(registry);
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+   PDFIFrameNavigationThrottle::MaybeCreateAndAdd(registry);
+diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
+index 58e691b3af..17585d478a 100644
+--- a/chrome/browser/prefs/BUILD.gn
++++ b/chrome/browser/prefs/BUILD.gn
+@@ -368,6 +368,7 @@ source_set("impl") {
+       "//chrome/browser/os_crypt",
+       "//chrome/browser/quickweb_authenticator:prefs",
+       "//chrome/browser/quickweb_site_warnings:prefs",
++      "//chrome/browser/quickweb_store:prefs",
+       "//chrome/browser/quickweb_update:prefs",
+       "//chrome/browser/ui:network_profile_bubble",
+       "//chrome/browser/webnn",
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index 5387f44cdf..1747b79f45 100644
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -530,6 +530,7 @@
+ #include "chrome/browser/os_crypt/app_bound_encryption_provider_win.h"
+ #include "chrome/browser/quickweb_authenticator/authenticator_prefs.h"
+ #include "chrome/browser/quickweb_site_warnings/site_warnings_prefs.h"
++#include "chrome/browser/quickweb_store/store_prefs.h"
+ #include "chrome/browser/quickweb_update/quickweb_update_prefs.h"
+ #include "chrome/browser/webnn/webnn_prefs.h"
+ #include "components/os_crypt/async/browser/dpapi_key_provider.h"
+@@ -2034,6 +2035,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+   registry->RegisterStringPref(prefs::kPreviousIsolationState, std::string());
+   registry->RegisterBooleanPref(prefs::kForegroundLaunchOnLogin, false);
+   quickweb_site_warnings::RegisterLocalStatePrefs(registry);
++  quickweb_store::RegisterLocalStatePrefs(registry);
+   quickweb_update::RegisterLocalStatePrefs(registry);
+   registry->RegisterBooleanPref(prefs::kStartupLaunchInfobarAccepted, false);
+   registry->RegisterTimePref(prefs::kStartupLaunchInfobarLastDeclinedTime,
+diff --git a/chrome/browser/quickweb_store/BUILD.gn b/chrome/browser/quickweb_store/BUILD.gn
+index fc702bf237..a2141aed26 100644
+--- a/chrome/browser/quickweb_store/BUILD.gn
++++ b/chrome/browser/quickweb_store/BUILD.gn
+@@ -6,10 +6,22 @@ import("//testing/test.gni")
+ 
+ assert(is_win, "The store is only for Windows")
+ 
+-source_set("quickweb_store") {
++source_set("prefs") {
++  sources = [
++    "store_prefs.cc",
++    "store_prefs.h",
++  ]
++
++  deps = [ "//components/prefs" ]
++}
++
++# What the store has, without the parts that need a browser.
++source_set("catalog") {
+   sources = [
+     "store_catalog.cc",
+     "store_catalog.h",
++    "store_url.cc",
++    "store_url.h",
+   ]
+ 
+   public_deps = [
+@@ -20,6 +32,45 @@ source_set("quickweb_store") {
+   deps = [
+     "//chrome/installer/util:with_no_strings",
+     "//components/crx_file",
++    "//net",
++  ]
++}
++
++source_set("quickweb_store") {
++  sources = [
++    "store_tab_helper.h",
++    "store_throttle.h",
++  ]
++
++  public_deps = [
++    ":catalog",
++    "//base",
++    "//chrome/browser/extensions",
++    "//content/public/browser",
++    "//extensions/browser",
++  ]
++}
++
++source_set("impl") {
++  sources = [
++    "store_tab_helper.cc",
++    "store_throttle.cc",
++  ]
++
++  public_deps = [ ":quickweb_store" ]
++
++  deps = [
++    ":prefs",
++    "//chrome/browser:browser_process",
++    "//chrome/browser/profiles:profile",
++    "//chrome/common",
++    "//components/crx_file",
++    "//components/prefs",
++    "//extensions/common",
++    "//net",
++    "//services/network/public/cpp",
++    "//services/network/public/mojom",
++    "//url",
+   ]
+ }
+ 
+@@ -28,14 +79,16 @@ test("quickweb_unittests") {
+   sources = [
+     "//chrome/browser/quickweb_authenticator/cloud_folders_unittest.cc",
+     "store_catalog_unittest.cc",
++    "store_url_unittest.cc",
+   ]
+   deps = [
+-    ":quickweb_store",
++    ":catalog",
+     "//base",
+     "//base/test:run_all_unittests",
+     "//base/test:test_support",
+     "//chrome/browser/quickweb_authenticator",
+     "//crypto",
+     "//testing/gtest",
++    "//url",
+   ]
+ }
+diff --git a/chrome/browser/quickweb_store/store_catalog.cc b/chrome/browser/quickweb_store/store_catalog.cc
+index 6a2b2bd8b6..dc64452c6a 100644
+--- a/chrome/browser/quickweb_store/store_catalog.cc
++++ b/chrome/browser/quickweb_store/store_catalog.cc
+@@ -22,61 +22,33 @@ constexpr std::string_view kSignedPrefix = "QuickWeb store\n";
+ 
+ constexpr size_t kSha256Digits = 64;
+ 
+-bool ReadText(const base::DictValue& dict,
+-              std::string_view key,
+-              std::string& text) {
+-  const std::string* value = dict.FindString(key);
+-  if (!value || value->empty()) {
+-    return false;
+-  }
+-  text = *value;
+-  return true;
+-}
+-
+-bool ReadLink(const base::DictValue& dict, std::string_view key, GURL& url) {
+-  const std::string* value = dict.FindString(key);
+-  url = value ? GURL(*value) : GURL();
+-  return url.is_valid() && url.SchemeIs(url::kHttpsScheme);
++// Only plain names, so that they can't lead anywhere else.
++bool IsFileName(std::string_view name) {
++  return name.ends_with(".crx") && !name.starts_with('.') &&
++         std::ranges::all_of(name, [](char c) {
++           return base::IsAsciiLower(c) || base::IsAsciiDigit(c) || c == '-' ||
++                  c == '.';
++         });
+ }
+ 
+ std::optional<StoreItem> ReadItem(const base::Value& value) {
+   const base::DictValue* dict = value.GetIfDict();
+-  StoreItem item;
+-  if (!dict || !ReadText(*dict, "id", item.id) ||
+-      !crx_file::id_util::IdIsValid(item.id) ||
+-      !ReadText(*dict, "name", item.name) ||
+-      !ReadText(*dict, "summary", item.summary) ||
+-      !ReadText(*dict, "author", item.author) ||
+-      !ReadText(*dict, "category", item.category) ||
+-      !ReadText(*dict, "license", item.license) ||
+-      !ReadLink(*dict, "homepage", item.homepage)) {
++  const std::string* id = dict ? dict->FindString("id") : nullptr;
++  const std::string* file = dict ? dict->FindString("file") : nullptr;
++  const std::string* sha256 = dict ? dict->FindString("sha256") : nullptr;
++  if (!id || !crx_file::id_util::IdIsValid(*id) || !file ||
++      !IsFileName(*file) || !sha256 || sha256->size() != kSha256Digits ||
++      !std::ranges::all_of(*sha256, base::IsHexDigit<char>)) {
+     return std::nullopt;
+   }
+-  // An incomplete package mustn't turn into an item of the Chrome Web Store.
+-  if (const base::Value* package_value = dict->Find("package")) {
+-    const base::DictValue* package = package_value->GetIfDict();
+-    StorePackage result;
+-    if (!package || !ReadLink(*package, "url", result.url) ||
+-        !ReadText(*package, "sha256", result.sha256) ||
+-        result.sha256.size() != kSha256Digits ||
+-        !std::ranges::all_of(result.sha256, base::IsHexDigit<char>)) {
+-      return std::nullopt;
+-    }
+-    result.sha256 = base::ToLowerASCII(result.sha256);
+-    item.package = std::move(result);
+-  }
+-  return item;
++  // A missing "chrome" means less trust, not more: the package is then treated
++  // as one from outside the Chrome Web Store.
++  return StoreItem{*id, *file, base::ToLowerASCII(*sha256),
++                   dict->FindBool("chrome").value_or(false)};
+ }
+ 
+ }  // namespace
+ 
+-StoreItem::StoreItem() = default;
+-StoreItem::StoreItem(const StoreItem&) = default;
+-StoreItem::StoreItem(StoreItem&&) = default;
+-StoreItem& StoreItem::operator=(const StoreItem&) = default;
+-StoreItem& StoreItem::operator=(StoreItem&&) = default;
+-StoreItem::~StoreItem() = default;
+-
+ StoreCatalog::StoreCatalog() = default;
+ StoreCatalog::StoreCatalog(StoreCatalog&&) = default;
+ StoreCatalog& StoreCatalog::operator=(StoreCatalog&&) = default;
+diff --git a/chrome/browser/quickweb_store/store_catalog.h b/chrome/browser/quickweb_store/store_catalog.h
+index 096f9c3d28..3c9d7388da 100644
+--- a/chrome/browser/quickweb_store/store_catalog.h
++++ b/chrome/browser/quickweb_store/store_catalog.h
+@@ -12,34 +12,20 @@
+ #include <vector>
+ 
+ #include "base/containers/span.h"
+-#include "url/gurl.h"
+ 
+ namespace quickweb_store {
+ 
+-// An extension package that QuickWeb hosts itself.
+-struct StorePackage {
+-  GURL url;            // Always https.
+-  std::string sha256;  // Lower case hexadecimal.
+-};
+-
++// An extension in the store. Its name, picture and so on are only on the
++// website: here is just what QuickWeb needs to install the right thing.
+ struct StoreItem {
+-  StoreItem();
+-  StoreItem(const StoreItem&);
+-  StoreItem(StoreItem&&);
+-  StoreItem& operator=(const StoreItem&);
+-  StoreItem& operator=(StoreItem&&);
+-  ~StoreItem();
+-
+   std::string id;
+-  std::string name;
+-  std::string summary;
+-  std::string author;
+-  std::string category;
+-  std::string license;
+-  GURL homepage;  // Always https.
++  std::string file;    // A plain file name, in the folder files/ of the store.
++  std::string sha256;  // Of that file, in lower case hexadecimal.
+ 
+-  // Without this, the extension comes from the Chrome Web Store.
+-  std::optional<StorePackage> package;
++  // Whether this is a copy of a package from the Chrome Web Store. It then has
++  // to carry the signature of the Chrome Web Store too, and gets its updates
++  // from there.
++  bool from_chrome_web_store = false;
+ };
+ 
+ struct StoreCatalog {
+@@ -55,7 +41,7 @@ struct StoreCatalog {
+ };
+ 
+ // Reads the catalogue as store/store.mjs signs it. Returns nothing unless
+-// `public_key` signed it. Leaves out items that aren't complete.
++// `public_key` signed it. Leaves out items that aren't right.
+ std::optional<StoreCatalog> ReadStoreCatalog(
+     std::string_view text,
+     base::span<const uint8_t, 32> public_key);
+diff --git a/chrome/browser/quickweb_store/store_catalog_unittest.cc b/chrome/browser/quickweb_store/store_catalog_unittest.cc
+index 0276f8bbf6..d7bc75acf7 100644
+--- a/chrome/browser/quickweb_store/store_catalog_unittest.cc
++++ b/chrome/browser/quickweb_store/store_catalog_unittest.cc
+@@ -18,10 +18,8 @@
+ namespace quickweb_store {
+ namespace {
+ 
+-constexpr char kItem[] =
+-    R"({"id":"abcdefghijklmnopabcdefghijklmnop","name":"N","summary":"S",)"
+-    R"("author":"A","category":"C","license":"MIT",)"
+-    R"("homepage":"https://example.com/"%s})";
++constexpr char kId[] = "abcdefghijklmnopabcdefghijklmnop";
++constexpr char kOtherId[] = "bbcdefghijklmnopabcdefghijklmnop";
+ 
+ class StoreCatalogTest : public testing::Test {
+  protected:
+@@ -38,10 +36,12 @@ class StoreCatalogTest : public testing::Test {
+     return ReadStoreCatalog(text, key_.ToEd25519PublicKey());
+   }
+ 
+-  std::string Item(const std::string& extra) {
+-    std::string item = kItem;
+-    base::ReplaceFirstSubstringAfterOffset(&item, 0, "%s", extra);
+-    return item;
++  std::string Item(const std::string& id = kId,
++                   const std::string& file = "name-1.0.crx",
++                   const std::string& sha256 = std::string(64, 'A'),
++                   const std::string& extra = "") {
++    return base::StrCat({R"({"id":")", id, R"(","file":")", file,
++                         R"(","sha256":")", sha256, "\"", extra, "}"});
+   }
+ 
+   std::string Catalog(const std::string& items) {
+@@ -53,67 +53,57 @@ class StoreCatalogTest : public testing::Test {
+ };
+ 
+ TEST_F(StoreCatalogTest, ReadsItems) {
+-  const auto catalog = Read(Sign(Catalog(Item(""))));
++  const auto catalog = Read(Sign(Catalog(base::StrCat(
++      {Item(), ",",
++       Item(kOtherId, "b.crx", std::string(64, 'b'), R"(,"chrome":true)")}))));
+   ASSERT_TRUE(catalog);
+   EXPECT_EQ(3, catalog->version);
+-  ASSERT_EQ(1u, catalog->items.size());
+-  EXPECT_EQ("N", catalog->items[0].name);
+-  EXPECT_FALSE(catalog->items[0].package);
+-  EXPECT_TRUE(catalog->Find("abcdefghijklmnopabcdefghijklmnop"));
+-  EXPECT_FALSE(catalog->Find("bbcdefghijklmnopabcdefghijklmnop"));
++  ASSERT_EQ(2u, catalog->items.size());
++  const StoreItem* item = catalog->Find(kId);
++  ASSERT_TRUE(item);
++  EXPECT_EQ("name-1.0.crx", item->file);
++  EXPECT_EQ(std::string(64, 'a'), item->sha256);
++  EXPECT_FALSE(item->from_chrome_web_store);
++  ASSERT_TRUE(catalog->Find(kOtherId));
++  EXPECT_TRUE(catalog->Find(kOtherId)->from_chrome_web_store);
++  EXPECT_FALSE(catalog->Find("cbcdefghijklmnopabcdefghijklmnop"));
+ }
+ 
+ TEST_F(StoreCatalogTest, RefusesWhatIsNotSigned) {
+-  const std::string signed_text = Sign(Catalog(Item("")));
++  const std::string signed_text = Sign(Catalog(Item()));
+   std::string changed = signed_text;
+-  base::ReplaceFirstSubstringAfterOffset(&changed, 0, "example.com",
+-                                         "example.org");
++  base::ReplaceFirstSubstringAfterOffset(&changed, 0, "name-1", "name-2");
+   EXPECT_FALSE(Read(changed));
+-  EXPECT_FALSE(Read(Catalog(Item(""))));
++  EXPECT_FALSE(Read(Catalog(Item())));
+   EXPECT_FALSE(Read(""));
+   // Signed by another key than the one of the releases.
+   EXPECT_FALSE(ReadStoreCatalog(signed_text));
+ }
+ 
+ TEST_F(StoreCatalogTest, RefusesSignatureForUpdates) {
+-  EXPECT_FALSE(Read(Sign(Catalog(Item("")), "QuickWeb update\n")));
+-}
+-
+-TEST_F(StoreCatalogTest, ReadsPackage) {
+-  const std::string hash(64, 'A');
+-  const auto catalog = Read(Sign(Catalog(Item(base::StrCat(
+-      {R"(,"package":{"url":"https://example.com/a.crx","sha256":")", hash,
+-       R"("})"})))));
+-  ASSERT_TRUE(catalog);
+-  ASSERT_EQ(1u, catalog->items.size());
+-  ASSERT_TRUE(catalog->items[0].package);
+-  EXPECT_EQ(std::string(64, 'a'), catalog->items[0].package->sha256);
++  EXPECT_FALSE(Read(Sign(Catalog(Item()), "QuickWeb update\n")));
+ }
+ 
+-TEST_F(StoreCatalogTest, LeavesOutBadPackages) {
+-  const std::string hash(64, 'a');
+-  for (const std::string& package :
+-       {std::string("null"), std::string("{}"),
+-        base::StrCat(
+-            {R"({"url":"http://example.com/a.crx","sha256":")", hash, "\"}"}),
+-        std::string(R"({"url":"https://example.com/a.crx","sha256":"12"})")}) {
+-    const auto catalog = Read(
+-        Sign(Catalog(Item(base::StrCat({R"(,"package":)", package})))));
+-    ASSERT_TRUE(catalog) << package;
+-    EXPECT_TRUE(catalog->items.empty()) << package;
++TEST_F(StoreCatalogTest, LeavesOutBadItems) {
++  for (const std::string& bad :
++       {std::string("7"), std::string("{}"), Item("../../x"), Item(""),
++        Item(kId, ""), Item(kId, "a.exe"), Item(kId, "../a.crx"),
++        Item(kId, "..crx"), Item(kId, "b/a.crx"), Item(kId, "%2e%2e.crx"),
++        Item(kId, "https://example.com/a.crx"), Item(kId, "a.crx?b.crx"),
++        Item(kId, "a.crx", ""), Item(kId, "a.crx", "12"),
++        Item(kId, "a.crx", std::string(64, 'g'))}) {
++    const auto catalog = Read(Sign(Catalog(bad)));
++    ASSERT_TRUE(catalog) << bad;
++    EXPECT_TRUE(catalog->items.empty()) << bad;
+   }
+ }
+ 
+-TEST_F(StoreCatalogTest, LeavesOutBadItems) {
+-  std::string bad_id = Item("");
+-  base::ReplaceFirstSubstringAfterOffset(&bad_id, 0, "abcdefg", "../../x");
+-  std::string bad_link = Item("");
+-  base::ReplaceFirstSubstringAfterOffset(&bad_link, 0, "https://example.com/",
+-                                         "javascript:alert(1)");
+-  const auto catalog = Read(Sign(Catalog(base::StrCat(
+-      {bad_id, ",", bad_link, ",7,{},", Item(""), ",", Item("")}))));
++TEST_F(StoreCatalogTest, KeepsTheFirstOfTwo) {
++  const auto catalog = Read(Sign(
++      Catalog(base::StrCat({Item(), ",7,", Item(kId, "other.crx")}))));
+   ASSERT_TRUE(catalog);
+-  EXPECT_EQ(1u, catalog->items.size());
++  ASSERT_EQ(1u, catalog->items.size());
++  EXPECT_EQ("name-1.0.crx", catalog->items[0].file);
+ }
+ 
+ }  // namespace
+diff --git a/chrome/browser/quickweb_store/store_prefs.cc b/chrome/browser/quickweb_store/store_prefs.cc
+new file mode 100644
+index 0000000000..71411d872d
+--- /dev/null
++++ b/chrome/browser/quickweb_store/store_prefs.cc
+@@ -0,0 +1,15 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_store/store_prefs.h"
++
++#include "components/prefs/pref_registry_simple.h"
++
++namespace quickweb_store {
++
++void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
++  registry->RegisterIntegerPref(kNewestVersion, 0);
++}
++
++}  // namespace quickweb_store
+diff --git a/chrome/browser/quickweb_store/store_prefs.h b/chrome/browser/quickweb_store/store_prefs.h
+new file mode 100644
+index 0000000000..3ca2803031
+--- /dev/null
++++ b/chrome/browser/quickweb_store/store_prefs.h
+@@ -0,0 +1,20 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_STORE_STORE_PREFS_H_
++#define CHROME_BROWSER_QUICKWEB_STORE_STORE_PREFS_H_
++
++class PrefRegistrySimple;
++
++namespace quickweb_store {
++
++// The highest version of the catalogue there has been. An older one is signed
++// too, and may offer an extension that was taken out for a reason.
++inline constexpr char kNewestVersion[] = "quickweb_store.newest_version";
++
++void RegisterLocalStatePrefs(PrefRegistrySimple* registry);
++
++}  // namespace quickweb_store
++
++#endif  // CHROME_BROWSER_QUICKWEB_STORE_STORE_PREFS_H_
+diff --git a/chrome/browser/quickweb_store/store_tab_helper.cc b/chrome/browser/quickweb_store/store_tab_helper.cc
+new file mode 100644
+index 0000000000..29ea88dfd2
+--- /dev/null
++++ b/chrome/browser/quickweb_store/store_tab_helper.cc
+@@ -0,0 +1,380 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_store/store_tab_helper.h"
++
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/json/json_writer.h"
++#include "base/json/string_escape.h"
++#include "base/no_destructor.h"
++#include "base/strings/strcat.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/extensions/extension_install_prompt.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/quickweb_store/store_prefs.h"
++#include "chrome/browser/quickweb_store/store_url.h"
++#include "chrome/common/chrome_isolated_world_ids.h"
++#include "components/prefs/pref_service.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/browser/crx_file_info.h"
++#include "extensions/browser/crx_installer.h"
++#include "extensions/browser/install_prompt_data.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/verifier_formats.h"
++#include "net/base/load_flags.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/simple_url_loader.h"
++#include "services/network/public/mojom/fetch_api.mojom.h"
++#include "url/gurl.h"
++
++namespace quickweb_store {
++
++namespace {
++
++// Below the address of the store.
++constexpr char kCatalogFile[] = "catalog.txt";
++constexpr char kPackageFolder[] = "files/";
++
++constexpr size_t kMaxCatalogSize = 1024 * 1024;
++constexpr int64_t kMaxPackageSize = 256 * 1024 * 1024;
++
++constexpr net::NetworkTrafficAnnotationTag kCatalogAnnotation =
++    net::DefineNetworkTrafficAnnotation("quickweb_store_catalog", R"(
++      semantics {
++        sender: "QuickWeb Extension Store"
++        description:
++          "Gets the signed list of the extensions in QuickWeb's store."
++        trigger:
++          "The user opens the store's website, or adds an extension there."
++        data: "None. No cookies are sent."
++        destination: OTHER
++        destination_other: "quickweb.zetalon.com, the server of the store."
++        internal {
++          contacts { email: "161391891+Hugodonotexit@users.noreply.github.com" }
++        }
++        user_data { type: NONE }
++        last_reviewed: "2026-12-28"
++      }
++      policy {
++        cookies_allowed: NO
++        setting: "Not opening the store."
++        policy_exception_justification: "Not implemented."
++      })");
++
++constexpr net::NetworkTrafficAnnotationTag kPackageAnnotation =
++    net::DefineNetworkTrafficAnnotation("quickweb_store_package", R"(
++      semantics {
++        sender: "QuickWeb Extension Store"
++        description: "Downloads an extension that the user wants to add."
++        trigger: "The user presses Add to QuickWeb in the store."
++        data: "Which extension it is. No cookies are sent."
++        destination: OTHER
++        destination_other: "quickweb.zetalon.com, the server of the store."
++        internal {
++          contacts { email: "161391891+Hugodonotexit@users.noreply.github.com" }
++        }
++        user_data { type: NONE }
++        last_reviewed: "2026-12-28"
++      }
++      policy {
++        cookies_allowed: NO
++        setting: "Not adding extensions in the store."
++        policy_exception_justification: "Not implemented."
++      })");
++
++// The newest catalogue there has been since QuickWeb started.
++StoreCatalog& GetCatalog() {
++  static base::NoDestructor<StoreCatalog> catalog;
++  return *catalog;
++}
++
++std::unique_ptr<network::SimpleURLLoader> CreateLoader(
++    const GURL& url,
++    const net::NetworkTrafficAnnotationTag& annotation) {
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = url;
++  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++  request->load_flags = net::LOAD_DISABLE_CACHE;
++  auto loader =
++      network::SimpleURLLoader::Create(std::move(request), annotation);
++  loader->SetRetryOptions(2, network::SimpleURLLoader::RETRY_ON_NETWORK_CHANGE);
++  return loader;
++}
++
++}  // namespace
++
++StoreTabHelper::StoreTabHelper(content::WebContents* web_contents)
++    : content::WebContentsObserver(web_contents),
++      content::WebContentsUserData<StoreTabHelper>(*web_contents) {
++  if (CanChangeExtensions()) {
++    registry_observation_.Observe(
++        extensions::ExtensionRegistry::Get(profile()));
++    DownloadCatalog();
++  }
++}
++
++StoreTabHelper::~StoreTabHelper() = default;
++
++bool StoreTabHelper::CanChangeExtensions() const {
++  return profile()->IsRegularProfile();
++}
++
++void StoreTabHelper::Add(const std::string& id) {
++  if (busy_.contains(id)) {
++    return;
++  }
++  busy_.emplace(id, nullptr);
++  problem_.reset();
++  UpdatePage();
++  // Always with the catalogue of now: a page can stay open for days.
++  DownloadCatalog();
++}
++
++void StoreTabHelper::Remove(const std::string& id) {
++  const extensions::Extension* extension =
++      extensions::ExtensionRegistry::Get(profile())->GetInstalledExtension(id);
++  if (!extension || !GetCatalog().Find(id) || uninstall_dialog_) {
++    return;
++  }
++  uninstall_dialog_ = extensions::ExtensionUninstallDialog::Create(
++      profile(), web_contents()->GetTopLevelNativeWindow(), this);
++  uninstall_dialog_->ConfirmUninstall(
++      extension, extensions::UNINSTALL_REASON_USER_INITIATED,
++      extensions::UNINSTALL_SOURCE_CHROME_WEBSTORE);
++}
++
++void StoreTabHelper::PrimaryMainDocumentElementAvailable() {
++  UpdatePage();
++}
++
++void StoreTabHelper::DidFinishNavigation(content::NavigationHandle* handle) {
++  if (!handle->IsInPrimaryMainFrame() || !handle->HasCommitted() ||
++      handle->IsSameDocument()) {
++    return;
++  }
++  if (!IsStoreUrl(handle->GetURL())) {
++    // Nothing of the store may come up on top of another website.
++    weak_factory_.InvalidateWeakPtrs();
++    catalog_loader_.reset();
++    busy_.clear();
++    problem_.reset();
++    uninstall_dialog_.reset();
++    return;
++  }
++  problem_.reset();
++  // These pages were there before.
++  if (handle->IsServedFromBackForwardCache() ||
++      handle->IsPrerenderedPageActivation()) {
++    UpdatePage();
++  }
++}
++
++void StoreTabHelper::OnExtensionLoaded(content::BrowserContext* context,
++                                       const extensions::Extension* extension) {
++  UpdatePage();
++}
++
++void StoreTabHelper::OnExtensionUnloaded(
++    content::BrowserContext* context,
++    const extensions::Extension* extension,
++    extensions::UnloadedExtensionReason reason) {
++  UpdatePage();
++}
++
++void StoreTabHelper::OnExtensionInstalled(
++    content::BrowserContext* context,
++    const extensions::Extension* extension,
++    bool is_update) {
++  UpdatePage();
++}
++
++void StoreTabHelper::OnExtensionUninstalled(
++    content::BrowserContext* context,
++    const extensions::Extension* extension,
++    extensions::UninstallReason reason) {
++  UpdatePage();
++}
++
++void StoreTabHelper::OnShutdown(extensions::ExtensionRegistry* registry) {
++  registry_observation_.Reset();
++}
++
++void StoreTabHelper::OnExtensionUninstallDialogClosed(
++    bool did_start_uninstall,
++    const std::u16string& error) {
++  uninstall_dialog_.reset();
++}
++
++Profile* StoreTabHelper::profile() const {
++  return Profile::FromBrowserContext(web_contents()->GetBrowserContext());
++}
++
++void StoreTabHelper::DownloadCatalog() {
++  catalog_loader_ =
++      CreateLoader(GetStoreUrl().Resolve(kCatalogFile), kCatalogAnnotation);
++  // Unretained: `this` owns the loader.
++  catalog_loader_->DownloadToString(
++      profile()
++          ->GetDefaultStoragePartition()
++          ->GetURLLoaderFactoryForBrowserProcess()
++          .get(),
++      base::BindOnce(&StoreTabHelper::OnCatalogDownloaded,
++                     base::Unretained(this)),
++      kMaxCatalogSize);
++}
++
++void StoreTabHelper::OnCatalogDownloaded(std::optional<std::string> text) {
++  catalog_loader_.reset();
++  std::optional<StoreCatalog> catalog =
++      text ? ReadStoreCatalog(*text) : std::nullopt;
++  PrefService* local_state = g_browser_process->local_state();
++  const bool is_new =
++      catalog && catalog->version >= local_state->GetInteger(kNewestVersion);
++  if (is_new) {
++    local_state->SetInteger(kNewestVersion, catalog->version);
++    GetCatalog() = std::move(*catalog);
++  }
++
++  std::vector<std::string> waiting;
++  for (const auto& [id, loader] : busy_) {
++    if (!loader) {
++      waiting.push_back(id);
++    }
++  }
++  for (const std::string& id : waiting) {
++    DownloadPackage(id, is_new);
++  }
++  UpdatePage();
++}
++
++void StoreTabHelper::DownloadPackage(const std::string& id,
++                                     bool is_catalog_new) {
++  const StoreItem* item = is_catalog_new ? GetCatalog().Find(id) : nullptr;
++  if (!item) {
++    Finish(id, is_catalog_new ? "missing" : "offline");
++    return;
++  }
++  std::unique_ptr<network::SimpleURLLoader>& loader = busy_[id];
++  loader = CreateLoader(
++      GetStoreUrl().Resolve(base::StrCat({kPackageFolder, item->file})),
++      kPackageAnnotation);
++  // A copy of the item, as a newer catalogue may replace it meanwhile.
++  loader->DownloadToTempFile(
++      profile()
++          ->GetDefaultStoragePartition()
++          ->GetURLLoaderFactoryForBrowserProcess()
++          .get(),
++      base::BindOnce(&StoreTabHelper::OnPackageDownloaded,
++                     weak_factory_.GetWeakPtr(), *item),
++      kMaxPackageSize);
++}
++
++void StoreTabHelper::OnPackageDownloaded(const StoreItem& item,
++                                         base::FilePath path) {
++  if (path.empty()) {
++    Finish(item.id, "offline");
++    return;
++  }
++
++  // From here on it is as with any other extension: the installer checks the
++  // package, and asks the user whether they agree to its permissions.
++  scoped_refptr<extensions::CrxInstaller> installer =
++      extensions::CrxInstaller::Create(
++          profile(), std::make_unique<ExtensionInstallPrompt>(
++                         web_contents(),
++                         std::make_unique<extensions::InstallPromptData>(
++                             extensions::InstallPromptData::UNSET_PROMPT_TYPE)));
++  installer->set_error_on_unsupported_requirements(true);
++  installer->set_delete_source(true);
++  installer->set_expected_id(item.id);
++  installer->set_is_gallery_install(item.from_chrome_web_store);
++  if (!item.from_chrome_web_store) {
++    installer->set_off_store_install_allow_reason(
++        extensions::CrxInstaller::OffStoreInstallAllowedFromSettingsPage);
++  }
++  installer->AddInstallerCallback(base::BindOnce(
++      &StoreTabHelper::OnInstalled, weak_factory_.GetWeakPtr(), item.id));
++
++  extensions::CRXFileInfo file(
++      path, item.from_chrome_web_store
++                ? extensions::GetWebstoreVerifierFormat(false)
++                : extensions::GetExternalVerifierFormat());
++  file.extension_id = item.id;
++  file.expected_hash = item.sha256;
++  installer->InstallCrxFile(file);
++}
++
++void StoreTabHelper::OnInstalled(
++    const std::string& id,
++    const std::optional<extensions::CrxInstallError>& error) {
++  const bool is_cancelled =
++      error &&
++      error->type() !=
++          extensions::CrxInstallErrorType::SANDBOXED_UNPACKER_FAILURE &&
++      error->detail() == extensions::CrxInstallErrorDetail::USER_CANCELED;
++  Finish(id, error && !is_cancelled ? "failed" : "");
++}
++
++void StoreTabHelper::Finish(const std::string& id, const std::string& problem) {
++  busy_.erase(id);
++  if (!problem.empty()) {
++    problem_ = Problem{id, problem};
++  }
++  UpdatePage();
++}
++
++void StoreTabHelper::UpdatePage() {
++  content::RenderFrameHost* frame = web_contents()->GetPrimaryMainFrame();
++  if (!IsStoreUrl(frame->GetLastCommittedURL()) || frame->IsErrorDocument() ||
++      !frame->IsRenderFrameLive()) {
++    return;
++  }
++
++  base::DictValue state;
++  if (!CanChangeExtensions()) {
++    state.Set("private", true);
++  } else {
++    // Only about extensions of the store. Which others there are is nobody's
++    // business.
++    const auto* registry = extensions::ExtensionRegistry::Get(profile());
++    base::DictValue items;
++    for (const StoreItem& item : GetCatalog().items) {
++      if (registry->enabled_extensions().Contains(item.id)) {
++        items.Set(item.id, "on");
++      } else if (registry->GetInstalledExtension(item.id)) {
++        items.Set(item.id, "off");
++      }
++    }
++    for (const auto& [id, loader] : busy_) {
++      items.Set(id, "busy");
++    }
++    state.Set("items", std::move(items));
++    if (problem_) {
++      state.Set("problem", base::DictValue()
++                               .Set("id", problem_->id)
++                               .Set("reason", problem_->reason));
++    }
++  }
++  // The page watches this attribute. A world of its own keeps the page from
++  // having a say in what this does.
++  frame->ExecuteJavaScriptInIsolatedWorld(
++      base::UTF8ToUTF16(base::StrCat(
++          {"document.documentElement.dataset.quickwebStore = ",
++           base::GetQuotedJSONString(base::WriteJson(state).value_or("{}")),
++           ";"})),
++      base::DoNothing(), ISOLATED_WORLD_ID_CHROME_INTERNAL);
++}
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(StoreTabHelper);
++
++}  // namespace quickweb_store
+diff --git a/chrome/browser/quickweb_store/store_tab_helper.h b/chrome/browser/quickweb_store/store_tab_helper.h
+new file mode 100644
+index 0000000000..713613daea
+--- /dev/null
++++ b/chrome/browser/quickweb_store/store_tab_helper.h
+@@ -0,0 +1,116 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_STORE_STORE_TAB_HELPER_H_
++#define CHROME_BROWSER_QUICKWEB_STORE_STORE_TAB_HELPER_H_
++
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "base/containers/flat_map.h"
++#include "base/files/file_path.h"
++#include "base/functional/callback.h"
++#include "base/memory/weak_ptr.h"
++#include "base/scoped_observation.h"
++#include "chrome/browser/extensions/extension_uninstall_dialog.h"
++#include "chrome/browser/quickweb_store/store_catalog.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_contents_user_data.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_registry_observer.h"
++#include "extensions/browser/install/crx_install_error.h"
++
++class Profile;
++
++namespace network {
++class SimpleURLLoader;
++}
++
++namespace quickweb_store {
++
++// Adds and removes extensions for the store's website, and tells it which of
++// the store's extensions there are. The website can only name an extension:
++// what gets installed is up to the signed catalogue, and the user is asked.
++class StoreTabHelper : public content::WebContentsObserver,
++                       public content::WebContentsUserData<StoreTabHelper>,
++                       public extensions::ExtensionRegistryObserver,
++                       public extensions::ExtensionUninstallDialog::Delegate {
++ public:
++  StoreTabHelper(const StoreTabHelper&) = delete;
++  StoreTabHelper& operator=(const StoreTabHelper&) = delete;
++  ~StoreTabHelper() override;
++
++  // Not in Incognito and guest windows.
++  bool CanChangeExtensions() const;
++
++  void Add(const std::string& id);
++  void Remove(const std::string& id);
++
++  // content::WebContentsObserver:
++  void PrimaryMainDocumentElementAvailable() override;
++  void DidFinishNavigation(content::NavigationHandle* handle) override;
++
++  // extensions::ExtensionRegistryObserver:
++  void OnExtensionLoaded(content::BrowserContext* context,
++                         const extensions::Extension* extension) override;
++  void OnExtensionUnloaded(content::BrowserContext* context,
++                           const extensions::Extension* extension,
++                           extensions::UnloadedExtensionReason reason) override;
++  void OnExtensionInstalled(content::BrowserContext* context,
++                            const extensions::Extension* extension,
++                            bool is_update) override;
++  void OnExtensionUninstalled(content::BrowserContext* context,
++                              const extensions::Extension* extension,
++                              extensions::UninstallReason reason) override;
++  void OnShutdown(extensions::ExtensionRegistry* registry) override;
++
++  // extensions::ExtensionUninstallDialog::Delegate:
++  void OnExtensionUninstallDialogClosed(bool did_start_uninstall,
++                                        const std::u16string& error) override;
++
++ private:
++  friend class content::WebContentsUserData<StoreTabHelper>;
++
++  // Why an extension couldn't be added.
++  struct Problem {
++    std::string id;
++    std::string reason;
++  };
++
++  explicit StoreTabHelper(content::WebContents* web_contents);
++
++  Profile* profile() const;
++
++  void DownloadCatalog();
++  void OnCatalogDownloaded(std::optional<std::string> text);
++  void DownloadPackage(const std::string& id, bool is_catalog_new);
++  void OnPackageDownloaded(const StoreItem& item, base::FilePath path);
++  void OnInstalled(const std::string& id,
++                   const std::optional<extensions::CrxInstallError>& error);
++  void Finish(const std::string& id, const std::string& problem);
++
++  // Tells the page what there is and what is going on.
++  void UpdatePage();
++
++  std::unique_ptr<network::SimpleURLLoader> catalog_loader_;
++
++  // The extensions that are being added, by ID. There is no loader while the
++  // catalogue is downloaded, and none any more once the installer has it.
++  base::flat_map<std::string, std::unique_ptr<network::SimpleURLLoader>> busy_;
++  std::optional<Problem> problem_;
++
++  std::unique_ptr<extensions::ExtensionUninstallDialog> uninstall_dialog_;
++  base::ScopedObservation<extensions::ExtensionRegistry,
++                          extensions::ExtensionRegistryObserver>
++      registry_observation_{this};
++  // For what is going on only as long as the page is there.
++  base::WeakPtrFactory<StoreTabHelper> weak_factory_{this};
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++}  // namespace quickweb_store
++
++#endif  // CHROME_BROWSER_QUICKWEB_STORE_STORE_TAB_HELPER_H_
+diff --git a/chrome/browser/quickweb_store/store_throttle.cc b/chrome/browser/quickweb_store/store_throttle.cc
+new file mode 100644
+index 0000000000..7abf86c613
+--- /dev/null
++++ b/chrome/browser/quickweb_store/store_throttle.cc
+@@ -0,0 +1,77 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_store/store_throttle.h"
++
++#include <memory>
++#include <optional>
++
++#include "chrome/browser/quickweb_store/store_tab_helper.h"
++#include "chrome/browser/quickweb_store/store_url.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/navigation_throttle_registry.h"
++#include "content/public/browser/web_contents.h"
++#include "url/origin.h"
++
++namespace quickweb_store {
++
++StoreThrottle::StoreThrottle(content::NavigationThrottleRegistry& registry)
++    : content::NavigationThrottle(registry) {}
++
++StoreThrottle::~StoreThrottle() = default;
++
++// static
++void StoreThrottle::MaybeCreateAndAdd(
++    content::NavigationThrottleRegistry& registry) {
++  // For any address, as another website can lead to the store.
++  if (registry.GetNavigationHandle().IsInOutermostMainFrame()) {
++    registry.AddThrottle(std::make_unique<StoreThrottle>(registry));
++  }
++}
++
++content::NavigationThrottle::ThrottleCheckResult
++StoreThrottle::WillStartRequest() {
++  const std::optional<StoreAction> action =
++      ReadStoreAction(navigation_handle()->GetURL());
++  if (!action) {
++    return PROCEED;
++  }
++  // Only for a press on a button of the store itself. Anyone else who opens one
++  // of these addresses gets the page that is there for other browsers.
++  content::WebContents* web_contents = navigation_handle()->GetWebContents();
++  const std::optional<url::Origin>& initiator =
++      navigation_handle()->GetInitiatorOrigin();
++  StoreTabHelper* helper = StoreTabHelper::FromWebContents(web_contents);
++  if (!helper || !helper->CanChangeExtensions() ||
++      !navigation_handle()->IsInPrimaryMainFrame() ||
++      !navigation_handle()->IsRendererInitiated() ||
++      !navigation_handle()->HasUserGesture() || !initiator ||
++      !initiator->IsSameOriginWith(GetStoreUrl()) ||
++      !IsStoreUrl(web_contents->GetPrimaryMainFrame()->GetLastCommittedURL())) {
++    return PROCEED;
++  }
++  switch (action->type) {
++    case StoreAction::Type::kAdd:
++      helper->Add(action->id);
++      break;
++    case StoreAction::Type::kRemove:
++      helper->Remove(action->id);
++      break;
++  }
++  return CANCEL_AND_IGNORE;
++}
++
++content::NavigationThrottle::ThrottleCheckResult
++StoreThrottle::WillProcessResponse() {
++  if (IsStoreUrl(navigation_handle()->GetURL())) {
++    StoreTabHelper::CreateForWebContents(navigation_handle()->GetWebContents());
++  }
++  return PROCEED;
++}
++
++const char* StoreThrottle::GetNameForLogging() {
++  return "QuickWebStoreThrottle";
++}
++
++}  // namespace quickweb_store
+diff --git a/chrome/browser/quickweb_store/store_throttle.h b/chrome/browser/quickweb_store/store_throttle.h
+new file mode 100644
+index 0000000000..0e1b7488f5
+--- /dev/null
++++ b/chrome/browser/quickweb_store/store_throttle.h
+@@ -0,0 +1,35 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_STORE_STORE_THROTTLE_H_
++#define CHROME_BROWSER_QUICKWEB_STORE_STORE_THROTTLE_H_
++
++#include "content/public/browser/navigation_throttle.h"
++
++namespace content {
++class NavigationThrottleRegistry;
++}
++
++namespace quickweb_store {
++
++// Notices when a tab opens the store, and when the user presses one of its
++// buttons, which are links (see ReadStoreAction).
++class StoreThrottle : public content::NavigationThrottle {
++ public:
++  explicit StoreThrottle(content::NavigationThrottleRegistry& registry);
++  StoreThrottle(const StoreThrottle&) = delete;
++  StoreThrottle& operator=(const StoreThrottle&) = delete;
++  ~StoreThrottle() override;
++
++  static void MaybeCreateAndAdd(content::NavigationThrottleRegistry& registry);
++
++  // content::NavigationThrottle:
++  ThrottleCheckResult WillStartRequest() override;
++  ThrottleCheckResult WillProcessResponse() override;
++  const char* GetNameForLogging() override;
++};
++
++}  // namespace quickweb_store
++
++#endif  // CHROME_BROWSER_QUICKWEB_STORE_STORE_THROTTLE_H_
+diff --git a/chrome/browser/quickweb_store/store_url.cc b/chrome/browser/quickweb_store/store_url.cc
+new file mode 100644
+index 0000000000..f705dc3715
+--- /dev/null
++++ b/chrome/browser/quickweb_store/store_url.cc
+@@ -0,0 +1,61 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_store/store_url.h"
++
++#include <string_view>
++
++#include "base/command_line.h"
++#include "base/strings/string_util.h"
++#include "components/crx_file/id_util.h"
++#include "net/base/url_util.h"
++#include "url/origin.h"
++
++namespace quickweb_store {
++
++namespace {
++
++constexpr char kStoreUrl[] = "https://quickweb.zetalon.com/store/";
++
++// Uses a copy of the store on this computer, to try out changes. Its catalogue
++// has to be signed all the same.
++constexpr char kStoreUrlSwitch[] = "quickweb-store-url";
++
++}  // namespace
++
++GURL GetStoreUrl() {
++  const GURL other(
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          kStoreUrlSwitch));
++  return net::IsLocalhost(other) && other.SchemeIs(url::kHttpsScheme) &&
++                 other.path().ends_with('/')
++             ? other
++             : GURL(kStoreUrl);
++}
++
++bool IsStoreUrl(const GURL& url) {
++  const GURL store = GetStoreUrl();
++  return url::IsSameOriginWith(url, store) &&
++         url.path().starts_with(store.path());
++}
++
++std::optional<StoreAction> ReadStoreAction(const GURL& url) {
++  if (!IsStoreUrl(url)) {
++    return std::nullopt;
++  }
++  std::string_view path = url.path();
++  path.remove_prefix(GetStoreUrl().path().size());
++  StoreAction action;
++  if (std::optional<std::string_view> id = base::RemovePrefix(path, "add/")) {
++    action = {StoreAction::Type::kAdd, std::string(*id)};
++  } else if ((id = base::RemovePrefix(path, "remove/"))) {
++    action = {StoreAction::Type::kRemove, std::string(*id)};
++  }
++  if (!crx_file::id_util::IdIsValid(action.id)) {
++    return std::nullopt;
++  }
++  return action;
++}
++
++}  // namespace quickweb_store
+diff --git a/chrome/browser/quickweb_store/store_url.h b/chrome/browser/quickweb_store/store_url.h
+new file mode 100644
+index 0000000000..afb475a8b6
+--- /dev/null
++++ b/chrome/browser/quickweb_store/store_url.h
+@@ -0,0 +1,32 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_QUICKWEB_STORE_STORE_URL_H_
++#define CHROME_BROWSER_QUICKWEB_STORE_STORE_URL_H_
++
++#include <optional>
++#include <string>
++
++#include "url/gurl.h"
++
++namespace quickweb_store {
++
++// The address of the store's website, which ends with a slash.
++GURL GetStoreUrl();
++
++// Whether `url` is a page of the store.
++bool IsStoreUrl(const GURL& url);
++
++// What the buttons of the store link to. QuickWeb doesn't open these addresses,
++// but does what they say. Other browsers get a page that explains it.
++struct StoreAction {
++  enum class Type { kAdd, kRemove };
++  Type type;
++  std::string id;  // Always valid as the ID of an extension.
++};
++std::optional<StoreAction> ReadStoreAction(const GURL& url);
++
++}  // namespace quickweb_store
++
++#endif  // CHROME_BROWSER_QUICKWEB_STORE_STORE_URL_H_
+diff --git a/chrome/browser/quickweb_store/store_url_unittest.cc b/chrome/browser/quickweb_store/store_url_unittest.cc
+new file mode 100644
+index 0000000000..eabdcaa1e1
+--- /dev/null
++++ b/chrome/browser/quickweb_store/store_url_unittest.cc
+@@ -0,0 +1,50 @@
++// Copyright 2026 The QuickWeb Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/quickweb_store/store_url.h"
++
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace quickweb_store {
++namespace {
++
++constexpr char kId[] = "abcdefghijklmnopabcdefghijklmnop";
++
++TEST(StoreUrlTest, KnowsTheStore) {
++  EXPECT_TRUE(IsStoreUrl(GetStoreUrl()));
++  EXPECT_TRUE(IsStoreUrl(GURL("https://quickweb.zetalon.com/store/vimium")));
++  for (const char* other :
++       {"", "about:blank", "https://quickweb.zetalon.com/",
++        "https://quickweb.zetalon.com/store",
++        "https://quickweb.zetalon.com/store/../",
++        "http://quickweb.zetalon.com/store/",
++        "https://quickweb.zetalon.com:8443/store/",
++        "https://quickweb.zetalon.com.example.com/store/",
++        "https://example.com/store/"}) {
++    EXPECT_FALSE(IsStoreUrl(GURL(other))) << other;
++  }
++}
++
++TEST(StoreUrlTest, ReadsActions) {
++  const std::string store = GetStoreUrl().spec();
++  const auto add = ReadStoreAction(GURL(store + "add/" + kId));
++  ASSERT_TRUE(add);
++  EXPECT_EQ(StoreAction::Type::kAdd, add->type);
++  EXPECT_EQ(kId, add->id);
++  const auto remove = ReadStoreAction(GURL(store + "remove/" + kId));
++  ASSERT_TRUE(remove);
++  EXPECT_EQ(StoreAction::Type::kRemove, remove->type);
++
++  for (const std::string& path :
++       {std::string(), std::string("add/"), std::string("add/vimium"),
++        std::string(kId), std::string("other/") + kId,
++        std::string("add/") + kId + "/", std::string("add/add/") + kId}) {
++    EXPECT_FALSE(ReadStoreAction(GURL(store + path))) << path;
++  }
++  EXPECT_FALSE(ReadStoreAction(
++      GURL(std::string("https://example.com/store/add/") + kId)));
++}
++
++}  // namespace
++}  // namespace quickweb_store
+diff --git a/chrome/browser/resources/BUILD.gn b/chrome/browser/resources/BUILD.gn
+index f1c382a917..0c91aa4320 100644
+--- a/chrome/browser/resources/BUILD.gn
++++ b/chrome/browser/resources/BUILD.gn
+@@ -115,10 +115,7 @@ group("resources") {
+       "whats_new:resources",
+     ]
+     if (is_win) {
+-      public_deps += [
+-        "quickweb_authenticator:resources",
+-        "quickweb_store:resources",
+-      ]
++      public_deps += [ "quickweb_authenticator:resources" ]
+     }
+     if (is_chrome_branded) {
+       public_deps += [
+diff --git a/chrome/browser/resources/quickweb_store/BUILD.gn b/chrome/browser/resources/quickweb_store/BUILD.gn
+deleted file mode 100644
+index 62091e6c10..0000000000
+--- a/chrome/browser/resources/quickweb_store/BUILD.gn
++++ /dev/null
+@@ -1,31 +0,0 @@
+-# Copyright 2026 The QuickWeb Authors
+-# Use of this source code is governed by a BSD-style license that can be
+-# found in the LICENSE file.
+-
+-import("//ui/webui/resources/tools/build_webui.gni")
+-import("//ui/webui/webui_features.gni")
+-
+-assert(is_win)
+-
+-build_webui("build") {
+-  grd_prefix = "quickweb_store"
+-
+-  static_files = [
+-    "app.css",
+-    "index.html",
+-
+-    # Written by store/store.mjs of the QuickWeb repository.
+-    "quickweb-store.txt",
+-  ]
+-
+-  ts_files = [ "app.ts" ]
+-
+-  ts_deps = [ "//ui/webui/resources/js:build_ts" ]
+-  webui_context_type = "trusted"
+-
+-  optimize = optimize_webui
+-  if (optimize) {
+-    optimize_webui_host = "store"
+-    optimize_webui_in_files = [ "app.js" ]
+-  }
+-}
+diff --git a/chrome/browser/resources/quickweb_store/app.css b/chrome/browser/resources/quickweb_store/app.css
+deleted file mode 100644
+index 80138a2eea..0000000000
+--- a/chrome/browser/resources/quickweb_store/app.css
++++ /dev/null
+@@ -1,191 +0,0 @@
+-/* Copyright 2026 The QuickWeb Authors
+- * Use of this source code is governed by a BSD-style license that can be
+- * found in the LICENSE file. */
+-
+-:root {
+-  --accent: #1a3a7a;
+-  --on-accent: #fff;
+-  --page: #f3f5fa;
+-  --card: #fff;
+-  --line: #d5dbe8;
+-  --text: #16203a;
+-  --faint: #56607a;
+-  --danger: #b3261e;
+-}
+-
+-@media (prefers-color-scheme: dark) {
+-  :root {
+-    --accent: #9dbbff;
+-    --on-accent: #0b1938;
+-    --page: #0d1424;
+-    --card: #17203a;
+-    --line: #2d3858;
+-    --text: #e6ebf8;
+-    --faint: #a3aeca;
+-    --danger: #ffb4ab;
+-  }
+-}
+-
+-* {
+-  box-sizing: border-box;
+-}
+-
+-body {
+-  background: var(--page);
+-  color: var(--text);
+-  font-size: 14px;
+-  line-height: 1.45;
+-  margin: 0 auto;
+-  max-width: 1120px;
+-  min-height: 100vh;
+-  padding: 24px;
+-}
+-
+-[hidden] {
+-  display: none !important;
+-}
+-
+-h1,
+-h2,
+-p {
+-  margin: 0;
+-}
+-
+-h1 {
+-  font-size: 22px;
+-}
+-
+-h2 {
+-  font-size: 15px;
+-}
+-
+-a {
+-  color: var(--accent);
+-}
+-
+-header {
+-  align-items: center;
+-  display: flex;
+-  flex-wrap: wrap;
+-  gap: 16px;
+-  justify-content: space-between;
+-}
+-
+-input {
+-  background: var(--card);
+-  border: 1px solid var(--line);
+-  border-radius: 8px;
+-  color: var(--text);
+-  flex: 0 1 320px;
+-  font: inherit;
+-  min-height: 36px;
+-  padding: 6px 12px;
+-}
+-
+-button {
+-  background: var(--card);
+-  border: 1px solid var(--line);
+-  border-radius: 8px;
+-  color: var(--text);
+-  cursor: pointer;
+-  font: inherit;
+-  min-height: 32px;
+-  padding: 4px 14px;
+-}
+-
+-button:disabled {
+-  cursor: default;
+-  opacity: .6;
+-}
+-
+-:focus-visible {
+-  outline: 2px solid var(--accent);
+-  outline-offset: 2px;
+-}
+-
+-nav {
+-  display: flex;
+-  flex-wrap: wrap;
+-  gap: 8px;
+-  margin: 16px 0;
+-}
+-
+-button.primary,
+-nav button[aria-pressed='true'] {
+-  background: var(--accent);
+-  border-color: var(--accent);
+-  color: var(--on-accent);
+-}
+-
+-#message {
+-  background: var(--card);
+-  border: 1px solid var(--line);
+-  border-radius: 8px;
+-  margin-bottom: 16px;
+-  padding: 10px 14px;
+-}
+-
+-#message.error {
+-  border-color: var(--danger);
+-  color: var(--danger);
+-}
+-
+-main {
+-  display: grid;
+-  gap: 12px;
+-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+-}
+-
+-article {
+-  background: var(--card);
+-  border: 1px solid var(--line);
+-  border-radius: 12px;
+-  display: flex;
+-  flex-direction: column;
+-  gap: 10px;
+-  padding: 16px;
+-}
+-
+-.top {
+-  align-items: center;
+-  display: flex;
+-  gap: 12px;
+-}
+-
+-.letter {
+-  align-items: center;
+-  border-radius: 10px;
+-  color: #fff;
+-  display: flex;
+-  flex: none;
+-  font-size: 18px;
+-  font-weight: 600;
+-  height: 40px;
+-  justify-content: center;
+-  width: 40px;
+-}
+-
+-.faint,
+-footer {
+-  color: var(--faint);
+-  font-size: 12px;
+-}
+-
+-.summary {
+-  flex: 1;
+-}
+-
+-.bottom {
+-  align-items: center;
+-  display: flex;
+-  gap: 8px;
+-  justify-content: space-between;
+-}
+-
+-footer {
+-  margin-top: 24px;
+-}
+-
+-footer a {
+-  margin-inline-end: 16px;
+-}
+diff --git a/chrome/browser/resources/quickweb_store/app.ts b/chrome/browser/resources/quickweb_store/app.ts
+deleted file mode 100644
+index c3a94ec384..0000000000
+--- a/chrome/browser/resources/quickweb_store/app.ts
++++ /dev/null
+@@ -1,188 +0,0 @@
+-// Copyright 2026 The QuickWeb Authors
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-// A handful of messages with strings in them doesn't need Mojo.
+-// eslint-disable-next-line no-restricted-imports
+-import {addWebUiListener, sendWithPromise} from 'chrome://resources/js/cr.js';
+-
+-interface Item {
+-  id: string;
+-  name: string;
+-  summary: string;
+-  author: string;
+-  category: string;
+-  license: string;
+-  homepage: string;
+-  // Whether QuickWeb hosts it, and not the Chrome Web Store.
+-  hosted: boolean;
+-  state: 'none'|'on'|'off';
+-}
+-
+-interface InstallResult {
+-  result: 'done'|'cancelled'|'offline'|'failed';
+-  error: string;
+-}
+-
+-const EVERYTHING = 'All';
+-
+-let items: Item[] = [];
+-let category = EVERYTHING;
+-const installing = new Set<string>();
+-
+-function find<T extends HTMLElement>(id: string): T {
+-  return document.getElementById(id) as T;
+-}
+-
+-const search = find<HTMLInputElement>('search');
+-
+-function element<K extends keyof HTMLElementTagNameMap>(
+-    tag: K, className: string, text: string = ''): HTMLElementTagNameMap[K] {
+-  const result = document.createElement(tag);
+-  result.className = className;
+-  result.textContent = text;
+-  return result;
+-}
+-
+-function showMessage(text: string, isError: boolean = false) {
+-  const message = find('message');
+-  message.textContent = text;
+-  message.classList.toggle('error', isError);
+-  message.hidden = !text;
+-}
+-
+-// The same dark colour for the same extension every time.
+-function colorOf(id: string): string {
+-  let hue = 0;
+-  for (const letter of id) {
+-    hue = (hue * 31 + letter.charCodeAt(0)) % 360;
+-  }
+-  return `hsl(${hue} 45% 35%)`;
+-}
+-
+-async function install(item: Item) {
+-  installing.add(item.id);
+-  showMessage('');
+-  showItems();
+-  const {result, error} =
+-      await sendWithPromise<InstallResult>('install', item.id);
+-  installing.delete(item.id);
+-  if (result === 'done') {
+-    showMessage(`${item.name} has been added.`);
+-  } else if (result === 'offline') {
+-    showMessage(
+-        `${item.name} couldn't be downloaded. Check your connection.`, true);
+-  } else if (result === 'failed') {
+-    showMessage(`${item.name} couldn't be added. ${error}`, true);
+-  }
+-  await refresh();
+-}
+-
+-function createButton(item: Item): HTMLButtonElement {
+-  const button = element('button', '');
+-  button.dataset['id'] = item.id;
+-  if (installing.has(item.id)) {
+-    button.textContent = 'Adding…';
+-    button.disabled = true;
+-  } else if (item.state === 'none') {
+-    button.textContent = 'Add';
+-    button.className = 'primary';
+-    button.setAttribute('aria-label', `Add ${item.name}`);
+-    button.addEventListener('click', () => install(item));
+-  } else {
+-    // Turning it on or off and removing it is up to the extensions page.
+-    button.textContent = item.state === 'on' ? 'Added' : 'Turned off';
+-    button.setAttribute('aria-label', `Manage ${item.name}`);
+-    button.title = 'Manage';
+-    button.addEventListener('click', () => {
+-      window.location.href = `chrome://extensions/?id=${item.id}`;
+-    });
+-  }
+-  return button;
+-}
+-
+-function createCard(item: Item): HTMLElement {
+-  const card = element('article', '');
+-  const top = element('div', 'top');
+-  const letter = element('div', 'letter', item.name[0]!.toUpperCase());
+-  letter.setAttribute('aria-hidden', 'true');
+-  letter.style.backgroundColor = colorOf(item.id);
+-  const title = element('div', '');
+-  title.append(
+-      element('h2', '', item.name),
+-      element('div', 'faint', `${item.author} · ${item.license}`));
+-  top.append(letter, title);
+-
+-  const bottom = element('div', 'bottom');
+-  const link = element('a', 'faint', 'Website');
+-  link.href = item.homepage;
+-  link.target = '_blank';
+-  link.setAttribute('aria-label', `Website of ${item.name}`);
+-  const from = element(
+-      'span', 'faint', item.hosted ? 'From QuickWeb' : 'From Chrome Web Store');
+-  bottom.append(link, from, createButton(item));
+-
+-  card.append(top, element('p', 'summary', item.summary), bottom);
+-  return card;
+-}
+-
+-function matches(item: Item): boolean {
+-  if (category !== EVERYTHING && item.category !== category) {
+-    return false;
+-  }
+-  const text =
+-      `${item.name} ${item.summary} ${item.author} ${item.category}`
+-          .toLowerCase();
+-  return search.value.toLowerCase().split(/\s+/).every(
+-      word => text.includes(word));
+-}
+-
+-function showItems() {
+-  // The keyboard's place mustn't get lost when the cards are made anew.
+-  const focused = (document.activeElement as HTMLElement | null)?.dataset['id'];
+-  const shown = items.filter(matches);
+-  find('items').replaceChildren(...shown.map(createCard));
+-  find('empty').hidden = shown.length > 0;
+-  if (focused) {
+-    document.querySelector<HTMLElement>(`button[data-id="${focused}"]`)
+-        ?.focus();
+-  }
+-}
+-
+-function showCategories() {
+-  const names = [EVERYTHING, ...new Set(items.map(item => item.category))];
+-  if (!names.includes(category)) {
+-    category = EVERYTHING;
+-  }
+-  find('categories').replaceChildren(...names.map(name => {
+-    const button = element('button', '', name);
+-    button.setAttribute('aria-pressed', String(name === category));
+-    button.addEventListener('click', () => {
+-      category = name;
+-      for (const other of find('categories').children) {
+-        other.setAttribute('aria-pressed', String(other === button));
+-      }
+-      showItems();
+-    });
+-    return button;
+-  }));
+-}
+-
+-async function refresh() {
+-  const before = items.map(item => item.category).join('\n');
+-  items = await sendWithPromise<Item[]>('getCatalog');
+-  if (before !== items.map(item => item.category).join('\n')) {
+-    showCategories();
+-  }
+-  showItems();
+-}
+-
+-search.addEventListener('input', showItems);
+-document.addEventListener('keydown', event => {
+-  if (event.key === '/' && document.activeElement !== search) {
+-    event.preventDefault();
+-    search.focus();
+-  }
+-});
+-addWebUiListener('catalog-changed', refresh);
+-refresh();
+diff --git a/chrome/browser/resources/quickweb_store/index.html b/chrome/browser/resources/quickweb_store/index.html
+deleted file mode 100644
+index 76a67ed7aa..0000000000
+--- a/chrome/browser/resources/quickweb_store/index.html
++++ /dev/null
+@@ -1,30 +0,0 @@
+-<!doctype html>
+-<html lang="en">
+-<head>
+-  <meta charset="utf-8">
+-  <meta name="color-scheme" content="light dark">
+-  <meta name="viewport" content="width=device-width">
+-  <title>Extension Store</title>
+-  <link rel="stylesheet" href="chrome://resources/css/text_defaults_md.css">
+-  <link rel="stylesheet" href="app.css">
+-</head>
+-<body>
+-  <header>
+-    <h1>Extension Store</h1>
+-    <input id="search" type="search" placeholder="Search  /" aria-label="Search extensions">
+-  </header>
+-  <nav id="categories" aria-label="Categories"></nav>
+-  <p id="message" role="status" hidden></p>
+-  <main id="items"></main>
+-  <p id="empty" hidden>Nothing found. The Chrome Web Store may have it.</p>
+-  <footer>
+-    <p>Every extension here is open source. You see what it may do before it is added.</p>
+-    <p>
+-      <a href="chrome://extensions/">Manage extensions</a>
+-      <a href="https://chromewebstore.google.com/" target="_blank">Chrome Web Store</a>
+-      <a href="https://github.com/Hugodonotexit/QuickWeb/tree/main/store" target="_blank">Suggest an extension</a>
+-    </p>
+-  </footer>
+-  <script type="module" src="app.js"></script>
+-</body>
+-</html>
+diff --git a/chrome/browser/resources/quickweb_store/quickweb-store.txt b/chrome/browser/resources/quickweb_store/quickweb-store.txt
+deleted file mode 100644
+index 8886fe7dfd..0000000000
+--- a/chrome/browser/resources/quickweb_store/quickweb-store.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-H7lBntkZ8dK8ZOVNXSLOmoOGfkTSCS55x/ZNE6CM2EekwJv9jmHEMOflQNhEx3Kb4Dy89BMi5xtaQpnfmVJ1Cw==
+-{"version":1,"items":[{"id":"ddkjiahejlhfcafbddmgiahcphecmpfh","name":"uBlock Origin Lite","summary":"Blocks ads, trackers and more with extra filter lists of your choice.","author":"Raymond Hill","category":"Privacy","license":"GPL-3.0","homepage":"https://github.com/uBlockOrigin/uBOL-home"},{"id":"pkehgijcmpdhfbdbbnkijodmdjhbjlgp","name":"Privacy Badger","summary":"Learns which companies follow you across websites, and stops them.","author":"Electronic Frontier Foundation","category":"Privacy","license":"GPL-3.0","homepage":"https://privacybadger.org/"},{"id":"mdjildafknihdffpkfmmpnpoiajfjnjd","name":"Consent-O-Matic","summary":"Answers cookie pop-ups for you, the way you prefer.","author":"CAVI, Aarhus University","category":"Privacy","license":"MIT","homepage":"https://github.com/cavi-au/Consent-O-Matic"},{"id":"edibdbjcniadpccecjdfdjjppcpchdlm","name":"I still don't care about cookies","summary":"Gets rid of cookie warnings on most websites.","author":"OhMyGuus","category":"Privacy","license":"GPL-3.0","homepage":"https://github.com/OhMyGuus/I-Still-Dont-Care-About-Cookies"},{"id":"gcknhkkoolaabfmlnjonogaaifnjlfnp","name":"FoxyProxy","summary":"Switches between proxies, by hand or by website.","author":"FoxyProxy","category":"Privacy","license":"GPL-2.0","homepage":"https://github.com/foxyproxy/browser-extension"},{"id":"nngceckbapebfimnlniiiahkandclblb","name":"Bitwarden","summary":"Keeps your passwords in your own vault, on all your devices.","author":"Bitwarden","category":"Passwords","license":"GPL-3.0","homepage":"https://bitwarden.com/"},{"id":"oboonakemofpalcgghocfoadofidjkkk","name":"KeePassXC-Browser","summary":"Fills in passwords from KeePassXC on your computer. Needs that program.","author":"KeePassXC Team","category":"Passwords","license":"GPL-3.0","homepage":"https://github.com/keepassxreboot/keepassxc-browser"},{"id":"mnjggcdmjocbbbhaepdhchncahnbgone","name":"SponsorBlock","summary":"Skips sponsors, intros and other interruptions in YouTube videos.","author":"Ajay Ramachandran","category":"Video and music","license":"GPL-3.0","homepage":"https://sponsor.ajay.app/"},{"id":"gebbhagfogifgggkldgodflihgfeippi","name":"Return YouTube Dislike","summary":"Shows how many people dislike a video again.","author":"Dmitry Selivanov","category":"Video and music","license":"GPL-3.0","homepage":"https://returnyoutubedislike.com/"},{"id":"nffaoalbilbmmfgbnbgppjihopabppdk","name":"Video Speed Controller","summary":"Speeds up and slows down any video, with shortcuts.","author":"Ilya Grigorik","category":"Video and music","license":"MIT","homepage":"https://github.com/igrigorik/videospeed"},{"id":"hhinaapppaileiechjoiifaancjggfjm","name":"Web Scrobbler","summary":"Keeps a record of the music you listen to on Last.fm, ListenBrainz and others.","author":"Web Scrobbler","category":"Video and music","license":"MIT","homepage":"https://webscrobbler.com/"},{"id":"dbepggeogbaibhgnhhndojpepiihcmeb","name":"Vimium","summary":"Lets you browse with the keyboard alone, in the spirit of Vim.","author":"Phil Crosby and Ilya Sukhar","category":"Productivity","license":"MIT","homepage":"https://github.com/philc/vimium"},{"id":"gfbliohnnapiefjpjlpjnehglfpaknnc","name":"Surfingkeys","summary":"Keyboard control for everything, which you can program yourself.","author":"brookhong","category":"Productivity","license":"MIT","homepage":"https://github.com/brookhong/Surfingkeys"},{"id":"mpiodijhokgodhhofbcjdecpffjipkle","name":"SingleFile","summary":"Saves a complete page as one HTML file.","author":"Gildas Lormeau","category":"Productivity","license":"AGPL-3.0","homepage":"https://github.com/gildas-lormeau/SingleFile"},{"id":"ekhagklcjbdpajgpjgmbionohlpdbjgc","name":"Zotero Connector","summary":"Saves articles, books and other sources to Zotero.","author":"Corporation for Digital Scholarship","category":"Productivity","license":"AGPL-3.0","homepage":"https://www.zotero.org/"},{"id":"ibplnjkanclpjokhdolnendpplpjiace","name":"Simple Translate","summary":"Translates the text you select, right where it is.","author":"sienori","category":"Productivity","license":"MPL-2.0","homepage":"https://github.com/sienori/simple-translate"},{"id":"cnojnbdhbhnkbcieeekonklommdnndci","name":"Search by Image","summary":"Finds where a picture comes from, with many search engines.","author":"Armin Sebastian","category":"Productivity","license":"GPL-3.0","homepage":"https://github.com/dessant/search-by-image"},{"id":"pnidmkljnhbjfffciajlcpeldoljnidn","name":"Linkwarden","summary":"Saves pages to your Linkwarden collection.","author":"Linkwarden","category":"Productivity","license":"MIT","homepage":"https://github.com/linkwarden/browser-extension"},{"id":"eimadpbcbfnmbkopoojfekhnkhdbieeh","name":"Dark Reader","summary":"Gives every website a dark theme.","author":"Dark Reader Ltd","category":"Look and feel","license":"MIT","homepage":"https://darkreader.org/"},{"id":"clngdbkpkpeebahjckkjfobafhncgmne","name":"Stylus","summary":"Changes how websites look, with styles from others or your own.","author":"Stylus Team","category":"Look and feel","license":"GPL-3.0","homepage":"https://github.com/openstyles/stylus"},{"id":"jinjaccalgkegednnccohejagnlnfdag","name":"Violentmonkey","summary":"Runs user scripts that change how websites work.","author":"Violentmonkey","category":"Developer tools","license":"MIT","homepage":"https://violentmonkey.github.io/"},{"id":"hlepfoohegkhhmjieoechaddaejaokhf","name":"Refined GitHub","summary":"Makes GitHub simpler and adds useful features.","author":"Federico Brigante and others","category":"Developer tools","license":"MIT","homepage":"https://github.com/refined-github/refined-github"},{"id":"fmkadmapgofadopljbjfkapdkoienihi","name":"React Developer Tools","summary":"Shows the React components of a page in the developer tools.","author":"Meta","category":"Developer tools","license":"MIT","homepage":"https://react.dev/"},{"id":"nhdogjmejiglipccpnnnanhbledajbpd","name":"Vue.js devtools","summary":"Shows the Vue components of a page in the developer tools.","author":"Vue.js Team","category":"Developer tools","license":"MIT","homepage":"https://devtools.vuejs.org/"}]}
+\ No newline at end of file
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+index 16857b96d7..7dcaf2a34e 100644
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -1755,6 +1755,10 @@ if (!is_android) {
+     } else {
+       deps += [ "//chrome/browser/download/bubble" ]
+     }
++
++    if (is_win) {
++      deps += [ "//chrome/browser/quickweb_store:catalog" ]
++    }
+   }
+ 
+   source_set("browser_tests") {
+diff --git a/chrome/browser/ui/chrome_pages.cc b/chrome/browser/ui/chrome_pages.cc
+index 266a1ef340..ca40cb32b0 100644
+--- a/chrome/browser/ui/chrome_pages.cc
++++ b/chrome/browser/ui/chrome_pages.cc
+@@ -28,6 +28,7 @@
+ #include "chrome/browser/file_system_access/file_system_access_features.h"
+ #include "chrome/browser/policy/profile_policy_connector.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/quickweb_store/store_url.h"
+ #include "chrome/browser/signin/account_consistency_mode_manager.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/browser_window.h"
+@@ -632,7 +633,7 @@ void ShowSearchEngineSettings(BrowserWindowInterface* browser) {
+ void ShowWebStore(BrowserWindowInterface* browser,
+                   std::string_view utm_source_value) {
+   // QuickWeb has its own store, which links to Chrome's for the rest.
+-  ShowSingletonTabIgnorePathOverwriteNTP(browser, GURL(kChromeUIStoreURL));
++  ShowSingletonTabIgnorePathOverwriteNTP(browser, quickweb_store::GetStoreUrl());
+ }
+ 
+ void ShowPrivacySandboxSettings(BrowserWindowInterface* browser) {
+diff --git a/chrome/browser/ui/incognito_allowed_url.cc b/chrome/browser/ui/incognito_allowed_url.cc
+index f870b0633c..ce581668c3 100644
+--- a/chrome/browser/ui/incognito_allowed_url.cc
++++ b/chrome/browser/ui/incognito_allowed_url.cc
+@@ -50,7 +50,6 @@ bool IsHostAllowedInIncognito(const GURL& url) {
+ #endif
+          host != chrome::kChromeUIHelpHost &&
+          host != chrome::kChromeUIAuthenticatorHost &&
+-         host != chrome::kChromeUIStoreHost &&
+          host != chrome::kChromeUIHistoryHost &&
+          host != chrome::kChromeUIExtensionsHost &&
+          host != password_manager::kChromeUIPasswordManagerHost;
+diff --git a/chrome/browser/ui/webui/BUILD.gn b/chrome/browser/ui/webui/BUILD.gn
+index f5ea6f58cc..a26cba52f8 100644
+--- a/chrome/browser/ui/webui/BUILD.gn
++++ b/chrome/browser/ui/webui/BUILD.gn
+@@ -149,7 +149,6 @@ source_set("configs") {
+       "//chrome/browser/ui/webui/web_app_internals",
+       "//chrome/browser/ui/webui/webnn_internals",
+       "//chrome/browser/ui/webui/quickweb_authenticator",
+-      "//chrome/browser/ui/webui/quickweb_store",
+       "//chrome/browser/ui/webui/webui_js_error",
+       "//chrome/browser/ui/webui/webui_toolbar",
+       "//chrome/browser/ui/webui_browser",
+diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+index c7c486f164..e9a719c623 100644
+--- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
++++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+@@ -73,7 +73,6 @@
+ #include "chrome/browser/ui/webui/system/system_info_ui.h"
+ #include "chrome/browser/ui/webui/tab_search/tab_search_ui.h"
+ #include "chrome/browser/ui/webui/quickweb_authenticator/authenticator_ui.h"
+-#include "chrome/browser/ui/webui/quickweb_store/store_ui.h"
+ #include "chrome/browser/ui/webui/webui_js_error/webui_js_error_ui.h"
+ #else  // !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/webui/chrome_finds_internals/chrome_finds_internals_ui.h"
+@@ -251,7 +250,6 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(std::make_unique<TermsUIConfig>());
+   map.AddWebUIConfig(
+       std::make_unique<quickweb_authenticator::AuthenticatorUIConfig>());
+-  map.AddWebUIConfig(std::make_unique<quickweb_store::StoreUIConfig>());
+   map.AddWebUIConfig(std::make_unique<WebUIJsErrorUIConfig>());
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+diff --git a/chrome/browser/ui/webui/quickweb_store/BUILD.gn b/chrome/browser/ui/webui/quickweb_store/BUILD.gn
+deleted file mode 100644
+index 1b6ab4fc6d..0000000000
+--- a/chrome/browser/ui/webui/quickweb_store/BUILD.gn
++++ /dev/null
+@@ -1,36 +0,0 @@
+-# Copyright 2026 The QuickWeb Authors
+-# Use of this source code is governed by a BSD-style license that can be
+-# found in the LICENSE file.
+-
+-assert(is_win, "The store is only for Windows")
+-
+-source_set("quickweb_store") {
+-  sources = [
+-    "store_handler.cc",
+-    "store_handler.h",
+-    "store_ui.cc",
+-    "store_ui.h",
+-  ]
+-
+-  public_deps = [
+-    "//base",
+-    "//chrome/browser/quickweb_store",
+-    "//content/public/browser",
+-    "//extensions/browser",
+-  ]
+-
+-  deps = [
+-    "//chrome/browser/extensions",
+-    "//chrome/browser/profiles:profile",
+-    "//chrome/browser/resources/quickweb_store:resources",
+-    "//chrome/common",
+-    "//components/crx_file",
+-    "//extensions/common",
+-    "//net",
+-    "//services/network/public/cpp",
+-    "//services/network/public/mojom",
+-    "//ui/base",
+-    "//ui/webui",
+-    "//url",
+-  ]
+-}
+diff --git a/chrome/browser/ui/webui/quickweb_store/store_handler.cc b/chrome/browser/ui/webui/quickweb_store/store_handler.cc
+deleted file mode 100644
+index 1b4e38d90e..0000000000
+--- a/chrome/browser/ui/webui/quickweb_store/store_handler.cc
++++ /dev/null
+@@ -1,327 +0,0 @@
+-// Copyright 2026 The QuickWeb Authors
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-#include "chrome/browser/ui/webui/quickweb_store/store_handler.h"
+-
+-#include <utility>
+-
+-#include "base/check_deref.h"
+-#include "base/command_line.h"
+-#include "base/files/file_util.h"
+-#include "base/functional/bind.h"
+-#include "base/no_destructor.h"
+-#include "base/strings/utf_string_conversions.h"
+-#include "chrome/browser/extensions/extension_install_prompt.h"
+-#include "chrome/browser/profiles/profile.h"
+-#include "chrome/grit/quickweb_store_resources.h"
+-#include "content/public/browser/storage_partition.h"
+-#include "content/public/browser/web_contents.h"
+-#include "content/public/browser/web_ui.h"
+-#include "extensions/browser/crx_file_info.h"
+-#include "extensions/browser/crx_installer.h"
+-#include "extensions/browser/install_prompt_data.h"
+-#include "extensions/browser/webstore_installer.h"
+-#include "extensions/common/extension.h"
+-#include "extensions/common/verifier_formats.h"
+-#include "net/base/load_flags.h"
+-#include "net/base/url_util.h"
+-#include "net/traffic_annotation/network_traffic_annotation.h"
+-#include "services/network/public/cpp/resource_request.h"
+-#include "services/network/public/cpp/simple_url_loader.h"
+-#include "services/network/public/mojom/fetch_api.mojom.h"
+-#include "ui/base/resource/resource_bundle.h"
+-#include "url/gurl.h"
+-
+-namespace quickweb_store {
+-
+-namespace {
+-
+-// Publishing a new catalogue is a commit that changes this file.
+-constexpr char kCatalogUrl[] =
+-    "https://raw.githubusercontent.com/Hugodonotexit/QuickWeb/main/store/"
+-    "quickweb-store.txt";
+-
+-// Takes the catalogue from somewhere else, to try out a new one. It has to be
+-// signed all the same.
+-constexpr char kCatalogUrlSwitch[] = "quickweb-store-url";
+-
+-constexpr size_t kMaxCatalogSize = 1024 * 1024;
+-constexpr int64_t kMaxPackageSize = 256 * 1024 * 1024;
+-
+-constexpr net::NetworkTrafficAnnotationTag kCatalogAnnotation =
+-    net::DefineNetworkTrafficAnnotation("quickweb_store_catalog", R"(
+-      semantics {
+-        sender: "QuickWeb Extension Store"
+-        description: "Gets the latest list of extensions for chrome://store."
+-        trigger: "The user opens chrome://store."
+-        data: "None. No cookies are sent."
+-        destination: OTHER
+-        destination_other: "GitHub, which hosts QuickWeb's store."
+-        internal {
+-          contacts { email: "161391891+Hugodonotexit@users.noreply.github.com" }
+-        }
+-        user_data { type: NONE }
+-        last_reviewed: "2026-12-28"
+-      }
+-      policy {
+-        cookies_allowed: NO
+-        setting: "Not opening chrome://store."
+-        policy_exception_justification: "Not implemented."
+-      })");
+-
+-constexpr net::NetworkTrafficAnnotationTag kPackageAnnotation =
+-    net::DefineNetworkTrafficAnnotation("quickweb_store_package", R"(
+-      semantics {
+-        sender: "QuickWeb Extension Store"
+-        description: "Downloads an extension that the user wants to install."
+-        trigger: "The user presses Install on chrome://store."
+-        data: "The ID of the extension. No cookies are sent."
+-        destination: OTHER
+-        destination_other:
+-          "The Chrome Web Store, or GitHub for what QuickWeb hosts itself."
+-        internal {
+-          contacts { email: "161391891+Hugodonotexit@users.noreply.github.com" }
+-        }
+-        user_data { type: NONE }
+-        last_reviewed: "2026-12-28"
+-      }
+-      policy {
+-        cookies_allowed: NO
+-        setting: "Not installing extensions from chrome://store."
+-        policy_exception_justification: "Not implemented."
+-      })");
+-
+-// The newest catalogue there has been since QuickWeb started. It begins with
+-// the one that QuickWeb was built with, so there is a store without a network.
+-StoreCatalog& GetCatalog() {
+-  static base::NoDestructor<StoreCatalog> catalog([] {
+-    return ReadStoreCatalog(
+-               ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
+-                   IDR_QUICKWEB_STORE_QUICKWEB_STORE_TXT))
+-        .value_or(StoreCatalog());
+-  }());
+-  return *catalog;
+-}
+-
+-GURL GetCatalogUrl() {
+-  const GURL other(
+-      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+-          kCatalogUrlSwitch));
+-  return other.SchemeIs(url::kHttpsScheme) || net::IsLocalhost(other)
+-             ? other
+-             : GURL(kCatalogUrl);
+-}
+-
+-std::unique_ptr<network::SimpleURLLoader> CreateLoader(
+-    const GURL& url,
+-    const net::NetworkTrafficAnnotationTag& annotation) {
+-  auto request = std::make_unique<network::ResourceRequest>();
+-  request->url = url;
+-  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
+-  request->load_flags = net::LOAD_DISABLE_CACHE;
+-  auto loader =
+-      network::SimpleURLLoader::Create(std::move(request), annotation);
+-  loader->SetRetryOptions(2, network::SimpleURLLoader::RETRY_ON_NETWORK_CHANGE);
+-  return loader;
+-}
+-
+-base::Value Result(std::string_view result, const std::string& error = "") {
+-  return base::Value(
+-      base::DictValue().Set("result", result).Set("error", error));
+-}
+-
+-}  // namespace
+-
+-StoreHandler::StoreHandler(Profile* profile)
+-    : profile_(CHECK_DEREF(profile)) {}
+-
+-StoreHandler::~StoreHandler() = default;
+-
+-void StoreHandler::RegisterMessages() {
+-  // Unretained: `web_ui()` owns both this object and the callbacks.
+-  web_ui()->RegisterMessageCallback(
+-      "getCatalog", base::BindRepeating(&StoreHandler::HandleGetCatalog,
+-                                        base::Unretained(this)));
+-  web_ui()->RegisterMessageCallback(
+-      "install", base::BindRepeating(&StoreHandler::HandleInstall,
+-                                     base::Unretained(this)));
+-}
+-
+-void StoreHandler::OnJavascriptAllowed() {
+-  registry_observation_.Observe(
+-      extensions::ExtensionRegistry::Get(&profile_.get()));
+-  Refresh();
+-}
+-
+-void StoreHandler::OnJavascriptDisallowed() {
+-  registry_observation_.Reset();
+-  catalog_loader_.reset();
+-  package_loaders_.clear();
+-  weak_factory_.InvalidateWeakPtrs();
+-}
+-
+-void StoreHandler::OnExtensionLoaded(content::BrowserContext* context,
+-                                     const extensions::Extension* extension) {
+-  NotifyChanged();
+-}
+-
+-void StoreHandler::OnExtensionUnloaded(
+-    content::BrowserContext* context,
+-    const extensions::Extension* extension,
+-    extensions::UnloadedExtensionReason reason) {
+-  NotifyChanged();
+-}
+-
+-void StoreHandler::OnExtensionInstalled(content::BrowserContext* context,
+-                                        const extensions::Extension* extension,
+-                                        bool is_update) {
+-  NotifyChanged();
+-}
+-
+-void StoreHandler::OnExtensionUninstalled(
+-    content::BrowserContext* context,
+-    const extensions::Extension* extension,
+-    extensions::UninstallReason reason) {
+-  NotifyChanged();
+-}
+-
+-void StoreHandler::OnShutdown(extensions::ExtensionRegistry* registry) {
+-  registry_observation_.Reset();
+-}
+-
+-void StoreHandler::HandleGetCatalog(const base::ListValue& args) {
+-  AllowJavascript();
+-  const auto* registry = extensions::ExtensionRegistry::Get(&profile_.get());
+-  base::ListValue items;
+-  for (const StoreItem& item : GetCatalog().items) {
+-    const char* state = "none";
+-    if (registry->enabled_extensions().Contains(item.id)) {
+-      state = "on";
+-    } else if (registry->GetInstalledExtension(item.id)) {
+-      state = "off";
+-    }
+-    items.Append(base::DictValue()
+-                     .Set("id", item.id)
+-                     .Set("name", item.name)
+-                     .Set("summary", item.summary)
+-                     .Set("author", item.author)
+-                     .Set("category", item.category)
+-                     .Set("license", item.license)
+-                     .Set("homepage", item.homepage.spec())
+-                     .Set("hosted", item.package.has_value())
+-                     .Set("state", state));
+-  }
+-  ResolveJavascriptCallback(args[0], items);
+-}
+-
+-void StoreHandler::HandleInstall(const base::ListValue& args) {
+-  AllowJavascript();
+-  const std::string& callback_id = args[0].GetString();
+-  const StoreItem* item = GetCatalog().Find(args[1].GetString());
+-  if (!item || package_loaders_.contains(item->id)) {
+-    ResolveJavascriptCallback(args[0], Result("failed"));
+-    return;
+-  }
+-  const GURL url =
+-      item->package
+-          ? item->package->url
+-          : extensions::WebstoreInstaller::GetWebstoreInstallURL(
+-                item->id,
+-                extensions::WebstoreInstaller::INSTALL_SOURCE_OTHER);
+-  std::unique_ptr<network::SimpleURLLoader> loader =
+-      CreateLoader(url, kPackageAnnotation);
+-  // A copy of the item, as a newer catalogue may replace it meanwhile.
+-  loader->DownloadToTempFile(
+-      profile_->GetDefaultStoragePartition()
+-          ->GetURLLoaderFactoryForBrowserProcess()
+-          .get(),
+-      base::BindOnce(&StoreHandler::OnPackageDownloaded,
+-                     weak_factory_.GetWeakPtr(), callback_id, *item),
+-      kMaxPackageSize);
+-  package_loaders_.emplace(item->id, std::move(loader));
+-}
+-
+-void StoreHandler::Refresh() {
+-  catalog_loader_ = CreateLoader(GetCatalogUrl(), kCatalogAnnotation);
+-  // Unretained: `this` owns the loader.
+-  catalog_loader_->DownloadToString(
+-      profile_->GetDefaultStoragePartition()
+-          ->GetURLLoaderFactoryForBrowserProcess()
+-          .get(),
+-      base::BindOnce(&StoreHandler::OnCatalogDownloaded,
+-                     base::Unretained(this)),
+-      kMaxCatalogSize);
+-}
+-
+-void StoreHandler::OnCatalogDownloaded(std::optional<std::string> text) {
+-  catalog_loader_.reset();
+-  std::optional<StoreCatalog> catalog =
+-      text ? ReadStoreCatalog(*text) : std::nullopt;
+-  // Never go back: an old catalogue is signed too, and may offer an extension
+-  // that was taken out for a reason.
+-  if (catalog && catalog->version > GetCatalog().version) {
+-    GetCatalog() = std::move(*catalog);
+-    NotifyChanged();
+-  }
+-}
+-
+-void StoreHandler::OnPackageDownloaded(const std::string& callback_id,
+-                                       const StoreItem& item,
+-                                       base::FilePath path) {
+-  package_loaders_.erase(item.id);
+-  if (path.empty()) {
+-    ResolveJavascriptCallback(base::Value(callback_id), Result("offline"));
+-    return;
+-  }
+-
+-  // From here on it is as with any other extension: the installer checks the
+-  // package, and asks the user whether they agree to its permissions.
+-  scoped_refptr<extensions::CrxInstaller> installer =
+-      extensions::CrxInstaller::Create(
+-          &profile_.get(),
+-          std::make_unique<ExtensionInstallPrompt>(
+-              web_ui()->GetWebContents(),
+-              std::make_unique<extensions::InstallPromptData>(
+-                  extensions::InstallPromptData::UNSET_PROMPT_TYPE)));
+-  installer->set_error_on_unsupported_requirements(true);
+-  installer->set_delete_source(true);
+-  installer->set_expected_id(item.id);
+-  installer->set_is_gallery_install(!item.package);
+-  installer->AddInstallerCallback(base::BindOnce(&StoreHandler::OnInstalled,
+-                                                 weak_factory_.GetWeakPtr(),
+-                                                 callback_id));
+-
+-  // Packages from the Chrome Web Store have to carry its signature.
+-  extensions::CRXFileInfo file(
+-      path, item.package ? extensions::GetExternalVerifierFormat()
+-                         : extensions::GetWebstoreVerifierFormat(false));
+-  file.extension_id = item.id;
+-  if (item.package) {
+-    file.expected_hash = item.package->sha256;
+-    installer->set_off_store_install_allow_reason(
+-        extensions::CrxInstaller::OffStoreInstallAllowedFromSettingsPage);
+-  }
+-  installer->InstallCrxFile(file);
+-}
+-
+-void StoreHandler::OnInstalled(
+-    const std::string& callback_id,
+-    const std::optional<extensions::CrxInstallError>& error) {
+-  base::Value result = Result("done");
+-  if (error) {
+-    const bool is_cancelled =
+-        error->type() != extensions::CrxInstallErrorType::
+-                             SANDBOXED_UNPACKER_FAILURE &&
+-        error->detail() == extensions::CrxInstallErrorDetail::USER_CANCELED;
+-    result = is_cancelled ? Result("cancelled")
+-                          : Result("failed", base::UTF16ToUTF8(error->message()));
+-  }
+-  ResolveJavascriptCallback(base::Value(callback_id), result);
+-}
+-
+-void StoreHandler::NotifyChanged() {
+-  FireWebUIListener("catalog-changed");
+-}
+-
+-}  // namespace quickweb_store
+diff --git a/chrome/browser/ui/webui/quickweb_store/store_handler.h b/chrome/browser/ui/webui/quickweb_store/store_handler.h
+deleted file mode 100644
+index 574c62a938..0000000000
+--- a/chrome/browser/ui/webui/quickweb_store/store_handler.h
++++ /dev/null
+@@ -1,88 +0,0 @@
+-// Copyright 2026 The QuickWeb Authors
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-#ifndef CHROME_BROWSER_UI_WEBUI_QUICKWEB_STORE_STORE_HANDLER_H_
+-#define CHROME_BROWSER_UI_WEBUI_QUICKWEB_STORE_STORE_HANDLER_H_
+-
+-#include <memory>
+-#include <optional>
+-#include <string>
+-
+-#include "base/containers/flat_map.h"
+-#include "base/files/file_path.h"
+-#include "base/memory/raw_ref.h"
+-#include "base/memory/weak_ptr.h"
+-#include "base/scoped_observation.h"
+-#include "base/values.h"
+-#include "chrome/browser/quickweb_store/store_catalog.h"
+-#include "content/public/browser/web_ui_message_handler.h"
+-#include "extensions/browser/extension_registry.h"
+-#include "extensions/browser/extension_registry_observer.h"
+-#include "extensions/browser/install/crx_install_error.h"
+-
+-class Profile;
+-
+-namespace network {
+-class SimpleURLLoader;
+-}
+-
+-namespace quickweb_store {
+-
+-// Tells chrome://store what there is, and installs what the user picks. The
+-// page can only name an extension of the catalogue: where it comes from, and
+-// what it has to be, is up to the signed catalogue.
+-class StoreHandler : public content::WebUIMessageHandler,
+-                     public extensions::ExtensionRegistryObserver {
+- public:
+-  explicit StoreHandler(Profile* profile);
+-  StoreHandler(const StoreHandler&) = delete;
+-  StoreHandler& operator=(const StoreHandler&) = delete;
+-  ~StoreHandler() override;
+-
+-  // content::WebUIMessageHandler:
+-  void RegisterMessages() override;
+-  void OnJavascriptAllowed() override;
+-  void OnJavascriptDisallowed() override;
+-
+-  // extensions::ExtensionRegistryObserver:
+-  void OnExtensionLoaded(content::BrowserContext* context,
+-                         const extensions::Extension* extension) override;
+-  void OnExtensionUnloaded(content::BrowserContext* context,
+-                           const extensions::Extension* extension,
+-                           extensions::UnloadedExtensionReason reason) override;
+-  void OnExtensionInstalled(content::BrowserContext* context,
+-                            const extensions::Extension* extension,
+-                            bool is_update) override;
+-  void OnExtensionUninstalled(content::BrowserContext* context,
+-                              const extensions::Extension* extension,
+-                              extensions::UninstallReason reason) override;
+-  void OnShutdown(extensions::ExtensionRegistry* registry) override;
+-
+- private:
+-  void HandleGetCatalog(const base::ListValue& args);
+-  void HandleInstall(const base::ListValue& args);
+-
+-  void Refresh();
+-  void OnCatalogDownloaded(std::optional<std::string> text);
+-  void OnPackageDownloaded(const std::string& callback_id,
+-                           const StoreItem& item,
+-                           base::FilePath path);
+-  void OnInstalled(const std::string& callback_id,
+-                   const std::optional<extensions::CrxInstallError>& error);
+-  void NotifyChanged();
+-
+-  const raw_ref<Profile> profile_;
+-  std::unique_ptr<network::SimpleURLLoader> catalog_loader_;
+-  // By the ID of the extension.
+-  base::flat_map<std::string, std::unique_ptr<network::SimpleURLLoader>>
+-      package_loaders_;
+-  base::ScopedObservation<extensions::ExtensionRegistry,
+-                          extensions::ExtensionRegistryObserver>
+-      registry_observation_{this};
+-  base::WeakPtrFactory<StoreHandler> weak_factory_{this};
+-};
+-
+-}  // namespace quickweb_store
+-
+-#endif  // CHROME_BROWSER_UI_WEBUI_QUICKWEB_STORE_STORE_HANDLER_H_
+diff --git a/chrome/browser/ui/webui/quickweb_store/store_ui.cc b/chrome/browser/ui/webui/quickweb_store/store_ui.cc
+deleted file mode 100644
+index 0a228d04a2..0000000000
+--- a/chrome/browser/ui/webui/quickweb_store/store_ui.cc
++++ /dev/null
+@@ -1,32 +0,0 @@
+-// Copyright 2026 The QuickWeb Authors
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-#include "chrome/browser/ui/webui/quickweb_store/store_ui.h"
+-
+-#include <memory>
+-
+-#include "chrome/browser/profiles/profile.h"
+-#include "chrome/browser/ui/webui/quickweb_store/store_handler.h"
+-#include "chrome/grit/quickweb_store_resources.h"
+-#include "chrome/grit/quickweb_store_resources_map.h"
+-#include "content/public/browser/web_ui.h"
+-#include "content/public/browser/web_ui_data_source.h"
+-#include "ui/webui/webui_util.h"
+-
+-namespace quickweb_store {
+-
+-StoreUI::StoreUI(content::WebUI* web_ui) : content::WebUIController(web_ui) {
+-  Profile* profile = Profile::FromWebUI(web_ui);
+-  content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
+-      profile, chrome::kChromeUIStoreHost);
+-  webui::SetupWebUIDataSource(source, kQuickwebStoreResources,
+-                              IDR_QUICKWEB_STORE_INDEX_HTML);
+-  web_ui->AddMessageHandler(std::make_unique<StoreHandler>(profile));
+-}
+-
+-StoreUI::~StoreUI() = default;
+-
+-WEB_UI_CONTROLLER_TYPE_IMPL(StoreUI)
+-
+-}  // namespace quickweb_store
+diff --git a/chrome/browser/ui/webui/quickweb_store/store_ui.h b/chrome/browser/ui/webui/quickweb_store/store_ui.h
+deleted file mode 100644
+index ec907509b6..0000000000
+--- a/chrome/browser/ui/webui/quickweb_store/store_ui.h
++++ /dev/null
+@@ -1,38 +0,0 @@
+-// Copyright 2026 The QuickWeb Authors
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-#ifndef CHROME_BROWSER_UI_WEBUI_QUICKWEB_STORE_STORE_UI_H_
+-#define CHROME_BROWSER_UI_WEBUI_QUICKWEB_STORE_STORE_UI_H_
+-
+-#include "chrome/common/webui_url_constants.h"
+-#include "content/public/browser/web_ui_controller.h"
+-#include "content/public/browser/webui_config.h"
+-#include "content/public/common/url_constants.h"
+-
+-namespace quickweb_store {
+-
+-class StoreUI;
+-
+-class StoreUIConfig : public content::DefaultWebUIConfig<StoreUI> {
+- public:
+-  StoreUIConfig()
+-      : DefaultWebUIConfig(content::kChromeUIScheme,
+-                           chrome::kChromeUIStoreHost) {}
+-};
+-
+-// chrome://store, where the user finds extensions for QuickWeb.
+-class StoreUI : public content::WebUIController {
+- public:
+-  explicit StoreUI(content::WebUI* web_ui);
+-  StoreUI(const StoreUI&) = delete;
+-  StoreUI& operator=(const StoreUI&) = delete;
+-  ~StoreUI() override;
+-
+- private:
+-  WEB_UI_CONTROLLER_TYPE_DECL();
+-};
+-
+-}  // namespace quickweb_store
+-
+-#endif  // CHROME_BROWSER_UI_WEBUI_QUICKWEB_STORE_STORE_UI_H_
+diff --git a/chrome/chrome_paks.gni b/chrome/chrome_paks.gni
+index c0c1d1fa84..09fc452d8b 100644
+--- a/chrome/chrome_paks.gni
++++ b/chrome/chrome_paks.gni
+@@ -295,10 +295,8 @@ template("chrome_extra_paks") {
+       ]
+ 
+       if (is_win) {
+-        sources += [
+-          "$root_gen_dir/chrome/quickweb_authenticator_resources.pak",
+-          "$root_gen_dir/chrome/quickweb_store_resources.pak",
+-        ]
++        sources +=
++            [ "$root_gen_dir/chrome/quickweb_authenticator_resources.pak" ]
+       }
+ 
+       deps += [
+diff --git a/chrome/common/webui_url_constants.h b/chrome/common/webui_url_constants.h
+index 5fd5a72899..ec56d2ac39 100644
+--- a/chrome/common/webui_url_constants.h
++++ b/chrome/common/webui_url_constants.h
+@@ -443,8 +443,6 @@ inline constexpr char kChromeUIWebuiBrowserHost[] = "webui-browser";
+ inline constexpr char kChromeUIWebuiBrowserURL[] = "chrome://webui-browser/";
+ inline constexpr char kChromeUIAuthenticatorHost[] = "authenticator";
+ inline constexpr char kChromeUIAuthenticatorURL[] = "chrome://authenticator/";
+-inline constexpr char kChromeUIStoreHost[] = "store";
+-inline constexpr char kChromeUIStoreURL[] = "chrome://store/";
+ inline constexpr char kChromeUIWebUIJsErrorHost[] = "webuijserror";
+ inline constexpr char kChromeUIWebUIJsErrorURL[] = "chrome://webuijserror/";
+ #endif  // BUILDFLAG(IS_ANDROID)
+diff --git a/extensions/browser/webstore_installer.h b/extensions/browser/webstore_installer.h
+index 9bd859361a..e93a18a367 100644
+--- a/extensions/browser/webstore_installer.h
++++ b/extensions/browser/webstore_installer.h
+@@ -77,11 +77,6 @@ class WebstoreInstaller : public ExtensionRegistryObserver,
+   static const InstallApproval* GetAssociatedApproval(
+       const download::DownloadItem& download);
+ 
+-  // Gets the address that an extension of the Chrome Web Store is downloaded
+-  // from.
+-  static GURL GetWebstoreInstallURL(const std::string& extension_id,
+-                                    InstallSource source);
+-
+   // Creates a WebstoreInstaller for downloading and installing the extension
+   // with the given `id` from the Chrome Web Store. The `success_callback` and
+   // `failure_callback` parameters must not be null. This also associates the
+@@ -117,6 +112,10 @@ class WebstoreInstaller : public ExtensionRegistryObserver,
+       content::BrowserThread::UI>;
+   friend class base::DeleteHelper<WebstoreInstaller>;
+ 
++  // Helper to get install URL.
++  static GURL GetWebstoreInstallURL(const std::string& extension_id,
++                                    InstallSource source);
++
+   // Appends or replaces the authuser query parameter in the URL.
+   // Exposed for testing.
+   static void MaybeAppendAuthUserParameter(const std::string& authuser,
+diff --git a/tools/gritsettings/resource_ids.spec b/tools/gritsettings/resource_ids.spec
+index ef5c83904b..1dc0b351bc 100644
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -895,10 +895,6 @@
+     "META": {"sizes": {"includes": [10]}},
+     "includes": [5170],
+   },
+-  "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/quickweb_store/resources.grd": {
+-    "META": {"sizes": {"includes": [10]}},
+-    "includes": [5180],
+-  },
+   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/whats_new/resources.grd": {
+     "META": {"sizes": {"includes": [10]}},
+     "includes": [5200],
+-- 
+2.52.0.windows.1
+
