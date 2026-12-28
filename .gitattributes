@@ -8,3 +8,6 @@
 *.png -text
 # The browser's own code is in these patches. Without this, GitHub only counts the test scripts.
 patches/*.patch linguist-language=C++ linguist-detectable
+# The signature is for these exact bytes.
+store/quickweb-store.txt -text
+*.crx -text

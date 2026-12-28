@@ -26,6 +26,8 @@ You can also update by running a newer installer: it stays in the same folder, k
 - **Tab islands.** A page and the tabs opened from its links are grouped automatically.
 - **PDF tools.** Highlight, comment, draw and sign, and reorder, delete or merge pages.
 - **Sync without an account.** One code shares your bookmarks, passwords, settings, extensions and open tabs, encrypted before they are sent. Nobody can recover a lost code.
+- **Built-in authenticator.** Shows the codes for two-step verification. Scan QR codes, from a web page too, or bring your accounts over from Google Authenticator.
+- **Extension store.** A small selection of open-source extensions. The Chrome Web Store works too.
 - **Import from Chrome, Edge and Opera.** Copies your bookmarks and history.
 - **No Google services in the browser.** Google sign-in, Gemini and Lens are gone. Google's websites work as before.
 - **Faster on AMD X3D processors.** On those with two groups of cores, the page you are looking at runs on the cores with the larger cache.
@@ -160,6 +162,10 @@ node ads_test.mjs
 node islands_test.mjs
 node translate_test.mjs
 node warning_test.mjs
+node authenticator_logic_test.mjs
+node authenticator_test.mjs
+node authenticator_attack_test.mjs
+node store_test.mjs
 node pdf_tools_test.mjs
 node camera_service_test.mjs
 node minimize_test.mjs

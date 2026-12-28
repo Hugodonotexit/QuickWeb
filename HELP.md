@@ -66,10 +66,22 @@ Passwords are stored encrypted on your computer, and in your sync data if you us
 ### Passkeys
 A passkey signs you in with your fingerprint, face or PIN through Windows Hello or a phone. Windows keeps the passkeys of this computer: Windows Settings > Accounts > Passkeys.
 
+### Authenticator
+Shows the codes that websites ask for when two-step verification is on. Open it from the menu > Passwords and autofill > Authenticator, or go to `chrome://authenticator`.
+
+- **Add an account:** if a web page shows the QR code, right-click the page and choose **Scan QR code for Authenticator**. You can also use the camera, or choose, drop or paste a picture, or type in the setup key.
+- **Move from Google Authenticator:** on your phone, open its menu > Transfer accounts > Export accounts, and scan the codes it shows.
+- **Search:** press `/`.
+- **Password:** without one, Windows encrypts the accounts, so any program running under your Windows account could read them. With a password, they can only be opened by entering it, and they are locked again after 5 minutes without use. Nobody can recover a lost password.
+- **Backup:** to a file, or to the folder of OneDrive, Dropbox or Google Drive on this PC. Their own Windows program has to be installed, because it does the upload. Cloud backups need a password.
+- **Sync:** uses QuickWeb's sync code, not a Google Account, and needs a password. The accounts are encrypted with it before they leave the PC.
+
+Keep the recovery codes that websites give you somewhere else, in case you lose this PC.
+
 ## Other parts
 
 ### Extensions
-QuickWeb runs extensions from the Chrome Web Store. Extensions from other places can only be loaded with the developer mode on the Extensions page.
+QuickWeb has a small store of its own at `chrome://store`, with open-source extensions. They are downloaded from the Chrome Web Store, and QuickWeb shows what each may do before it is added. You can also install any other extension from the Chrome Web Store. Extensions from other places can only be loaded with the developer mode on the Extensions page.
 
 ### Tab groups
 Right-click a tab to put it in a group. Tabs opened from a page can join its group by themselves.
