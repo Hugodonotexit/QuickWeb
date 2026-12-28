@@ -3,7 +3,7 @@
 
 # QuickWeb
 
-A web browser for Windows that aims to use less memory and CPU. Version 0.3.1. Based on Chromium 159.0.8154.113.
+A web browser for Windows that aims to use less memory and CPU. Version 0.3.2. Based on Chromium 159.0.8154.113.
 
 QuickWeb started from Chromium and now goes its own way: it doesn't follow every Chromium release. Security fixes are brought in, and now and then it moves to a newer base when security needs it.
 
