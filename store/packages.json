@@ -1,9 +1,9 @@
 {
   "ddkjiahejlhfcafbddmgiahcphecmpfh": {
-    "file": "ublock-origin-lite-2026.1223.54-f3f9e737.crx",
-    "version": "2026.1223.54",
-    "sha256": "f3f9e737d9db7f9e103ac010d3af60e2abfb2d9e8ec04917707d49cc34fbc3cc",
-    "size": 9422984,
+    "file": "ublock-origin-lite-2026.1228.1533-20dfbe5e.crx",
+    "version": "2026.1228.1533",
+    "sha256": "20dfbe5ed712c41d0894a559b67fd03bd19afb004100f2f596c5d2e7a37b2ee0",
+    "size": 9451270,
     "chrome": true
   },
   "pkehgijcmpdhfbdbbnkijodmdjhbjlgp": {
@@ -91,10 +91,10 @@
     "chrome": true
   },
   "mpiodijhokgodhhofbcjdecpffjipkle": {
-    "file": "singlefile-1.50.0-4fbae0ae.crx",
-    "version": "1.50.0",
-    "sha256": "4fbae0aead22b271d072c2ffe14a955b96594751c3ad842a17a716234fba6fbc",
-    "size": 1824891,
+    "file": "singlefile-1.51.1-8268dc45.crx",
+    "version": "1.51.1",
+    "sha256": "8268dc453e60669a472a639c1a0eeff4222d5188ce2b24d87ddfb65e026ca6d1",
+    "size": 1856108,
     "chrome": true
   },
   "ekhagklcjbdpajgpjgmbionohlpdbjgc": {
