@@ -11,18 +11,18 @@
 // See README.md.
 import {createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify} from 'node:crypto';
 import {copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {request} from 'node:http';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {CHROMIUM, readCrx, readDay, readFiles, readManifest, readZip, writeCrx, writeZip} from './crx.mjs';
+import {CHROMIUM, readCrx, readDay, readFiles, readManifest, readZip, writeCrx} from './crx.mjs';
 import {isNewer, permissionsOf, Problem, readExtension, Trouble} from './github.mjs';
 import {abilitiesOf, buildSite, slugOf, TAKEN} from './site.mjs';
+import {askSocket, declinedNote, HOST, pack, reasonsToLook, updatesXml, waitsNote} from './updates.mjs';
 
 const HERE = import.meta.dirname, KEYS = join(homedir(), '.quickweb'), KEY = join(KEYS, 'update-signing-key.pem');
 const CATALOG = join(HERE, 'catalog.json'), PACKAGED = join(HERE, 'packages.json'), SIGNED = join(HERE, 'catalog.txt'), PREFIX = 'QuickWeb store\n';
 const BUILD = join(HERE, 'build'), MIRROR = join(BUILD, 'mirror'), PACKED = join(BUILD, 'packages'), REVIEW = join(BUILD, 'review');
-const HOST = 'https://quickweb.zetalon.com/store/', SERVER = process.env.QUICKWEB_STORE_SERVER ?? 'second', SERVER_FOLDER = process.env.QUICKWEB_STORE_FOLDER ?? '/srv/quickweb-store';
+const SERVER = process.env.QUICKWEB_STORE_SERVER ?? 'second', SERVER_FOLDER = process.env.QUICKWEB_STORE_FOLDER ?? '/srv/quickweb-store';
 // Names and the like come from strangers: control characters could make the terminal show something else.
 const say = text => console.log(String(text).replace(/[^\P{C}\n]/gu, '?'));
 const fail = message => { throw new Error(message); };
@@ -147,27 +147,47 @@ async function build() {
   });
   buildSite(out, extensions);
   copyFileSync(SIGNED, join(out, 'catalog.txt'));
-  // What the browser asks for when it looks for newer versions of our own extensions. Those from the Chrome Web Store get theirs from there.
-  const apps = extensions.filter(item => !item.chrome).map(item =>
-      `  <app appid="${item.id}">\n    <updatecheck codebase="${HOST}files/${item.file}" version="${item.version}" hash_sha256="${item.sha256}"/>\n  </app>\n`);
-  writeFileSync(join(out, 'updates.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">\n${apps.join('')}</gupdate>\n`);
+  // The server replaces this one, and the versions on the pages, when it has something newer: see server/update.mjs.
+  writeFileSync(join(out, 'updates.xml'), updatesXml(extensions.filter(item => !item.chrome)));
+  const own = catalog.items.filter(item => item.repository);
+  writeJson(join(BUILD, 'state.json'), {items: own, packages: Object.fromEntries(own.map(({id}) => [id, packages[id]]))});
   say(`Built the website for version ${version} with ${extensions.length} extensions.`);
+}
+
+// What the server says about the updates that it makes itself, or undefined if it doesn't.
+const askUpdater = ssh => { const text = ssh('cat /var/lib/quickweb-store/status.json 2> /dev/null || true'); return text ? JSON.parse(text) : undefined; };
+const sshText = (command, input) => execFileSync('ssh', [SERVER, command], {input, encoding: 'utf8', maxBuffer: 1 << 24, stdio: ['pipe', 'pipe', 'inherit']});
+
+// The server signs updates with the keys of the extensions, so it needs a copy of each. Never of the key in KEY.
+async function sendKeys(ssh) {
+  const here = catalog.items.filter(item => item.repository);
+  if (!here.length) return;
+  if (ssh('test -d /var/lib/quickweb-store/inbox && echo yes || true').trim() !== 'yes') return say('The server doesn\'t make updates by itself: server/install.sh hasn\'t set that up.');
+  const there = askUpdater(ssh)?.keys ?? [];
+  for (const {name, repository: {id}} of here) {
+    if (there.includes(id)) continue;
+    // Its group can read it until the server has taken it, a moment later.
+    ssh(`set -e; umask 027; cd /var/lib/quickweb-store/inbox; cat > .github-${id}; mv -f .github-${id} github-${id}.pem`, readFileSync(join(KEYS, 'extensions', `github-${id}.pem`)));
+    say(`Gave the server the key of ${name}.`);
+  }
 }
 
 async function publish() {
   if (!existsSync(join(BUILD, 'store', 'catalog.txt'))) fail('Run first: node store/store.mjs build');
-  const ssh = (command, input) => execFileSync('ssh', [SERVER, command], {input, encoding: 'utf8', maxBuffer: 1 << 24, stdio: ['pipe', 'pipe', 'inherit']});
+  const ssh = sshText;
   const there = new Set(ssh(`test -w ${SERVER_FOLDER} && cd ${SERVER_FOLDER} && mkdir -p store/files store/icons && find store/files store/icons -type f`).split('\n'));
   const all = readdirSync(join(BUILD, 'store'), {recursive: true, withFileTypes: true}).filter(e => e.isFile())
       .map(e => join(e.parentPath, e.name).slice(BUILD.length + 1).replaceAll('\\', '/')).filter(name => !there.has(name));
+  await sendKeys(ssh);
   // Packages and pictures first, and the catalogue last, so that nothing ever points to something that isn't there yet.
+  // The server looks for new versions when the catalogue changes, so what it needs for that comes just before.
   const late = name => name === 'store/catalog.txt' ? 2 : /^store\/(files|icons)\//.test(name) ? 0 : 1;
   for (const step of [0, 1, 2]) {
-    const names = all.filter(name => late(name) === step);
+    const names = [...step === 2 ? ['state.json'] : [], ...all.filter(name => late(name) === step)];
     if (!names.length) continue;
     const tar = execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-c', '-f', '-', '-C', BUILD, ...names], {maxBuffer: 1 << 30});
     // Unpacked beside the old files and then moved, so that nobody gets half a file.
-    ssh(`set -e; cd ${SERVER_FOLDER}; rm -rf .new; mkdir .new; tar -x -f - -C .new --no-same-owner --no-same-permissions; chmod -R u=rwX,go=rX .new; cd .new; find store -type f | while IFS= read -r f; do mkdir -p "../$(dirname "$f")"; mv -f "$f" "../$f"; done; cd ..; rm -rf .new`, tar);
+    ssh(`set -e; cd ${SERVER_FOLDER}; rm -rf .new; mkdir .new; tar -x -f - -C .new --no-same-owner --no-same-permissions; chmod -R u=rwX,go=rX .new; cd .new; [ ! -f state.json ] || mv -f state.json ../; find store -type f | while IFS= read -r f; do mkdir -p "../$(dirname "$f")"; mv -f "$f" "../$f"; done; cd ..; rm -rf .new`, tar);
   }
   // Pages of extensions that are gone go at once. Packages and pictures stay for a week, for those who have an old page open.
   const keep = readdirSync(join(BUILD, 'store'), {recursive: true}).map(name => name.replaceAll('\\', '/')).filter(name => /^[a-z0-9-]+\.html$|^(files|icons)\/./.test(name));
@@ -179,18 +199,10 @@ async function publish() {
 
 // Talks to the service for developers. Its door for the maintainer is a file on the server, so that only ssh leads there.
 async function askServer(path, body) {
-  const data = body && JSON.stringify(body), socket = process.env.QUICKWEB_STORE_ADMIN;
-  const text = !socket ? execFileSync('ssh', [SERVER, `curl -sS --fail-with-body -m 30 --unix-socket /run/quickweb-developers/admin.sock ${data ? '-H "Content-Type: application/json" --data-binary @- ' : ''}http://admin/${path}`],
-      {input: data ?? '', encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['pipe', 'pipe', 'pipe']}) : await new Promise((resolve, reject) => {
-    const ask = request({socketPath: socket, path: `/${path}`, method: data ? 'POST' : 'GET'}, async answer => {
-      const parts = [];
-      for await (const part of answer) parts.push(part);
-      const text = Buffer.concat(parts).toString('utf8');
-      if (answer.statusCode === 200) resolve(text); else reject(new Error(text));
-    });
-    ask.on('error', reject).end(data);
-  });
-  return JSON.parse(text);
+  if (process.env.QUICKWEB_STORE_ADMIN) return askSocket(process.env.QUICKWEB_STORE_ADMIN, path, body);
+  const data = body && JSON.stringify(body);
+  return JSON.parse(execFileSync('ssh', [SERVER, `curl -sS --fail-with-body -m 30 --unix-socket /run/quickweb-developers/admin.sock ${data ? '-H "Content-Type: application/json" --data-binary @- ' : ''}http://admin/${path}`],
+      {input: data ?? '', encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['pipe', 'pipe', 'pipe']}));
 }
 
 // What developers should know about their extensions, by the number of the repository.
@@ -200,12 +212,6 @@ async function report(live) {
   try {
     await askServer('report', {live, notes: [...notes].map(([repository, note]) => ({repository, note}))});
   } catch (error) { say(`The service for developers doesn't know about this yet: ${error.message.trim()}`); }
-}
-
-// The files as QuickWeb gets them: as the developer wrote them, but updates come from here.
-function pack({files, manifest}) {
-  const {key, ...rest} = manifest;
-  return writeZip(new Map([...files, ['manifest.json', Buffer.from(JSON.stringify({...rest, update_url: `${HOST}updates.xml`}, null, 2))]]));
 }
 
 const find = repository => catalog.items.find(item => item.repository?.id === repository.id);
@@ -281,7 +287,7 @@ async function refresh() {
     const extension = await read(item.repository, sent.find(other => other.repository.id === item.repository.id)?.developer ?? item.developer), entry = packages[item.id];
     if (!extension) return ': stays as it is';
     if (entry.declined?.version === extension.version) {
-      notes.set(item.repository.id, `Version ${extension.version} wasn't accepted: ${entry.declined.reason}`);
+      notes.set(item.repository.id, declinedNote(entry.declined));
       return `: ${extension.version} was declined`;
     }
     if (!isNewer(extension.version, entry.version)) {
@@ -291,16 +297,14 @@ async function refresh() {
       save();
       return;
     }
-    const before = permissionsOf(readManifest(readCrx(readPackage(item).data).zip)), more = [...permissionsOf(extension.manifest)].filter(permission => !before.has(permission));
-    const reasons = [...more.map(permission => `new permission: ${permission}`), ...extension.name === item.name ? [] : [`new name, was: ${item.name}`],
-      ...extension.author === item.author ? [] : [`the repository belongs to somebody else now, was: ${item.author}`]];
+    const reasons = reasonsToLook(extension, item, readManifest(readCrx(readPackage(item).data).zip));
     if (!reasons.length) {
       take(extension, pack(extension));
       dropReview(item.repository.id);
       return `: ${entry.version} -> ${extension.version}`;
     }
     keepForReview(extension, reasons);
-    notes.set(item.repository.id, `Version ${extension.version} waits until we have had a look, because it isn't just newer: ${reasons.join('; ')}.`);
+    notes.set(item.repository.id, waitsNote(extension.version, reasons));
     return `: ${extension.version} waits for a look`;
   });
   const waiting = reviews().filter(({repository}) => find(repository)).length + sent.filter(({repository, state}) => state === 'waiting' && !find(repository)).length;
@@ -333,6 +337,11 @@ function show(e) {
 }
 
 async function queue() {
+  if (catalog.items.some(item => item.repository)) await refresh();  // new versions can wait too
+  if (!process.env.QUICKWEB_STORE_ADMIN) {
+    const status = askUpdater(sshText);
+    if (status) say(`The server last looked for new versions on ${new Date(status.time).toLocaleString()}.${status.problems.map(problem => `\n     ${problem}`).join('')}`);
+  }
   const sent = await listSent();
   for (const {repository, state, developer} of sent) {
     if (state !== 'waiting' || find(repository)) continue;
@@ -368,9 +377,9 @@ async function decline([name = '', ...words]) {
   if (review && item) {
     // Only the new version. The one in the store stays.
     packages[item.id].declined = {version: review.version, reason};
-    notes.set(repository.id, `Version ${review.version} wasn't accepted: ${reason}`);
+    notes.set(repository.id, declinedNote(packages[item.id].declined));
     await report();
-    say(`${item.name} stays at ${packages[item.id].version}.`);
+    say(`${item.name} stays at ${packages[item.id].version}. The server hears it with the next: node store/store.mjs update`);
   } else {
     if (item) catalog.items.splice(catalog.items.indexOf(item), 1);
     await askServer('report', {declined: [{repository: repository.id, reason}]});

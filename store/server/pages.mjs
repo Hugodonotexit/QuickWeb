@@ -69,7 +69,7 @@ function extension(e) {
   const live = e.live_version !== null;
   const state = e.state === 'leaving' ? 'Leaves the store with its next update.' : e.state === 'declined' ? `We didn't take it: ${escape(e.reason)}` :
       e.state === 'waiting' ? `Version ${escape(e.version)} waits until we have had a look.` : `Version ${escape(e.live_version)} is in the store.`;
-  const next = e.state === 'live' && !e.note && isNewer(e.version, e.live_version) ? `Version ${escape(e.version)} comes with the next update of the store.` : '';
+  const next = e.state === 'live' && !e.note && isNewer(e.version, e.live_version) ? `Version ${escape(e.version)} comes into the store within a day.` : '';
   return `        <li class="mine">
           <div>
             <h3>${live && e.address ? `<a href="/store/${escape(e.address)}">${escape(e.name)}</a>` : escape(e.name)}</h3>

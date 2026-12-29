@@ -1,6 +1,6 @@
 // The part of the store for developers: https://quickweb.zetalon.com/store/developers/. They sign in with their Zetalon
 // account, and send the links to their extensions on GitHub. Nothing gets from here into the store by itself: store.mjs, on
-// the maintainer's computer, asks for the links, reads GitHub again, and signs. So this service has no key and no passwords.
+// the maintainer's computer, asks for the links, reads GitHub again, and signs. So this service has no key and no passwords. New versions of what is in the store come from update.mjs, which runs as another user.
 import {createHash, randomBytes, timingSafeEqual} from 'node:crypto';
 import {chmodSync, existsSync, rmSync} from 'node:fs';
 import {createServer, request} from 'node:http';
@@ -249,7 +249,9 @@ server.maxConnections = 200;
 server.listen(Number(env('PORT', 3210)), '127.0.0.1', () => console.log(`Listening on port ${server.address().port}`));
 
 // The door for store.mjs: a file that only the maintainer's user can open. The website doesn't lead there.
-const report = ({live, notes = [], declined = []}) => change(async db => {
+const report = ({live, updated = [], notes = [], declined = []}) => change(async db => {
+  // From update.mjs: newer versions of what is in the store.
+  for (const {repository, version} of updated) await db.all('UPDATE extensions SET live_version = $1 WHERE repository = $2 AND state IN (\'live\', \'leaving\')', version, repository);
   for (const {repository, note} of notes) await db.all('UPDATE extensions SET note = $1 WHERE repository = $2', note, repository);
   for (const {repository, reason} of declined) await db.all('UPDATE extensions SET state = \'declined\', reason = $1, note = NULL, live_version = NULL, address = NULL WHERE repository = $2', reason, repository);
   if (!live) return;

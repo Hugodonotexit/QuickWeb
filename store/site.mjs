@@ -139,6 +139,16 @@ ${items.map(item => card(item, 3)).join('\n')}
   };
 }
 
+// The part of its page that changes with every version. server/update.mjs replaces it there.
+export const factsOf = item => `<dl class="facts">
+        <div><dt>Version</dt><dd>${escape(item.version)}</dd></div>
+${item.date ? `        <div><dt>Updated</dt><dd>${day(item.date)}</dd></div>\n` : ''}        <div><dt>Size</dt><dd>${megabytes(item.size)}</dd></div>
+        <div><dt>Comes from</dt><dd>${item.chrome ? 'Chrome Web Store' : `<a href="${escape(item.fromUrl)}" target="_blank" rel="noopener">GitHub, ${escape(item.from)}</a>`}</dd></div>
+        <div><dt>Licence</dt><dd>${escape(item.license)}</dd></div>
+        <div><dt>Website</dt><dd><a href="${escape(item.homepage)}" target="_blank" rel="noopener">${escape(new URL(item.homepage).host.replace(/^www\./, ''))}</a></dd></div>
+        <div><dt>Source code</dt><dd><a href="${escape(item.source)}" target="_blank" rel="noopener">${escape(new URL(item.source).pathname.slice(1).replace(/\/$/, ''))}</a></dd></div>
+      </dl>`;
+
 function itemPage(item, others) {
   const abilities = abilitiesOf(item.manifest);
   return {
@@ -162,14 +172,7 @@ ${item.about ? `${item.about.split(/\n{2,}/).map(part => `        <p>${escape(pa
 ${abilities.length ? `        <ul>\n${abilities.map(ability => `          <li>${escape(ability)}</li>`).join('\n')}\n        </ul>` : '        <p>It needs no special permissions.</p>'}
         <p class="fine">QuickWeb asks you before it adds an extension. It may ask again later, when an extension wants to do more.</p>
       </div>
-      <dl class="facts">
-        <div><dt>Version</dt><dd>${escape(item.version)}</dd></div>
-${item.date ? `        <div><dt>Updated</dt><dd>${day(item.date)}</dd></div>\n` : ''}        <div><dt>Size</dt><dd>${megabytes(item.size)}</dd></div>
-        <div><dt>Comes from</dt><dd>${item.chrome ? 'Chrome Web Store' : `<a href="${escape(item.fromUrl)}" target="_blank" rel="noopener">GitHub, ${escape(item.from)}</a>`}</dd></div>
-        <div><dt>Licence</dt><dd>${escape(item.license)}</dd></div>
-        <div><dt>Website</dt><dd><a href="${escape(item.homepage)}" target="_blank" rel="noopener">${escape(new URL(item.homepage).host.replace(/^www\./, ''))}</a></dd></div>
-        <div><dt>Source code</dt><dd><a href="${escape(item.source)}" target="_blank" rel="noopener">${escape(new URL(item.source).pathname.slice(1).replace(/\/$/, ''))}</a></dd></div>
-      </dl>
+      ${factsOf(item)}
     </div>
 ${others.length ? `    <section class="group">
       <h2>More in ${escape(item.category)}</h2>

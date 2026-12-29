@@ -1,10 +1,10 @@
-// Tests how developers publish in the store: the service for them, the reading of GitHub, and the maintainer's store.mjs. Usage: node developers_test.mjs [--keep]
+// Tests how developers publish in the store: the service for them, the reading of GitHub, the maintainer's store.mjs, and the server's own updates. Usage: node developers_test.mjs [--keep]
 // Needs no browser and no internet: GitHub and zetalon.com are played by this test. Works on a copy of the store, with keys, a database and folders that are thrown away.
 // Needs the libraries of the service (npm ci --prefix ../store/server) and the programs of PostgreSQL: in PG_BIN, in postgresql/pgsql/bin here, or installed.
 // --keep leaves the service running with some extensions in it, to look at its pages.
 import {execFile, execFileSync, spawn} from 'node:child_process';
 import {createHash, generateKeyPairSync, randomBytes} from 'node:crypto';
-import {cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {createServer, request} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -75,7 +75,7 @@ pgRun('initdb', '-D', join(root, 'pg'), '-U', 'test', '-A', 'trust', '-E', 'UTF8
 
 // A copy of the store with one extension of the Chrome Web Store.
 const real = resolve('../store'), items = JSON.parse(readFileSync(join(real, 'catalog.json'), 'utf8')).items.filter(i => i.name === 'Vimium'), {[items[0].id]: vimium} = JSON.parse(readFileSync(join(real, 'packages.json'), 'utf8'));
-for (const name of ['crx.mjs', 'github.mjs', 'site.mjs', 'store.mjs', 'web', 'server']) cpSync(join(real, name), join(store, name), {recursive: true});
+for (const name of ['crx.mjs', 'github.mjs', 'site.mjs', 'updates.mjs', 'store.mjs', 'web', 'server']) cpSync(join(real, name), join(store, name), {recursive: true});
 mkdirSync(join(store, 'build', 'mirror'), {recursive: true}); cpSync(join(real, 'build', 'mirror', vimium.file), join(store, 'build', 'mirror', vimium.file));
 writeFileSync(join(store, 'catalog.json'), JSON.stringify({items})); writeFileSync(join(store, 'packages.json'), JSON.stringify({[items[0].id]: vimium}));
 mkdirSync(join(home, '.quickweb'), {recursive: true}); writeFileSync(join(home, '.quickweb', 'update-signing-key.pem'), generateKeyPairSync('ed25519').privateKey.export({type: 'pkcs8', format: 'pem'}));
@@ -201,7 +201,7 @@ const maintaining = async (alice, {notes, built, bob}) => {
   await tell(); await alice.get(''); check('the developer sees that it is in the store', /href="\/store\/page-notes"[^]*Version 1.0.0 is in the store/.test(alice.text));
 
   // New versions.
-  notes.files['manifest.json'] = manifest({version: '1.1'}); notes.files['quickweb.json'] = settings('alice', {about: 'New text.'}); await alice.post('check', {repository: notes.id}); check('a new version is announced', alice.text.includes('Version 1.1 comes with the next update'), alice.said());
+  notes.files['manifest.json'] = manifest({version: '1.1'}); notes.files['quickweb.json'] = settings('alice', {about: 'New text.'}); await alice.post('check', {repository: notes.id}); check('a new version is announced', alice.text.includes('Version 1.1 comes into the store within a day'), alice.said());
   built.assets['built-2.1.zip'] = zipOf(extension({name: 'Built', version: '2.2', permissions: ['storage', 'tabs', 'evil\x1b[2J']})); r = await tool('refresh');
   check('a new version comes by itself', published().get('Page Notes').version === '1.1' && published().get('Page Notes').id === a.item.id, r.out); check('but not with new permissions or another name', published().get('Gebautes <b>&"Ding"</b>').version === '2.1' && r.out.includes('waits for a look'), r.out);
   r = await tool('queue'); check('the queue says why', /new permission: tabs; new permission: evil[^;]*; new name/.test(r.out), r.out); check('nothing plays with the terminal', !r.out.includes('\x1b')); await alice.get(''); check('and the developer knows', alice.text.includes('waits until we have had a look, because'), alice.said());
@@ -230,9 +230,40 @@ const maintaining = async (alice, {notes, built, bob}) => {
   await startDatabase(); await bob.get(''); check('it comes back with the database, without a restart', bob.status === 200 && bob.text.includes('Built'), bob.status);
 };
 
+// The server's own updates: update.mjs works on a copy of what publish uploads.
+const updating = async (alice, bob) => {
+  const folder = join(root, 'server'), pub = join(folder, 'store'), state = join(root, 'state'); let r;
+  const run = more => new Promise(r => execFile(process.execPath, [join(store, 'server', 'update.mjs')], {env: {...env, HOME: root, USERPROFILE: root, STORE_FOLDER: folder, STATE_DIRECTORY: state, ...more}}, (error, out, err) => r({ok: !error, out: out + err})));
+  const upload = () => { mkdirSync(pub, {recursive: true}); cpSync(join(store, 'build', 'store'), pub, {recursive: true}); cpSync(join(store, 'build', 'state.json'), join(folder, 'state.json')); };
+  const offered = id => { const [, file, version, hash] = new RegExp(`appid="${id}">\\s*<updatecheck codebase="${SITE}/store/files/([^"]*)" version="([^"]*)" hash_sha256="([^"]*)"`).exec(readFileSync(join(pub, 'updates.xml'), 'utf8')) ?? []; if (!file) return {}; const data = readFileSync(join(pub, 'files', file)), {header, zip} = readCrx(data); return {file, version, header, manifest: readManifest(zip), whole: createHash('sha256').update(data).digest('hex') === hash}; };
+  const status = () => JSON.parse(readFileSync(join(state, 'status.json'), 'utf8')), page = () => readFileSync(join(pub, 'clock.html'), 'utf8'), wait = async () => { for (const step of ['sign', 'build']) { const s = await tool(step); if (!s.ok) check(step, false, s.out); } };
+  r = await run(); check('the server: nothing is published yet', r.ok && !existsSync(join(pub, 'updates.xml')), r.out);
+  const clock = repo('alice/clock', extension({name: 'Clock', permissions: ['storage', 'tabs']})); await alice.post('add', {link: 'alice/clock'}); await tool('queue'); await tool('accept', 'alice/clock'); await wait(); upload();
+  const {id, version} = published().get('Clock'), keyName = `github-${clock.id}.pem`, keyFile = join(home, '.quickweb', 'extensions', keyName), accepted = offered(id);
+  await askAdmin('/report', {live: [...published().values()].filter(i => i.repository).map(i => ({repository: i.repository.id, version: i.version, address: slugOf(i)}))});
+  const to = v => { clock.files['manifest.json'] = manifest({name: 'Clock', permissions: ['storage', 'tabs'], ...v}); };
+  to({version: '1.1'}); r = await run(); check('without its key, nothing changes, and the maintainer hears it', !r.ok && offered(id).version === '1.0.0' && status().problems.some(p => p.includes('key isn\'t here')), r.out);
+  mkdirSync(join(state, 'inbox'), {recursive: true}); for (const i of [...published().values()].filter(i => i.repository)) cpSync(join(home, '.quickweb', 'extensions', `github-${i.repository.id}.pem`), join(state, 'inbox', `github-${i.repository.id}.pem`)); writeFileSync(join(state, 'inbox', 'github-5.pem'), 'x'); writeFileSync(join(state, 'inbox', 'other.txt'), 'x');
+  r = await run(); let now = offered(id); check('the server gets a new version by itself', r.ok && now.version === '1.1' && now.whole && now.manifest.version === '1.1' && now.manifest.update_url === `${SITE}/store/updates.xml`, r.out);
+  const signer = header => header.subarray(0, 300).toString('latin1'); check('with the same key as before', signer(now.header) === signer(accepted.header)); check('the keys are taken in, and nothing else', existsSync(join(state, 'keys', keyName)) && readdirSync(join(state, 'inbox')).join() === 'other.txt' && !existsSync(join(state, 'keys', 'github-5.pem')) && status().keys.includes(clock.id), readdirSync(join(state, 'inbox')));
+  if (process.platform !== 'win32') check('only for its user', (statSync(join(state, 'keys', keyName)).mode & 0o777) === 0o600 && (statSync(join(state, 'keys')).mode & 0o777) === 0o700 && (statSync(join(pub, 'updates.xml')).mode & 0o777) === 0o644);
+  check('its page shows it', page().includes('<dt>Version</dt><dd>1.1</dd>') && page().includes(`tree/${clock.commit}`) && page().includes('<h1>Clock</h1>') && page().endsWith('</html>\n')); await alice.get(''); check('and its developer', alice.text.includes('Version 1.1 is in the store'), alice.text); check('the signed list stays as it was', readFileSync(join(pub, 'catalog.txt')).equals(readFileSync(join(store, 'catalog.txt'))));
+  upload(); check('publishing brings the accepted version back', offered(id).version === '1.0.0'); rmSync(join(pub, 'files', now.file)); r = await run(); check('and the server the newest', r.ok && offered(id).version === '1.1' && offered(id).whole && page().includes('<dd>1.1</dd>'), r.out);
+  to({version: '1.2', permissions: ['storage']}); await run(); to({version: '1.3'}); r = await run(); check('what was accepted once may come back', offered(id).version === '1.3', r.out);
+  to({version: '1.4', permissions: ['storage', 'tabs', 'history']}); r = await run(); await alice.get(''); check('new permissions wait', r.ok && offered(id).version === '1.3' && alice.text.includes('Version 1.4 waits until we have had a look, because it isn&#39;t just newer: new permission: history'), r.out);
+  r = await tool('queue'); check('the maintainer sees that in the queue', /Clock 1\.4[^]*new permission: history/.test(r.out), r.out); await tool('decline', 'alice/clock', 'Why', 'history?'); await wait(); upload(); r = await run(); await alice.get(''); check('declined', offered(id).version === '1.3' && alice.text.includes('1.4 wasn&#39;t accepted: Why history?'), r.out);
+  to({version: '1.5', name: 'Bank'}); await run(); check('so does another name', offered(id).version === '1.3'); to({version: '1.5'}); clock.full_name = 'mallory/clock'; await run(); check('and another owner', offered(id).version === '1.3'); clock.full_name = 'alice/clock';
+  to({version: '0.9'}); await run(); check('never back', offered(id).version === '1.3'); to({version: '1.6'}); limited = true; r = await run(); check('GitHub is busy: tomorrow', r.ok && offered(id).version === '1.3' && status().problems.some(p => p.includes('enough questions')), r.out); limited = false;
+  r = await run({ADMIN: join(root, 'nothing')}); check('it works without the service for developers', r.ok && offered(id).version === '1.6' && status().problems.length === 2, r.out);
+  to({version: '1.7', permissions: ['storage', 'tabs', 'history']}); await tool('queue'); r = await tool('accept', 'alice/clock'); await wait(); upload(); await run(); check('what the maintainer accepts counts', offered(id).version === '1.7' && published().get('Clock').sha256 === createHash('sha256').update(readFileSync(join(pub, 'files', offered(id).file))).digest('hex') && !readdirSync(join(state, 'packages')).length, r.out);
+  writeFileSync(join(state, 'inbox', keyName), generateKeyPairSync('rsa', {modulusLength: 2048}).privateKey.export({type: 'pkcs8', format: 'pem'})); await run(); check('a key is never replaced', readFileSync(join(state, 'keys', keyName)).equals(readFileSync(keyFile)));
+  to({version: '1.8', permissions: ['storage', 'tabs', 'history']}); const {file} = published().get('Clock'), before = readFileSync(join(pub, 'files', file)); writeFileSync(join(pub, 'files', file), 'x'); r = await run(); writeFileSync(join(pub, 'files', file), before); check('a changed package is noticed', !r.ok && offered(id).version === '1.7' && r.out.includes('has been changed'), r.out);
+  await alice.post('remove', {repository: clock.id}); r = await run(); await alice.get(''); check('what is leaving gets nothing new', offered(id).version === '1.7' && alice.text.includes('Leaves the store'), r.out); await tool('refresh'); await wait(); rmSync(pub, {recursive: true}); upload(); r = await run(); check('and is gone after that', r.ok && !offered(id).file && !JSON.stringify(status().versions).includes('Clock'), r.out);
+};
+
 try {
   zips(); for (const step of ['sign', 'build']) { const r = await tool(step); check(`the store: ${step}`, r.ok, r.out); }
-  await startService(); const alice = await accounts(), sent = await sending(alice); await maintaining(alice, sent);
+  await startService(); const alice = await accounts(), sent = await sending(alice); await maintaining(alice, sent); await updating(alice, sent.bob);
   if (keep) {
     const a = repo('alice/reader', extension({name: 'Quiet Reader', version: '3.0', description: 'Turns long articles into calm pages.'})), c = repo('alice/tabs', extension({name: 'Tab Sorter', description: 'Sorts tabs.'})); await alice.post('add', {link: a.full_name}); await alice.post('add', {link: c.full_name}); await alice.post('add', {link: 'alice/notes'});
     await askAdmin('/report', {declined: [{repository: c.id, reason: 'It opens an ad after every tenth tab.'}], live: [{repository: a.id, version: '2.4', address: 'quiet-reader'}], notes: []}); console.log(JSON.stringify({port, cookie: `__Host-developer=${alice.cookies.get('__Host-developer')}`, store: env.STORE, root})); await new Promise(() => {});
