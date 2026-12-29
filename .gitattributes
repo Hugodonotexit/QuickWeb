@@ -11,3 +11,6 @@ patches/*.patch linguist-language=C++ linguist-detectable
 # The signature is for these exact bytes.
 store/catalog.txt -text
 *.crx -text
+# These run on Linux.
+*.sh text eol=lf
+*.service text eol=lf

@@ -6,10 +6,15 @@ import {join} from 'node:path';
 const WEB = join(import.meta.dirname, 'web'), SITE = 'https://quickweb.zetalon.com';
 // The first version whose buttons work with this website.
 const NEEDS = 'QuickWeb 0.3';
-const ORDER = ['Privacy', 'Passwords', 'Video and music', 'Productivity', 'Look and feel', 'Developer tools'];
+export const CATEGORIES = ['Privacy', 'Passwords', 'Video and music', 'Productivity', 'Communication', 'Look and feel', 'Fun', 'Developer tools', 'Other'];
 
-const escape = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+export const escape = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const hash = data => createHash('sha256').update(data).digest('hex').slice(0, 10);
+// The name of its page. For names without Latin letters, that of the repository has to do.
+const plain = name => name.toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+export const slugOf = item => plain(item.name) || plain(item.repository?.name.split('/')[1] ?? '');
+// Addresses of the website that aren't extensions.
+export const TAKEN = ['index', 'add', 'remove', 'files', 'icons', 'needs-quickweb', 'not-found', 'catalog', 'store', 'developers'];
 const anchor = category => category.toLowerCase().replace(/[^a-z]+/g, '-');
 const megabytes = bytes => bytes < 1e5 ? 'Less than 0.1 MB' : `${(bytes / 1048576).toFixed(1)} MB`;
 const day = date => new Date(date).toLocaleDateString('en-AU', {day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC'});
@@ -20,7 +25,9 @@ const MEANINGS = {
   history: 'See and change your browsing history', bookmarks: 'See and change your bookmarks', downloads: 'Manage your downloads',
   clipboardRead: 'Read what you copy', nativeMessaging: 'Exchange messages with programs on your computer', proxy: 'Change your proxy settings',
   privacy: 'Change your privacy settings', sessions: 'See tabs you closed recently', topSites: 'See the websites you visit most',
-  notifications: 'Show notifications', userScripts: 'Run scripts that you add to it',
+  notifications: 'Show notifications', userScripts: 'Run scripts that you add to it', debugger: 'Control pages completely, as developer tools do',
+  management: 'Turn your other extensions on and off', desktopCapture: 'Record your screen', tabCapture: 'Record the page you are on', geolocation: 'See where you are',
+  contentSettings: 'Change what websites may do, such as using your camera', browsingData: 'Delete your browsing data',
 };
 export function abilitiesOf(manifest) {
   const permissions = manifest.permissions ?? [], hosts = [...manifest.host_permissions ?? [], ...(manifest.content_scripts ?? []).flatMap(script => script.matches ?? [])];
@@ -33,6 +40,8 @@ export function abilitiesOf(manifest) {
   }
   if (!hosts.some(host => EVERYWHERE.has(host)) && permissions.some(p => p === 'tabs' || p === 'webNavigation')) list.push('See which pages you open');
   for (const [permission, meaning] of Object.entries(MEANINGS)) if (permissions.includes(permission)) list.push(meaning);
+  if (manifest.chrome_url_overrides?.newtab) list.push('Replace the page of new tabs');
+  if (manifest.chrome_settings_overrides) list.push('Change your search engine or start page');
   return list;
 }
 
@@ -44,7 +53,11 @@ function iconOf(item) {
   return data;
 }
 
-function page({title, description, path, body, index = true}, versions) {
+// The address of a style or script with a fingerprint of its contents. Cloudflare lets browsers keep these files for a day:
+// a new address for new contents makes sure nobody gets a new page with old styles.
+export const addressOf = (name, data) => `/store/${name}?v=${hash(data)}`;
+
+export function page({title, description, path, body, index = true}, {css, js}) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -60,9 +73,8 @@ ${index ? `  <meta property="og:url" content="${SITE}${path}">\n  <link rel="can
   <link rel="icon" href="/favicon.ico" sizes="48x48">
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
   <link rel="preload" href="/archivo.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/store/store.css?v=${versions['store.css']}">
-  <script src="/store/store.js?v=${versions['store.js']}" defer data-cfasync="false"></script>
-</head>
+  <link rel="stylesheet" href="${css}">
+${js ? `  <script src="${js}" defer data-cfasync="false"></script>\n` : ''}</head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <nav class="nav" aria-label="Main">
@@ -70,6 +82,7 @@ ${index ? `  <meta property="og:url" content="${SITE}${path}">\n  <link rel="can
       <a href="/" class="logo"><img src="/logo.svg" width="34" height="34" alt="">QuickWeb</a>
       <div class="nav__links">
         <a href="/store/"${path === '/store/' ? ' aria-current="page"' : ''}>Extensions</a>
+        <a href="/store/developers/"${path === '/store/developers/' ? ' aria-current="page"' : ''}>Developers</a>
         <a class="nav__download" href="/#download">Download</a>
       </div>
     </div>
@@ -77,8 +90,8 @@ ${index ? `  <meta property="og:url" content="${SITE}${path}">\n  <link rel="can
 ${body}
   <footer class="footer">
     <div class="wrap">
-      <p>The extensions are made by others, under their own licences, and the names and icons are theirs. They are unmodified copies of what their makers publish in the Chrome Web Store. QuickWeb isn't made or endorsed by them, Google or the Chromium project.</p>
-      <p>Want to see another one here? <a href="https://github.com/Hugodonotexit/QuickWeb/tree/main/store#suggest-an-extension" target="_blank" rel="noopener">Suggest an extension</a>. All others are in the <a href="https://chromewebstore.google.com/" target="_blank" rel="noopener">Chrome Web Store</a>, which works in QuickWeb too.</p>
+      <p>The extensions are made by others, under their own licences, and the names and icons are theirs. They come from their makers' public code on GitHub, or are unmodified copies from the Chrome Web Store. QuickWeb isn't made or endorsed by them, Google or the Chromium project.</p>
+      <p>Do you make extensions? <a href="/store/developers/">Publish yours here</a>. Many others are in the <a href="https://chromewebstore.google.com/" target="_blank" rel="noopener">Chrome Web Store</a>, which works in QuickWeb too.</p>
     </div>
   </footer>
 </body>
@@ -145,14 +158,14 @@ function itemPage(item, others) {
     <div class="item__body">
       <div class="text">
         <p class="item__summary">${escape(item.summary)}</p>
-${item.about.split('\n\n').map(part => `        <p>${escape(part)}</p>`).join('\n')}
-        <h2>What it can do</h2>
+${item.about ? `${item.about.split(/\n{2,}/).map(part => `        <p>${escape(part)}</p>`).join('\n')}\n` : ''}        <h2>What it can do</h2>
 ${abilities.length ? `        <ul>\n${abilities.map(ability => `          <li>${escape(ability)}</li>`).join('\n')}\n        </ul>` : '        <p>It needs no special permissions.</p>'}
         <p class="fine">QuickWeb asks you before it adds an extension. It may ask again later, when an extension wants to do more.</p>
       </div>
       <dl class="facts">
         <div><dt>Version</dt><dd>${escape(item.version)}</dd></div>
 ${item.date ? `        <div><dt>Updated</dt><dd>${day(item.date)}</dd></div>\n` : ''}        <div><dt>Size</dt><dd>${megabytes(item.size)}</dd></div>
+        <div><dt>Comes from</dt><dd>${item.chrome ? 'Chrome Web Store' : `<a href="${escape(item.fromUrl)}" target="_blank" rel="noopener">GitHub, ${escape(item.from)}</a>`}</dd></div>
         <div><dt>Licence</dt><dd>${escape(item.license)}</dd></div>
         <div><dt>Website</dt><dd><a href="${escape(item.homepage)}" target="_blank" rel="noopener">${escape(new URL(item.homepage).host.replace(/^www\./, ''))}</a></dd></div>
         <div><dt>Source code</dt><dd><a href="${escape(item.source)}" target="_blank" rel="noopener">${escape(new URL(item.source).pathname.slice(1).replace(/\/$/, ''))}</a></dd></div>
@@ -181,16 +194,15 @@ export function buildSite(out, items) {
     const icon = iconOf(item);
     writeFileSync(join(out, 'icons', item.icon = `${item.slug}-${hash(icon)}.png`), icon);
   }
-  // Cloudflare lets browsers keep these files for a day. A new address for new contents makes sure nobody gets a new page with old styles.
-  const versions = {};
+  const files = {};
   for (const name of ['store.css', 'store.js']) {
     const data = readFileSync(join(WEB, name), 'utf8').replaceAll('\r\n', '\n');
-    versions[name] = hash(data);
+    files[name.slice(6)] = addressOf(name, data);
     writeFileSync(join(out, name), data);
   }
-  const names = [...new Set([...ORDER, ...items.map(item => item.category)])];
+  const names = [...new Set([...CATEGORIES, ...items.map(item => item.category)])];
   const categories = names.map(name => ({name, items: items.filter(item => item.category === name)})).filter(category => category.items.length);
-  const write = (name, content) => writeFileSync(join(out, `${name}.html`), page(content, versions));
+  const write = (name, content) => writeFileSync(join(out, `${name}.html`), page(content, files));
   write('index', indexPage(categories, items.length));
   for (const {items: group} of categories) {
     // The three that follow it in its category.

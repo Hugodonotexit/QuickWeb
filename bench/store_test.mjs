@@ -5,6 +5,7 @@
 // Needs openssl, which comes with Git.
 import {exe} from './browser.mjs';
 import {sleep} from './cdp.mjs';
+import {readCrx, writeCrx, writeZip} from '../store/crx.mjs';
 import {execFile, execFileSync, spawn} from 'node:child_process';
 import {createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, X509Certificate} from 'node:crypto';
 import {createServer} from 'node:https';
@@ -15,7 +16,7 @@ const [build = 'Baseline', shots] = process.argv.slice(2).filter(a => !a.startsW
 let failed = 0; const check = (name, ok, info = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); failed += !ok; };
 const until = async (test, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) { const r = await test(); if (r) return r; } return false; };
 const temp = () => mkdtempSync(join(tmpdir(), 'qwstore-')), remove = dir => { try { rmSync(dir, {recursive: true, force: true, maxRetries: 5, retryDelay: 300}); } catch {} };
-const SITE = '../store/build', items = JSON.parse(readFileSync('../store/catalog.json', 'utf8')).items, text = readFileSync(`${SITE}/store/catalog.txt`, 'utf8'), catalog = JSON.parse(text.slice(text.indexOf('\n')));
+const HOST = 'https://quickweb.zetalon.com', SITE = '../store/build', items = JSON.parse(readFileSync('../store/catalog.json', 'utf8')).items, text = readFileSync(`${SITE}/store/catalog.txt`, 'utf8'), catalog = JSON.parse(text.slice(text.indexOf('\n')));
 const vimium = catalog.items.find(i => i.file.startsWith('vimium-')), id = vimium.id;
 
 const cert = temp(), keyFile = join(cert, 'key.pem'), certFile = join(cert, 'cert.pem');
@@ -49,7 +50,7 @@ const start = async (site, fn, {dir = temp(), keep = false, flags = []} = {}) =>
       const {targetId} = await send('Target.createTarget', {url: 'about:blank', browserContextId}), {sessionId} = await send('Target.attachToTarget', {targetId, flatten: true});
       const run = async (js, userGesture = false) => { const r = await send('Runtime.evaluate', {expression: `(() => {${js}})()`, returnByValue: true, userGesture}, sessionId); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
       const page = {
-        run, go: async path => { const url = path.startsWith('https:') ? path : site.base + path; await send('Page.navigate', {url}, sessionId); await until(() => run(`return location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`).catch(() => false)); },
+        run, go: async path => { const url = /^\w+:/.test(path) ? path : site.base + path; await send('Page.navigate', {url}, sessionId); await until(() => run(`return location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`).catch(() => false)); },
         press: (gesture = true) => run(`document.querySelector('#button').click()`, gesture), label: () => run(`return document.querySelector('#button')?.textContent`).catch(() => ''), status: () => run(`return document.querySelector('#status')?.textContent`).catch(() => ''),
         title: () => run('return document.title').catch(() => ''), state: () => run('return document.documentElement.dataset.quickwebStore'),
         shot: async (name, size) => { if (!shots) return; if (size) { await send('Emulation.setDeviceMetricsOverride', {width: size[0], height: size[1], deviceScaleFactor: 1, mobile: size[0] < 600}, sessionId); await sleep(300); } writeFileSync(join(shots, name), (await send('Page.captureScreenshot', {}, sessionId)).data, 'base64'); if (size) await send('Emulation.clearDeviceMetricsOverride', {}, sessionId); },
@@ -123,15 +124,11 @@ const forged = async () => {
 };
 
 const others = async () => {
-  // Packs a small extension the way store.mjs does.
-  const key = generateKeyPairSync('rsa', {modulusLength: 2048}), der = key.publicKey.export({type: 'spki', format: 'der'}), raw = createHash('sha256').update(der).digest().subarray(0, 16), own = [...raw.toString('hex')].map(d => String.fromCharCode(97 + parseInt(d, 16))).join('');
-  const dir = temp(), src = join(dir, 'src'); mkdirSync(src); writeFileSync(join(src, 'manifest.json'), JSON.stringify({manifest_version: 3, name: 'Our own', version: '1.0', description: 'A test', permissions: ['tabs']}));
-  execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-a', '-c', '-f', join(dir, 'a.zip'), '-C', src, 'manifest.json']); const zip = readFileSync(join(dir, 'a.zip')); remove(dir);
-  const field = (n, d) => { const v = x => { const b = []; do { b.push(x % 128 | (x > 127 ? 128 : 0)); x = Math.floor(x / 128); } while (x); return Buffer.from(b); }; return Buffer.concat([v(n * 8 + 2), v(d.length), d]); };
-  const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; }, data = field(1, raw), sig = sign('sha256', Buffer.concat([Buffer.from('CRX3 SignedData\0'), u32(data.length), data, zip]), key.privateKey);
-  const header = Buffer.concat([field(2, Buffer.concat([field(1, der), field(2, sig)])), field(10000, data)]), crx = Buffer.concat([Buffer.from('Cr24'), u32(3), u32(header.length), header, zip]), hash = createHash('sha256').update(crx).digest('hex');
+  // Two versions of a small extension, packed as store.mjs does it.
+  const {privateKey} = generateKeyPairSync('rsa', {modulusLength: 2048}), sha256 = data => createHash('sha256').update(data).digest('hex');
+  const [first, second] = ['1.0', '1.1'].map(version => writeCrx(writeZip(new Map([['manifest.json', Buffer.from(JSON.stringify({manifest_version: 3, name: 'Our own', version, description: 'A test', permissions: ['tabs'], update_url: `${HOST}/store/updates.xml`}))]])), privateKey)), own = first.id, hash = sha256(first.crx);
   const update = createPrivateKey(readFileSync(join(homedir(), '.quickweb', 'update-signing-key.pem'))), list = (version, chrome) => sealed(JSON.stringify({version, items: [{id: own, file: 'own-1.0.crx', sha256: hash, chrome}]}), update);
-  const other = {'/store/own.html': readFileSync(`${SITE}/store/vimium.html`, 'utf8').replaceAll(id, own), '/store/files/own-1.0.crx': crx, '/store/catalog.txt': list(catalog.version + 1, true)}, site = await serve(other), profile = temp();
+  const other = {'/store/own.html': readFileSync(`${SITE}/store/vimium.html`, 'utf8').replaceAll(id, own), '/store/files/own-1.0.crx': first.crx, '/store/files/own-1.1.crx': second.crx, '/store/catalog.txt': list(catalog.version + 1, true)}, site = await serve(other), profile = temp();
   try {
     await start(site, async ({open, answer}) => {
       const p = await open('/store/own.html'); await until(() => p.state()); await p.press();
@@ -141,7 +138,16 @@ const others = async () => {
       await p.go('/store/vimium'); await p.press(); check('one that was taken out can\'t', await until(async () => /isn't in the store/.test(await p.status())), await p.status());
     }, {dir: profile, keep: true});
     delete site.other['/store/catalog.txt'];
-    await start(site, async ({open}) => { const p = await open('/store/vimium'); await until(() => p.state()); await p.press(); check('an older catalogue is refused, also after a restart', await until(async () => /couldn't be downloaded/.test(await p.status())), await p.status()); }, {dir: profile});
+    // What store.mjs writes for the updates. The browser looks there every few hours, or when it is told to.
+    const updates = (version, sum) => site.other['/store/updates.xml'] = `<?xml version="1.0" encoding="UTF-8"?>\n<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">\n  <app appid="${own}">\n    <updatecheck codebase="${HOST}/store/files/own-${version}.crx" version="${version}" hash_sha256="${sum}"/>\n  </app>\n</gupdate>\n`;
+    await start(site, async ({open}) => {
+      const p = await open('/store/vimium'); await until(() => p.state()); await p.press(); check('an older catalogue is refused, also after a restart', await until(async () => /couldn't be downloaded/.test(await p.status())), await p.status());
+      await p.go('chrome://extensions/'); const info = async () => { await p.run(`chrome.developerPrivate.getExtensionsInfo().then(all => { const e = all.find(e => e.id === '${own}'); window.found = e && e.version + ' ' + e.state; })`); await sleep(200); return p.run('return window.found'); }, look = () => p.run(`chrome.developerPrivate.autoUpdate().catch(() => {})`);
+      check('our own is still there, and on', await until(async () => await info() === '1.0 ENABLED'), await info());
+      const got = `/store/files/own-1.1.crx`, theirs = writeCrx(readCrx(second.crx).zip, generateKeyPairSync('rsa', {modulusLength: 2048}).privateKey).crx;
+      site.other[got] = theirs; updates('1.1', sha256(theirs)); await look(); await until(() => site.seen.includes(got)); await sleep(1500); check('an update with someone else\'s signature is refused', site.seen.includes(got) && await info() === '1.0 ENABLED', await info());
+      site.other[got] = second.crx; updates('1.1', sha256(second.crx)); check('it gets its new version from the store', await until(async () => { await look(); await sleep(1000); return await info() === '1.1 ENABLED'; }, 20000), await info());
+    }, {dir: profile, flags: [`--host-resolver-rules=MAP quickweb.zetalon.com:443 ${site.base.slice(8).replace('localhost', '127.0.0.1')}`]});
   } finally { site.close(); }
 };
 

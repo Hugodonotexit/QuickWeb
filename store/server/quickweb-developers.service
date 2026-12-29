@@ -1,0 +1,53 @@
+[Unit]
+Description=quickweb.zetalon.com/store/developers/: accounts for developers of extensions, on 127.0.0.1:3210
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=quickweb-developers
+Group=quickweb-developers
+# Optional: GITHUB_TOKEN, MAX_ACCOUNTS (see README.md).
+EnvironmentFile=-/etc/quickweb-developers.env
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning /opt/quickweb-developers/server/server.mjs
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+MemoryMax=1G
+TasksMax=64
+
+# The database, and the door for store.mjs.
+StateDirectory=quickweb-developers
+StateDirectoryMode=0700
+RuntimeDirectory=quickweb-developers
+RuntimeDirectoryMode=0750
+UMask=0077
+
+# It reads files from strangers, so it gets as little as possible. (JavaScript is compiled while it runs, so no MemoryDenyWriteExecute.)
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+LockPersonality=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# Nothing in the network at home is its business.
+IPAddressDeny=10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
+
+[Install]
+WantedBy=multi-user.target
