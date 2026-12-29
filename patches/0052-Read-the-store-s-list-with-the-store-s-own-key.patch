@@ -1,0 +1,255 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 05:45:25 +1030
+Subject: [PATCH] Read the store's list with the store's own key
+
+The store now makes and signs its list on its server, whenever someone lets
+an extension in, so new extensions no longer need a new QuickWeb. Its key is
+another one than that of the releases: whoever has it can't sign a version
+of QuickWeb. The list is a new file, list.txt; older versions keep reading
+catalog.txt.
+
+--quickweb-store-key gives the key of a copy of the store on this computer,
+for tests. It does nothing for the real store.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/browser/quickweb_store/BUILD.gn        |  1 +
+ .../browser/quickweb_store/store_catalog.cc   |  3 +-
+ chrome/browser/quickweb_store/store_catalog.h |  6 +--
+ .../quickweb_store/store_catalog_unittest.cc  | 27 ++++++++++-
+ .../quickweb_store/store_tab_helper.cc        |  2 +-
+ chrome/browser/quickweb_store/store_url.cc    | 46 +++++++++++++++----
+ chrome/browser/quickweb_store/store_url.h     |  6 +++
+ chrome/installer/util/update_manifest.h       |  2 +-
+ 8 files changed, 77 insertions(+), 16 deletions(-)
+
+diff --git a/chrome/browser/quickweb_store/BUILD.gn b/chrome/browser/quickweb_store/BUILD.gn
+index 449bbcecd9..40e9e7bb3d 100644
+--- a/chrome/browser/quickweb_store/BUILD.gn
++++ b/chrome/browser/quickweb_store/BUILD.gn
+@@ -89,6 +89,7 @@ test("quickweb_unittests") {
+     "//base/test:test_support",
+     "//chrome/browser/quickweb_authenticator",
+     "//chrome/browser/quickweb_file_picker:recent_files",
++    "//chrome/installer/util:with_no_strings",
+     "//crypto",
+     "//testing/gtest",
+     "//url",
+diff --git a/chrome/browser/quickweb_store/store_catalog.cc b/chrome/browser/quickweb_store/store_catalog.cc
+index dc64452c6a..20921dc8fb 100644
+--- a/chrome/browser/quickweb_store/store_catalog.cc
++++ b/chrome/browser/quickweb_store/store_catalog.cc
+@@ -10,6 +10,7 @@
+ #include "base/json/json_reader.h"
+ #include "base/strings/string_util.h"
+ #include "base/values.h"
++#include "chrome/browser/quickweb_store/store_url.h"
+ #include "chrome/installer/util/update_manifest.h"
+ #include "components/crx_file/id_util.h"
+ 
+@@ -87,7 +88,7 @@ std::optional<StoreCatalog> ReadStoreCatalog(
+ }
+ 
+ std::optional<StoreCatalog> ReadStoreCatalog(std::string_view text) {
+-  return ReadStoreCatalog(text, installer::kUpdatePublicKey);
++  return ReadStoreCatalog(text, GetStoreKey());
+ }
+ 
+ }  // namespace quickweb_store
+diff --git a/chrome/browser/quickweb_store/store_catalog.h b/chrome/browser/quickweb_store/store_catalog.h
+index 3c9d7388da..6516872928 100644
+--- a/chrome/browser/quickweb_store/store_catalog.h
++++ b/chrome/browser/quickweb_store/store_catalog.h
+@@ -40,13 +40,13 @@ struct StoreCatalog {
+   std::vector<StoreItem> items;
+ };
+ 
+-// Reads the catalogue as store/store.mjs signs it. Returns nothing unless
+-// `public_key` signed it. Leaves out items that aren't right.
++// Reads the catalogue as store/server/shelf.mjs writes it. Returns nothing
++// unless `public_key` signed it. Leaves out items that aren't right.
+ std::optional<StoreCatalog> ReadStoreCatalog(
+     std::string_view text,
+     base::span<const uint8_t, 32> public_key);
+ 
+-// The same with the key of QuickWeb's releases.
++// The same with the key of the store.
+ std::optional<StoreCatalog> ReadStoreCatalog(std::string_view text);
+ 
+ }  // namespace quickweb_store
+diff --git a/chrome/browser/quickweb_store/store_catalog_unittest.cc b/chrome/browser/quickweb_store/store_catalog_unittest.cc
+index d7bc75acf7..930a79296e 100644
+--- a/chrome/browser/quickweb_store/store_catalog_unittest.cc
++++ b/chrome/browser/quickweb_store/store_catalog_unittest.cc
+@@ -8,9 +8,13 @@
+ #include <string>
+ 
+ #include "base/base64.h"
++#include "base/command_line.h"
+ #include "base/containers/span.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_util.h"
++#include "base/test/scoped_command_line.h"
++#include "chrome/browser/quickweb_store/store_url.h"
++#include "chrome/installer/util/update_manifest.h"
+ #include "crypto/keypair.h"
+ #include "crypto/sign.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+@@ -76,10 +80,31 @@ TEST_F(StoreCatalogTest, RefusesWhatIsNotSigned) {
+   EXPECT_FALSE(Read(changed));
+   EXPECT_FALSE(Read(Catalog(Item())));
+   EXPECT_FALSE(Read(""));
+-  // Signed by another key than the one of the releases.
++  // Signed by another key than the one of the store.
+   EXPECT_FALSE(ReadStoreCatalog(signed_text));
+ }
+ 
++TEST_F(StoreCatalogTest, UsesAnotherKeyOnlyForACopyOnThisComputer) {
++  const std::string signed_text = Sign(Catalog(Item()));
++  base::test::ScopedCommandLine scoped;
++  base::CommandLine* command_line = scoped.GetProcessCommandLine();
++  command_line->AppendSwitchASCII(
++      "quickweb-store-key", base::Base64Encode(key_.ToEd25519PublicKey()));
++  EXPECT_FALSE(ReadStoreCatalog(signed_text));
++  command_line->AppendSwitchASCII("quickweb-store-url",
++                                  "https://example.com/store/");
++  EXPECT_FALSE(ReadStoreCatalog(signed_text));
++  command_line->AppendSwitchASCII("quickweb-store-url",
++                                  "https://localhost:8443/store/");
++  EXPECT_TRUE(ReadStoreCatalog(signed_text));
++  command_line->AppendSwitchASCII("quickweb-store-key", "AAAA");
++  EXPECT_FALSE(ReadStoreCatalog(signed_text));
++}
++
++TEST_F(StoreCatalogTest, DoesNotShareTheKeyOfTheReleases) {
++  EXPECT_NE(installer::kUpdatePublicKey, GetStoreKey());
++}
++
+ TEST_F(StoreCatalogTest, RefusesSignatureForUpdates) {
+   EXPECT_FALSE(Read(Sign(Catalog(Item()), "QuickWeb update\n")));
+ }
+diff --git a/chrome/browser/quickweb_store/store_tab_helper.cc b/chrome/browser/quickweb_store/store_tab_helper.cc
+index 29ea88dfd2..05d41ca3fa 100644
+--- a/chrome/browser/quickweb_store/store_tab_helper.cc
++++ b/chrome/browser/quickweb_store/store_tab_helper.cc
+@@ -42,7 +42,7 @@ namespace quickweb_store {
+ namespace {
+ 
+ // Below the address of the store.
+-constexpr char kCatalogFile[] = "catalog.txt";
++constexpr char kCatalogFile[] = "list.txt";
+ constexpr char kPackageFolder[] = "files/";
+ 
+ constexpr size_t kMaxCatalogSize = 1024 * 1024;
+diff --git a/chrome/browser/quickweb_store/store_url.cc b/chrome/browser/quickweb_store/store_url.cc
+index f705dc3715..a580d261aa 100644
+--- a/chrome/browser/quickweb_store/store_url.cc
++++ b/chrome/browser/quickweb_store/store_url.cc
+@@ -4,8 +4,11 @@
+ 
+ #include "chrome/browser/quickweb_store/store_url.h"
+ 
++#include <algorithm>
+ #include <string_view>
++#include <vector>
+ 
++#include "base/base64.h"
+ #include "base/command_line.h"
+ #include "base/strings/string_util.h"
+ #include "components/crx_file/id_util.h"
+@@ -18,20 +21,45 @@ namespace {
+ 
+ constexpr char kStoreUrl[] = "https://quickweb.zetalon.com/store/";
+ 
+-// Uses a copy of the store on this computer, to try out changes. Its catalogue
+-// has to be signed all the same.
++// What /store/list-key.txt says, in hexadecimal.
++constexpr std::array<uint8_t, 32> kStoreKey = {
++    0x50, 0xb5, 0xba, 0x3d, 0x4f, 0x87, 0xfe, 0xaa, 0x04, 0x64, 0x6b, 0xfb,
++    0xa2, 0x6e, 0xba, 0x7a, 0x3e, 0xfa, 0xf8, 0xc4, 0xb9, 0xd3, 0xe5, 0xa8,
++    0x48, 0x5f, 0x98, 0x1d, 0xd1, 0xd9, 0x43, 0x69,
++};
++
++// Uses a copy of the store on this computer, to try out changes.
+ constexpr char kStoreUrlSwitch[] = "quickweb-store-url";
++// The key of that copy, in base64. Without a copy it does nothing.
++constexpr char kStoreKeySwitch[] = "quickweb-store-key";
++
++std::optional<GURL> GetCopyOfStore() {
++  GURL url(base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++      kStoreUrlSwitch));
++  if (!net::IsLocalhost(url) || !url.SchemeIs(url::kHttpsScheme) ||
++      !url.path().ends_with('/')) {
++    return std::nullopt;
++  }
++  return url;
++}
+ 
+ }  // namespace
+ 
+ GURL GetStoreUrl() {
+-  const GURL other(
+-      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+-          kStoreUrlSwitch));
+-  return net::IsLocalhost(other) && other.SchemeIs(url::kHttpsScheme) &&
+-                 other.path().ends_with('/')
+-             ? other
+-             : GURL(kStoreUrl);
++  return GetCopyOfStore().value_or(GURL(kStoreUrl));
++}
++
++std::array<uint8_t, 32> GetStoreKey() {
++  std::array<uint8_t, 32> key = kStoreKey;
++  if (GetCopyOfStore()) {
++    const std::optional<std::vector<uint8_t>> other = base::Base64Decode(
++        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++            kStoreKeySwitch));
++    if (other && other->size() == key.size()) {
++      std::ranges::copy(*other, key.begin());
++    }
++  }
++  return key;
+ }
+ 
+ bool IsStoreUrl(const GURL& url) {
+diff --git a/chrome/browser/quickweb_store/store_url.h b/chrome/browser/quickweb_store/store_url.h
+index afb475a8b6..37c1ec3ba7 100644
+--- a/chrome/browser/quickweb_store/store_url.h
++++ b/chrome/browser/quickweb_store/store_url.h
+@@ -5,6 +5,8 @@
+ #ifndef CHROME_BROWSER_QUICKWEB_STORE_STORE_URL_H_
+ #define CHROME_BROWSER_QUICKWEB_STORE_STORE_URL_H_
+ 
++#include <array>
++#include <cstdint>
+ #include <optional>
+ #include <string>
+ 
+@@ -15,6 +17,10 @@ namespace quickweb_store {
+ // The address of the store's website, which ends with a slash.
+ GURL GetStoreUrl();
+ 
++// The key that signs the store's list of packages. The store made it on its
++// server, so it can't sign releases of QuickWeb.
++std::array<uint8_t, 32> GetStoreKey();
++
+ // Whether `url` is a page of the store.
+ bool IsStoreUrl(const GURL& url);
+ 
+diff --git a/chrome/installer/util/update_manifest.h b/chrome/installer/util/update_manifest.h
+index d57b8d53a0..0948e32291 100644
+--- a/chrome/installer/util/update_manifest.h
++++ b/chrome/installer/util/update_manifest.h
+@@ -34,7 +34,7 @@ struct UpdateManifest {
+ // The key whose private half signs the releases.
+ extern const std::array<uint8_t, 32> kUpdatePublicKey;
+ 
+-// Takes apart what release.mjs and store/store.mjs write: a line with the
++// Takes apart what release.mjs and the extension store write: a line with the
+ // base64 of an Ed25519 signature, and then the text it's for. Returns that
+ // text, or nothing unless `public_key` signed `prefix` followed by the text.
+ std::optional<std::string_view> ReadSignedText(
+-- 
+2.52.0.windows.1
+

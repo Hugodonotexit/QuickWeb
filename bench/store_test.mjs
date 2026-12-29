@@ -136,7 +136,7 @@ const others = async () => {
       check('a package without Google\'s signature can\'t pass for one from the Chrome Web Store', await until(async () => /couldn't be added/.test(await p.status())), await p.status());
       site.other['/store/list.txt'] = list(catalog.version + 2, false); await p.press(); const said = await answer('^Add extension$');
       check('an extension of our own can be added', await until(async () => await p.label() === REMOVE), said.replace(/\s+/g, ' ').slice(0, 200));
-      await p.go('/store/vimium'); await p.press(); check('one that was taken out can\'t', await until(async () => /isn't in the store/.test(await p.status())), await p.status());
+      await p.go('/store/vimium'); await p.press(); check('one that was taken out can\'t', await until(async () => /can't find it in the store/.test(await p.status())), await p.status());
     }, {dir: profile, keep: true});
     delete site.other['/store/list.txt'];
     // What the store writes for the updates. The browser looks there every few hours, or when it is told to.
