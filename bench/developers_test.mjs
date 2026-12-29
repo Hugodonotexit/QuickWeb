@@ -1,9 +1,10 @@
 // Tests how developers publish in the store: the service for them, the reading of GitHub, and the maintainer's store.mjs. Usage: node developers_test.mjs [--keep]
-// Needs no browser and no internet: GitHub is played by this test. Works on a copy of the store, with keys, accounts and folders that are thrown away.
+// Needs no browser and no internet: GitHub and zetalon.com are played by this test. Works on a copy of the store, with keys, a database and folders that are thrown away.
+// Needs the libraries of the service (npm ci --prefix ../store/server) and the programs of PostgreSQL: in PG_BIN, in postgresql/pgsql/bin here, or installed.
 // --keep leaves the service running with some extensions in it, to look at its pages.
-import {execFile, spawn} from 'node:child_process';
-import {generateKeyPairSync, randomBytes} from 'node:crypto';
-import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {execFile, execFileSync, spawn} from 'node:child_process';
+import {createHash, generateKeyPairSync, randomBytes} from 'node:crypto';
+import {cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer, request} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -47,6 +48,31 @@ await new Promise(r => github.listen(0, '127.0.0.1', r));
 process.env.QUICKWEB_STORE_TEST_GITHUB = `http://127.0.0.1:${github.address().port}`; process.env.GITHUB_TOKEN = 'secret-token';
 const {parseManifest, readExtension, readLink} = await import('../store/github.mjs'), {slugOf} = await import('../store/site.mjs');  // now, as it looks at the environment once
 
+// zetalon.com, as far as the store needs it: it knows who has which cookie, and is strict with everything else. The real one has its own test.
+const people = new Map(), codes = new Map(), passes = new Map(); let zetalonAsked = 0, zetalonAway = false, zetalonWrong; const hash = text => createHash('sha256').update(text).digest('base64url');
+const zetalon = createServer(async (q, a) => {
+  zetalonAsked++; const url = new URL(q.url, 'http://x'), json = (status, v) => { a.writeHead(status, {'Content-Type': 'application/json'}); a.end(JSON.stringify(v)); }; let body = ''; for await (const part of q) body += part; const form = new URLSearchParams(body);
+  if (zetalonAway) { a.writeHead(502); return a.end('<h1>Bad gateway</h1>'); }
+  if (zetalonWrong !== undefined) return json(200, zetalonWrong);
+  if (q.method === 'POST' && url.pathname === '/account/token') { const code = codes.get(form.get('code')); codes.delete(form.get('code'));
+    if (form.get('grant_type') !== 'authorization_code' || form.get('client_id') !== 'quickweb-store' || !code || hash(form.get('code_verifier') ?? '') !== code.challenge) return json(400, {error: 'invalid_grant'});
+    const token = randomBytes(32).toString('base64url'); passes.set(token, {...code.who, aud: code.aud ?? 'quickweb-store'}); return json(200, {access_token: token, token_type: 'Bearer', expires_in: 2592000}); }
+  if (q.method === 'GET' && url.pathname === '/account/userinfo') { const pass = passes.get(q.headers.authorization?.replace('Bearer ', '')); return pass ? json(200, pass) : json(401, {error: 'invalid_token'}); }
+  if (q.method === 'POST' && url.pathname === '/account/revoke') { passes.delete(form.get('token')); return json(200, {}); }
+  json(404, {});
+});
+await new Promise(r => zetalon.listen(0, '127.0.0.1', r));
+// What the visitor's browser does there: a person who is signed in says yes, and gets the address to go back to.
+const agree = (address, name, more = {}) => { const {origin, pathname, searchParams: ask} = new URL(address); if (origin + pathname !== 'https://zetalon.com/account/authorize' || ask.get('response_type') !== 'code' || ask.get('client_id') !== 'quickweb-store' || ask.get('redirect_uri') !== `${SITE}${BASE}signed-in` || ask.get('code_challenge_method') !== 'S256' || !/^[\w-]{43}$/.test(ask.get('code_challenge')) || !/^[\w-]{43}$/.test(ask.get('state'))) throw new Error(`zetalon.com would refuse ${address}`);
+  if (!people.has(name)) people.set(name, {sub: String(people.size + 1), name}); const code = randomBytes(32).toString('base64url'); codes.set(code, {who: people.get(name), challenge: ask.get('code_challenge'), ...more}); return `signed-in?${new URLSearchParams({code, state: ask.get('state')})}`; };
+
+// A database that is thrown away.
+const pgBin = [process.env.PG_BIN, resolve('postgresql/pgsql/bin'), ...existsSync('/usr/lib/postgresql') ? readdirSync('/usr/lib/postgresql').map(v => `/usr/lib/postgresql/${v}/bin`) : []].find(folder => folder && ['initdb', 'initdb.exe'].some(name => existsSync(join(folder, name)))) ?? '', pgRun = (name, ...args) => execFileSync(pgBin ? join(pgBin, name) : name, args, {stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8'});
+const pgPort = await freePort(), DATABASE_URL = `postgresql://test@127.0.0.1:${pgPort}/postgres`, sql = text => pgRun('psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-d', DATABASE_URL, '-c', text).trim();
+let postgres; const startDatabase = async () => { postgres = spawn(pgBin ? join(pgBin, 'postgres') : 'postgres', ['-D', join(root, 'pg'), '-p', pgPort, '-c', 'listen_addresses=127.0.0.1', '-c', `unix_socket_directories=${process.platform === 'win32' ? '' : root}`, '-c', 'fsync=off', '-c', 'log_min_messages=panic'], {stdio: 'ignore'}); for (let i = 0; i < 100; i++) { try { execFileSync(pgBin ? join(pgBin, 'psql') : 'psql', ['-XqAt', '-d', DATABASE_URL, '-c', 'SELECT 1'], {stdio: 'ignore'}); return; } catch { await new Promise(r => setTimeout(r, 100)); } } throw new Error('PostgreSQL doesn\'t start'); };
+const stopDatabase = async () => { if (postgres?.exitCode !== null) return; const gone = new Promise(r => postgres.once('exit', r)); try { pgRun('pg_ctl', 'stop', '-s', '-m', 'immediate', '-D', join(root, 'pg')); } catch { postgres.kill(); } await gone; };
+pgRun('initdb', '-D', join(root, 'pg'), '-U', 'test', '-A', 'trust', '-E', 'UTF8', '--locale=C', '-N'); await startDatabase();
+
 // A copy of the store with one extension of the Chrome Web Store.
 const real = resolve('../store'), items = JSON.parse(readFileSync(join(real, 'catalog.json'), 'utf8')).items.filter(i => i.name === 'Vimium'), {[items[0].id]: vimium} = JSON.parse(readFileSync(join(real, 'packages.json'), 'utf8'));
 for (const name of ['crx.mjs', 'github.mjs', 'site.mjs', 'store.mjs', 'web', 'server']) cpSync(join(real, name), join(store, name), {recursive: true});
@@ -54,25 +80,25 @@ mkdirSync(join(store, 'build', 'mirror'), {recursive: true}); cpSync(join(real, 
 writeFileSync(join(store, 'catalog.json'), JSON.stringify({items})); writeFileSync(join(store, 'packages.json'), JSON.stringify({[items[0].id]: vimium}));
 mkdirSync(join(home, '.quickweb'), {recursive: true}); writeFileSync(join(home, '.quickweb', 'update-signing-key.pem'), generateKeyPairSync('ed25519').privateKey.export({type: 'pkcs8', format: 'pem'}));
 const port = await freePort(), admin = process.platform === 'win32' ? `\\\\.\\pipe\\qwdev-${process.pid}` : join(root, 'admin.sock');
-const env = {...process.env, USERPROFILE: home, HOME: home, QUICKWEB_STORE_ADMIN: admin, QUICKWEB_STORE_SERVER: 'nowhere.invalid', PORT: port, ADMIN: admin, STORE: join(store, 'build', 'store'), DATABASE: join(root, 'developers.db')};
+const env = {...process.env, USERPROFILE: home, HOME: home, QUICKWEB_STORE_ADMIN: admin, QUICKWEB_STORE_SERVER: 'nowhere.invalid', PORT: port, ADMIN: admin, STORE: join(store, 'build', 'store'), DATABASE_URL, ACCOUNTS_HERE: `http://127.0.0.1:${zetalon.address().port}`};
 const tool = (...args) => new Promise(r => execFile(process.execPath, [join(store, 'store.mjs'), ...args], {env, maxBuffer: 1 << 26}, (error, out) => r({ok: !error, out})));
 const published = () => new Map(JSON.parse(readFileSync(join(store, 'catalog.json'), 'utf8')).items.map(i => [i.name, {...i, ...JSON.parse(readFileSync(join(store, 'packages.json'), 'utf8'))[i.id]}]));
-let service; const startService = async () => { service = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(store, 'server', 'server.mjs')], {env, stdio: ['ignore', 'pipe', 'inherit']}); await new Promise((r, j) => { service.stdout.once('data', r); service.once('exit', () => j(new Error('the service has ended'))); }); };
+let service, complaints = ''; const startService = async () => { service = spawn(process.execPath, [join(store, 'server', 'server.mjs')], {env, stdio: ['ignore', 'pipe', 'pipe']}); service.stderr.on('data', part => { complaints += part; }); await new Promise((r, j) => { service.stdout.once('data', r); service.once('exit', () => j(new Error('the service has ended'))); }); };
 const askAdmin = (path, body) => new Promise((r, j) => { const q = request({socketPath: admin, path, method: body ? 'POST' : 'GET'}, async a => { let t = ''; for await (const p of a) t += p; r({status: a.statusCode, text: t}); }); q.on('error', j).end(body && JSON.stringify(body)); });
 
 // A visitor with a browser of their own.
-let visitors = 0;
-const visitor = (ip = `10.0.0.${++visitors}`) => {
-  const me = {cookie: '', set: '', ip, status: 0, text: '', headers: undefined};
+const visitor = () => {
+  const me = {cookies: new Map(), set: [], status: 0, text: '', headers: undefined};
   // Every request has its own connection, as from nginx.
-  const ask = async (path, {method = 'GET', body, headers} = {}) => { const a = await new Promise((r, j) => request({port, host: '127.0.0.1', agent: false, path: path.startsWith('/') ? path : BASE + path, method, headers: {'X-Forwarded-For': me.ip, Cookie: me.cookie, ...headers}}, r).on('error', j).end(body)); let text = ''; for await (const part of a.setEncoding('utf8')) text += part;
-    const set = a.headers['set-cookie']?.[0]; if (set) { me.set = set; me.cookie = set.split(';')[0]; } return Object.assign(me, {status: a.statusCode, headers: a.headers, text}); };
+  const ask = async (path, {method = 'GET', body, headers} = {}) => { const a = await new Promise((r, j) => request({port, host: '127.0.0.1', agent: false, path: path.startsWith('/') ? path : BASE + path, method, headers: {Cookie: [...me.cookies].map(c => c.join('=')).join('; '), ...headers}}, r).on('error', j).end(body)); let text = ''; for await (const part of a.setEncoding('utf8')) text += part;
+    me.set = a.headers['set-cookie'] ?? []; for (const set of me.set) { const [, name, value] = /^([^=]*)=([^;]*)/.exec(set); if (/Max-Age=0;/.test(set)) me.cookies.delete(name); else me.cookies.set(name, value); } return Object.assign(me, {status: a.statusCode, headers: a.headers, text}); };
   me.get = path => ask(path); me.ask = ask;
   me.post = async (path, form = {}, headers = {}) => { await ask(path, {method: 'POST', body: new URLSearchParams(form).toString(), headers: {Origin: SITE, 'Content-Type': 'application/x-www-form-urlencoded', ...headers}}); if (me.status === 303) { await ask(me.headers.location); me.moved = true; } else me.moved = false; return me; };
   me.said = () => (/class="status status--bad"[^>]*>([^<]*)/.exec(me.text)?.[1] ?? '').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n));
+  me.signedIn = async () => /Signed in as ([\w-]+)/.exec((await ask('')).text)?.[1];
   return me;
 };
-const PASSWORD = 'correct horse battery', joinAs = async (name, ip) => { const v = visitor(ip); await v.post('join', {name, password: PASSWORD, again: PASSWORD}); v.code = /class="code">([^<]*)/.exec(v.text)?.[1]; return v; };
+const signInAs = async (name, v = visitor()) => { await v.get('sign-in'); await v.get(agree(v.headers.location, name)); await v.get(''); return v; };
 
 const zips = () => {
   // A ZIP made by hand, so that it can lie.
@@ -95,28 +121,34 @@ const zips = () => {
 
 const accounts = async () => {
   const v = visitor(); await v.get('');
-  check('the page for developers', v.status === 200 && v.text.includes('Publish your extension') && !v.text.includes('<script'));
+  check('the page for developers', v.status === 200 && v.text.includes('Publish your extension') && v.text.includes(`href="${BASE}sign-in"`) && !v.text.includes('<script') && !v.text.includes('type="password"'));
   check('its headers', /default-src 'none'.*form-action 'self'.*frame-ancestors 'none'/.test(v.headers['content-security-policy']) && v.headers['cache-control'] === 'no-store');
-  for (const [form, words] of [[{name: 'x', password: PASSWORD, again: PASSWORD}, '3 to 30'], [{name: '<b>', password: PASSWORD, again: PASSWORD}, '3 to 30'], [{name: 'quickweb-team', password: PASSWORD, again: PASSWORD}, 'mistaken'], [{name: 'carol', password: 'short', again: 'short'}, 'at least 10'], [{name: 'carol', password: 'aaaaaaaaaaaaa', again: 'aaaaaaaaaaaaa'}, 'easy'], [{name: 'carol', password: 'carol-carol-1', again: 'carol-carol-1'}, 'easy'], [{name: 'carol', password: PASSWORD, again: 'x'}, 'same']]) { await v.post('join', form); check(`no account for ${JSON.stringify(form.name)} / ${words}`, v.status === 422 && v.said().includes(words), v.said()); }
-  check('what was typed comes back harmless', !(await v.post('join', {name: '"><script>x</script>', password: PASSWORD, again: PASSWORD})).text.includes('<script'));
-  const alice = await joinAs('alice'); check('an account, with a recovery code', alice.code?.length === 29 && /^__Secure-developer=[\w-]{43}; Path=\/store\/developers\/; Max-Age=\d+; Secure; HttpOnly; SameSite=Lax$/.test(alice.set), alice.set + alice.said());
-  await alice.get(''); check('signed in', alice.text.includes('Signed in as alice'));
-  check('a name is given once', (await joinAs('ALICE')).said().includes('already'));
-  const other = visitor(); await other.post('sign-in', {name: 'alice', password: 'wrong password'}); const a = other.said(); await other.post('sign-in', {name: 'nobody', password: 'wrong password'}); check('a wrong password, and a wrong name, look the same', a && a === other.said() && !other.cookie, a);
-  await other.post('sign-in', {name: 'Alice ', password: PASSWORD}); check('sign in', other.text.includes('Signed in as alice'), other.said());
-  for (const [what, headers] of [['another website', {Origin: 'https://evil.com'}], ['a page without an address', {Origin: 'null'}], ['a request without a sender', {Origin: ''}]]) { await other.post('add', {link: 'a/b'}, headers); check(`${what} can't send forms`, other.status === 403, other.status); }
-  const old = other.cookie; await other.post('sign-out'); other.cookie = old; await other.get(''); check('after signing out, the cookie is worth nothing', !other.text.includes('Signed in'));
-  const guess = visitor(); let n = 0; while (n < 30 && (await guess.post('sign-in', {name: 'alice', password: `guess number ${n}`})).status === 422) n++; check('guessing is stopped', n === 10 && guess.status === 429, n); await alice.get(''); check('which doesn\'t shut the owner out', alice.text.includes('Signed in'));
-  const many = '2001:db8:0:7::'; let made = 0; for (let i = 0; i < 5; i++) made += Boolean((await joinAs(`many-${i}`, `${many}${i + 1}`)).code); check('a network gets three accounts a day, also with many IPv6 addresses', made === 3, made);
-  // Lost password.
-  const lost = await joinAs('dave'), back = visitor(), fresh = 'a new long password'; await back.post('recover', {name: 'dave', code: 'AAAA-AAAA', password: fresh, again: fresh}); check('a wrong recovery code', back.status === 422);
-  await back.post('recover', {name: 'dave', code: lost.code.toLowerCase().replaceAll('-', ' '), password: fresh, again: fresh}); const code = /class="code">([^<]*)/.exec(back.text)?.[1]; check('the recovery code sets a new password, and there is a new code', code && code !== lost.code, back.said());
-  await lost.get(''); check('others are signed out', !lost.text.includes('Signed in')); await lost.post('recover', {name: 'dave', code: lost.code, password: fresh, again: fresh}); check('the old code is used up', lost.status === 422);
-  await back.post('password', {old: 'nonsense', password: PASSWORD, again: PASSWORD}); check('a new password needs the old one', back.status === 422); await back.post('password', {old: fresh, password: PASSWORD, again: PASSWORD}); check('changing the password', back.text.includes('has been changed'), back.said());
-  await back.post('delete', {old: PASSWORD}); check('deleting the account', back.text.includes('is deleted')); check('its name stays taken', (await joinAs('dave')).said().includes('already')); await back.post('sign-in', {name: 'dave', password: PASSWORD}); check('and it can\'t sign in', back.status === 422);
-  for (const path of ['nothing', '__proto__', 'constructor', '../../etc/passwd', 'add', '%00']) { await v.get(path); if (![404, 200].includes(v.status) || v.text.includes('root:')) check(`GET ${path}`, false, v.status); } await v.post('__proto__'); check('unknown addresses', v.status === 404, v.status); await v.post('add', {link: 'a/b'}); check('sending needs an account', v.status === 401);
-  const big = await fetch(`http://127.0.0.1:${port}${BASE}sign-in`, {method: 'POST', headers: {Origin: SITE}, body: 'x'.repeat(1e5)}).catch(() => ({status: 413})); check('long forms are refused', big.status === 413, big.status);
-  const database = readFileSync(join(root, 'developers.db')).toString('latin1') + readFileSync(join(root, 'developers.db-wal')).toString('latin1'); check('no password, code or cookie is in the database', ![PASSWORD, fresh, alice.code, alice.code.replaceAll('-', ''), alice.cookie.split('=')[1]].some(s => database.includes(s)));
+  check('without a cookie, zetalon.com isn\'t asked', zetalonAsked === 0, zetalonAsked);
+  // Signing in.
+  const alice = visitor(); await alice.get('sign-in'); const address = alice.headers.location; check('to zetalon.com', alice.status === 303 && address.startsWith('https://zetalon.com/account/authorize?') && /^__Host-signing-in=[\w-]{43}\.[\w-]{43}; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/.test(alice.set[0]), alice.set + address);
+  const [state, verifier] = alice.cookies.get('__Host-signing-in').split('.'); check('what is secret stays in the cookie', address.includes(state) && !address.includes(verifier));
+  const back = agree(address, 'alice'); await alice.get(back); check('and back, with a cookie', alice.status === 303 && alice.headers.location === BASE && /^__Host-developer=[\w-]{43}; Path=\/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax$/.test(alice.set[0]) && !alice.cookies.has('__Host-signing-in'), alice.set + alice.text);
+  check('signed in', await alice.signedIn() === 'alice'); await alice.get(back); check('opening that address again does no harm', alice.status === 303 && await alice.signedIn() === 'alice');
+  // Attacks on it.
+  const eve = visitor(); await eve.get('sign-in'); const eves = agree(eve.headers.location, 'eve'), refused = async (what, person, path) => { await person.get(path); check(what, person.status === 422 && person.text.includes('Try again') && !person.cookies.has('__Host-developer'), `${person.status} ${person.set}`); };
+  await refused('nobody can be signed in to the account of somebody else', visitor(), eves); const victim = visitor(); await victim.get('sign-in'); await refused('also while they are signing in themselves', victim, eves);
+  await refused('a stolen code is worth nothing in another browser', victim, `signed-in?${new URLSearchParams({code: new URLSearchParams(eves.split('?')[1]).get('code'), state: victim.cookies.get('__Host-signing-in').split('.')[0]})}`);
+  for (const path of ['signed-in', 'signed-in?code=x', `signed-in?code=${'x'.repeat(5000)}`, `signed-in?code=x&state=${'%C3%BC'.repeat(43)}`, 'signed-in?error=access_denied', 'signed-in?code=x&state=']) { await victim.get(path); if (victim.status !== 422) check(`GET ${path.slice(0, 60)}`, false, victim.status); }
+  const other = visitor(); await other.get('sign-in'); await refused('a token of another project doesn\'t count', other, agree(other.headers.location, 'mallory', {aud: 'wincpp'}));
+  for (const wrong of [{access_token: 'x; Path=/evil', aud: 'quickweb-store'}, {access_token: 'x'.repeat(43), aud: 'quickweb-store', sub: 'x', name: 'y'}, {access_token: 'x'.repeat(43), aud: 'quickweb-store', sub: '-1', name: 'y'}, [], null, 'x']) { const w = visitor(); await w.get('sign-in'); const path = agree(w.headers.location, 'w'); zetalonWrong = wrong; await w.get(path); zetalonWrong = undefined; if (w.cookies.has('__Host-developer') || w.status < 400) check(`the answer ${JSON.stringify(wrong)}`, false, w.status + String(w.set)); }
+  // The token.
+  zetalonAsked = 0; for (let i = 0; i < 5; i++) await alice.get(''); check('zetalon.com isn\'t asked for every page', zetalonAsked <= 1, zetalonAsked);
+  const forged = visitor(); for (const value of ['x'.repeat(43), 'a b', '../../x', '\'; DROP TABLE extensions', '%0d%0aX: y']) { forged.cookies.set('__Host-developer', value); if (await forged.signedIn() || forged.status !== 200) check(`the cookie ${value}`, false, forged.status); }
+  await forged.post('add', {link: 'a/b'}); check('sending needs an account', forged.status === 401 && forged.said() === 'Sign in first.', forged.status);
+  for (const [what, headers] of [['another website', {Origin: 'https://evil.com'}], ['zetalon.com', {Origin: 'https://zetalon.com'}], ['a page without an address', {Origin: 'null'}], ['a request without a sender', {Origin: ''}]]) { await alice.post('add', {link: 'a/b'}, headers); check(`${what} can't send forms`, alice.status === 403, alice.status); }
+  const leaving = await signInAs('carol'), old = leaving.cookies.get('__Host-developer'); await leaving.post('sign-out'); check('signing out', !leaving.cookies.size && !leaving.text.includes('Signed in') && !passes.has(old)); leaving.cookies.set('__Host-developer', old); check('the old cookie is worth nothing', !await leaving.signedIn());
+  // zetalon.com is away.
+  const late = await signInAs('dora'), token = late.cookies.get('__Host-developer'), stranger = visitor(); stranger.cookies.set('__Host-developer', 'y'.repeat(43)); await v.get('sign-in'); const waiting = agree(v.headers.location, 'dave'); zetalonAway = true;
+  await stranger.get(''); check('zetalon.com is away: it says so', stranger.status === 503 && stranger.text.includes('can&#39;t reach zetalon.com') && !stranger.set.length, stranger.status); await v.get(waiting); check('also to those who are signing in', v.status === 503); await visitor().get('').then(w => check('others see the page', w.status === 200));
+  await late.post('sign-out'); check('signing out works all the same', !late.cookies.size); zetalonAway = false; passes.delete(token);
+  for (const path of ['nothing', '__proto__', 'constructor', '../../etc/passwd', 'add', 'account', 'join', '%00']) { await v.get(path); if (![404, 200].includes(v.status) || v.text.includes('root:')) check(`GET ${path}`, false, v.status); } for (const path of ['__proto__', 'constructor', 'sign-in', 'join']) { await v.post(path); if (v.status !== 404) check(`POST ${path}`, false, v.status); } check('unknown addresses', v.status === 404);
+  const big = await fetch(`http://127.0.0.1:${port}${BASE}add`, {method: 'POST', headers: {Origin: SITE}, body: 'x'.repeat(1e5)}).catch(() => ({status: 413})); check('long forms are refused', big.status === 413, big.status);
+  await v.get('/healthz'); check('it says that it is well', v.status === 200 && v.text === 'ok\n');
   return alice;
 };
 
@@ -138,10 +170,15 @@ const sending = async alice => {
   built.assets = {'built-2.1.zip': zipOf(extension({name: '__MSG_name__', default_locale: 'de', version: '2.1', key: 'abc', update_url: 'https://evil.com/x'}, {'_locales/de/messages.json': '{"NAME": {"message": "Gebautes <b>&\\"Ding\\"</b>"}}'})), 'other.zip': Buffer.from('x')};
   await alice.post('add', {link: `https://github.com/alice/notes/`}); check('an extension is sent, and waits', alice.moved && /Page Notes[^]*Version 1.0.0 waits/.test(alice.text), alice.said());
   await alice.post('add', {link: 'alice/built'}); check('one from a release, with a translated name', alice.moved && alice.text.includes('Gebautes &#60;b&#62;') && !alice.text.includes('<b>&'), alice.said());
-  const bob = await joinAs('bob'); await bob.post('add', {link: 'alice/notes'}); check('nobody else can send it', bob.status === 422 && bob.said().includes('"developer": "bob"'), bob.said());
+  const bob = await signInAs('bob'); await bob.post('add', {link: 'alice/notes'}); check('nobody else can send it', bob.status === 422 && bob.said().includes('"developer": "bob"'), bob.said());
+  for (const repository of ['x', '1e999', '9'.repeat(30), '1.5', '-1', '', '1 OR 1=1']) { await bob.post('remove', {repository}); if (bob.status !== 404) check(`the number ${repository}`, false, bob.status); } await bob.post('add', {link: 'a\0b/\ud800'}); check('strange texts', bob.status === 422 && bob.said().includes('isn\'t a link'), bob.status);
   for (const action of ['check', 'remove']) { await bob.post(action, {repository: notes.id}); check(`or ${action} it`, bob.status === 404, bob.status); }
   limited = true; await alice.post('check', {repository: notes.id}); check('GitHub is busy', alice.status === 503 && /in (9|10) minutes/.test(alice.said()) && alice.text.includes('waits'), alice.said()); limited = false;
   check('nothing is in the store yet', published().size === 1);
+  // Twenty for each account, however fast they come. Two are read at a time, and ten may wait.
+  const eager = visitor(); await signInAs('eager', eager); sql('INSERT INTO extensions SELECT 1e9 + n, \'eager/x\', (SELECT max(account) FROM extensions) + 1000, \'eager\', \'x\', \'1\', \'waiting\' FROM generate_series(1, 18) n'); sql(`UPDATE extensions SET account = ${people.get('eager').sub} WHERE developer = 'eager'`);
+  const several = Array.from({length: 6}, (_, i) => repo(`eager/e${i}`, extension({name: `Eager ${i}`}, {'quickweb.json': settings('eager')}))), answers = await Promise.all(several.map(r => { const tab = visitor(); tab.cookies = new Map(eager.cookies); return tab.post('add', {link: r.full_name}); }));
+  check('no more than twenty, also at the same moment', answers.filter(a => a.moved).length === 2 && answers.filter(a => a.said().includes('20 extensions')).length === 4 && sql('SELECT count(*) FROM extensions WHERE developer = \'eager\'') === '20', answers.map(a => a.said() || a.status)); sql('DELETE FROM extensions WHERE developer = \'eager\'');
   return {notes, built, bob};
 };
 
@@ -184,7 +221,13 @@ const maintaining = async (alice, {notes, built, bob}) => {
   // Changing hands: the repository says who its developer is.
   built.files['quickweb.json'] = settings('bob', {package: 'built-*.zip', category: 'Privacy'}); await bob.post('add', {link: 'alice/built'}); check('a repository can go to another account', bob.moved && bob.text.includes('>Built<'), bob.said()); await alice.get(''); check('which takes it from the first', !alice.text.includes('alice/built')); r = await tool('refresh'); check('also in the store', published().get('Built').developer === 'bob', r.out);
   service.kill(); await new Promise(r => service.once('exit', r)); r = await tool('refresh'); check('the store can be updated while the service is down', r.ok && r.out.includes('doesn\'t answer') && published().size === 2, r.out);
-  await startService(); await alice.get(''); check('accounts and sessions are there after a restart', alice.text.includes('Signed in as alice'));
+  await startService(); check('everybody is still signed in after a restart', await alice.signedIn() === 'alice');
+  // The database.
+  const dump = pgRun('pg_dump', DATABASE_URL); check('no secrets are in the database', dump.includes('alice/built') && ![...passes.keys()].some(token => dump.includes(token))); check('nothing is left open in it', sql('SELECT count(*) FROM pg_stat_activity WHERE state LIKE \'idle in%\'') === '0');
+  const busy = spawn(join(pgBin, 'psql'), ['-Xq', '-d', DATABASE_URL, '-c', 'BEGIN; LOCK TABLE extensions; SELECT pg_sleep(4); COMMIT'], {stdio: 'ignore'}), gone = new Promise(r => busy.once('exit', r)); await new Promise(r => setTimeout(r, 700)); const cut = bob.post('remove', {repository: built.id}); await new Promise(r => setTimeout(r, 700)); const before = complaints.length;
+  sql('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE wait_event_type = \'Lock\''); await cut; check('a connection to it breaks in the middle: the visitor hears it, and the service goes on', bob.status === 503 && bob.text.includes('Something went wrong here') && service.exitCode === null && complaints.length > before, bob.status); await gone; check('and nothing has changed', /Built/.test((await bob.get('')).text) && !bob.text.includes('Leaves the store'));
+  await stopDatabase(); await bob.get(''); check('without the database, it says so', bob.status === 503 && bob.text.includes('Something went wrong here') && !/ECONN|5432|postgres/i.test(bob.text), bob.status); await bob.get('/healthz'); check('and that it isn\'t well', bob.status === 503); r = await tool('refresh'); check('the store can be updated all the same', r.ok && published().size === 2, r.out);
+  await startDatabase(); await bob.get(''); check('it comes back with the database, without a restart', bob.status === 200 && bob.text.includes('Built'), bob.status);
 };
 
 try {
@@ -192,8 +235,9 @@ try {
   await startService(); const alice = await accounts(), sent = await sending(alice); await maintaining(alice, sent);
   if (keep) {
     const a = repo('alice/reader', extension({name: 'Quiet Reader', version: '3.0', description: 'Turns long articles into calm pages.'})), c = repo('alice/tabs', extension({name: 'Tab Sorter', description: 'Sorts tabs.'})); await alice.post('add', {link: a.full_name}); await alice.post('add', {link: c.full_name}); await alice.post('add', {link: 'alice/notes'});
-    await askAdmin('/report', {declined: [{repository: c.id, reason: 'It opens an ad after every tenth tab.'}], live: [{repository: a.id, version: '2.4', address: 'quiet-reader'}], notes: []}); console.log(JSON.stringify({port, cookie: alice.cookie, store: env.STORE, root})); await new Promise(() => {});
+    await askAdmin('/report', {declined: [{repository: c.id, reason: 'It opens an ad after every tenth tab.'}], live: [{repository: a.id, version: '2.4', address: 'quiet-reader'}], notes: []}); console.log(JSON.stringify({port, cookie: `__Host-developer=${alice.cookies.get('__Host-developer')}`, store: env.STORE, root})); await new Promise(() => {});
   }
 } catch (error) { check('no errors', false, error.stack); }
-service?.kill(); github.close(); github.closeAllConnections(); await new Promise(r => setTimeout(r, 300)); if (root.includes('qwdev-')) rmSync(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
+service?.kill(); await stopDatabase().catch(() => {}); for (const s of [github, zetalon]) { s.close(); s.closeAllConnections(); } await new Promise(r => setTimeout(r, 300)); if (root.includes('qwdev-')) rmSync(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
+if (failed && complaints) console.log(`The service said:\n${complaints.slice(0, 5000)}`);
 console.log(failed ? `${failed} failed` : 'all passed'); process.exit(failed ? 1 : 0);

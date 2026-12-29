@@ -11,3 +11,5 @@ QuickWebSetup.exe
 quickweb-update.txt
 *.pem
 store/build/
+node_modules/
+bench/postgresql/

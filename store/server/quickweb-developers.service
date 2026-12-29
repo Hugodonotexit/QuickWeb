@@ -1,23 +1,21 @@
 [Unit]
-Description=quickweb.zetalon.com/store/developers/: accounts for developers of extensions, on 127.0.0.1:3210
-After=network-online.target
+Description=quickweb.zetalon.com/store/developers/: where developers send their extensions, on 127.0.0.1:3210
+After=network-online.target postgresql.service
 Wants=network-online.target
 
 [Service]
 User=quickweb-developers
 Group=quickweb-developers
-# Optional: GITHUB_TOKEN, MAX_ACCOUNTS (see README.md).
+# Optional: GITHUB_TOKEN (see README.md).
 EnvironmentFile=-/etc/quickweb-developers.env
-ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning /opt/quickweb-developers/server/server.mjs
+ExecStart=/usr/bin/node /opt/quickweb-developers/server/server.mjs
 Restart=always
 RestartSec=3
 TimeoutStopSec=15
 MemoryMax=1G
 TasksMax=64
 
-# The database, and the door for store.mjs.
-StateDirectory=quickweb-developers
-StateDirectoryMode=0700
+# The door for store.mjs.
 RuntimeDirectory=quickweb-developers
 RuntimeDirectoryMode=0750
 UMask=0077
