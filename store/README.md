@@ -6,7 +6,7 @@ https://quickweb.zetalon.com/store/ shows QuickWeb's extensions. QuickWeb adds o
 
 The store reads extensions from GitHub. You send it a link once.
 
-1. Sign in at https://dev.zetalon.com/ with a Zetalon account. If you have none, you can create one there: it needs a name and a password, no email address.
+1. Sign in at https://dev.zetalon.com/ with a Zetalon account. If you have none, you can create one there.
 2. Put a `quickweb.json` at the top of your repository:
 
    ```json
