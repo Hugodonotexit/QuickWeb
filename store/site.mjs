@@ -1,9 +1,9 @@
-// Writes the pages of the store's website. Called by store.mjs.
+// Makes the pages of the store's website.
 import {createHash} from 'node:crypto';
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
-const WEB = join(import.meta.dirname, 'web'), SITE = 'https://quickweb.zetalon.com';
+const WEB = join(import.meta.dirname, 'web'), SITE = 'https://quickweb.zetalon.com', DEVELOPERS = 'https://dev.zetalon.com/how/quickweb';
 // The first version whose buttons work with this website.
 const NEEDS = 'QuickWeb 0.3';
 export const CATEGORIES = ['Privacy', 'Passwords', 'Video and music', 'Productivity', 'Communication', 'Look and feel', 'Fun', 'Developer tools', 'Other'];
@@ -45,19 +45,20 @@ export function abilitiesOf(manifest) {
   return list;
 }
 
-function iconOf(item) {
-  const sizes = Object.keys(item.manifest.icons ?? {}).map(Number).sort((a, b) => a - b), size = sizes.find(s => s >= 128) ?? sizes.at(-1);
-  const data = size && item.read(item.manifest.icons[size].replace(/^\.?\//, ''));
+// The picture for the website. `read` gives a file of the extension.
+export function iconOf(manifest, read) {
+  const sizes = Object.keys(manifest.icons ?? {}).map(Number).sort((a, b) => a - b), size = sizes.find(s => s >= 128) ?? sizes.at(-1);
+  const data = size && read(manifest.icons[size].replace(/^\.?\//, ''));
   // Only PNG, which can't contain anything that runs.
-  if (!data || data.toString('latin1', 1, 4) !== 'PNG') throw new Error(`${item.name} has no PNG icon.`);
+  if (!data || data.toString('latin1', 1, 4) !== 'PNG') throw new Error('has no PNG icon');
   return data;
 }
 
 // The address of a style or script with a fingerprint of its contents. Cloudflare lets browsers keep these files for a day:
 // a new address for new contents makes sure nobody gets a new page with old styles.
-export const addressOf = (name, data) => `/store/${name}?v=${hash(data)}`;
+const addressOf = (name, data) => `/store/${name}?v=${hash(data)}`;
 
-export function page({title, description, path, body, index = true}, {css, js}) {
+function page({title, description, path, body, index = true}, {css, js}) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -82,7 +83,7 @@ ${js ? `  <script src="${js}" defer data-cfasync="false"></script>\n` : ''}</hea
       <a href="/" class="logo"><img src="/logo.svg" width="34" height="34" alt="">QuickWeb</a>
       <div class="nav__links">
         <a href="/store/"${path === '/store/' ? ' aria-current="page"' : ''}>Extensions</a>
-        <a href="/store/developers/"${path === '/store/developers/' ? ' aria-current="page"' : ''}>Developers</a>
+        <a href="${DEVELOPERS}">Developers</a>
         <a class="nav__download" href="/#download">Download</a>
       </div>
     </div>
@@ -91,7 +92,7 @@ ${body}
   <footer class="footer">
     <div class="wrap">
       <p>The extensions are made by others, under their own licences, and the names and icons are theirs. They come from their makers' public code on GitHub, or are unmodified copies from the Chrome Web Store. QuickWeb isn't made or endorsed by them, Google or the Chromium project.</p>
-      <p>Do you make extensions? <a href="/store/developers/">Publish yours here</a>. Many others are in the <a href="https://chromewebstore.google.com/" target="_blank" rel="noopener">Chrome Web Store</a>, which works in QuickWeb too.</p>
+      <p>Do you make extensions? <a href="${DEVELOPERS}">Publish yours here</a>. Many others are in the <a href="https://chromewebstore.google.com/" target="_blank" rel="noopener">Chrome Web Store</a>, which works in QuickWeb too.</p>
     </div>
   </footer>
 </body>
@@ -139,8 +140,7 @@ ${items.map(item => card(item, 3)).join('\n')}
   };
 }
 
-// The part of its page that changes with every version. server/update.mjs replaces it there.
-export const factsOf = item => `<dl class="facts">
+const factsOf = item => `<dl class="facts">
         <div><dt>Version</dt><dd>${escape(item.version)}</dd></div>
 ${item.date ? `        <div><dt>Updated</dt><dd>${day(item.date)}</dd></div>\n` : ''}        <div><dt>Size</dt><dd>${megabytes(item.size)}</dd></div>
         <div><dt>Comes from</dt><dd>${item.chrome ? 'Chrome Web Store' : `<a href="${escape(item.fromUrl)}" target="_blank" rel="noopener">GitHub, ${escape(item.from)}</a>`}</dd></div>
@@ -191,21 +191,20 @@ ${text.map(part => `    <p>${part}</p>`).join('\n')}
   </main>`,
 });
 
-export function buildSite(out, items) {
-  mkdirSync(join(out, 'icons'), {recursive: true});
-  for (const item of items) {
-    const icon = iconOf(item);
-    writeFileSync(join(out, 'icons', item.icon = `${item.slug}-${hash(icon)}.png`), icon);
-  }
-  const files = {};
+// Gives the files of the website by their names. An item has what catalog.json or its developer says about it, what is known
+// about its package (version, size, …), and from the package itself: date, manifest and iconData.
+export function buildSite(all) {
+  const files = new Map(), addresses = {};
+  const items = all.map(item => ({...item, slug: slugOf(item), icon: `${slugOf(item)}-${hash(item.iconData)}.png`}));
+  for (const {icon, iconData} of items) files.set(`icons/${icon}`, iconData);
   for (const name of ['store.css', 'store.js']) {
     const data = readFileSync(join(WEB, name), 'utf8').replaceAll('\r\n', '\n');
-    files[name.slice(6)] = addressOf(name, data);
-    writeFileSync(join(out, name), data);
+    addresses[name.slice(6)] = addressOf(name, data);
+    files.set(name, Buffer.from(data));
   }
   const names = [...new Set([...CATEGORIES, ...items.map(item => item.category)])];
   const categories = names.map(name => ({name, items: items.filter(item => item.category === name)})).filter(category => category.items.length);
-  const write = (name, content) => writeFileSync(join(out, `${name}.html`), page(content, files));
+  const write = (name, content) => files.set(`${name}.html`, Buffer.from(page(content, addresses)));
   write('index', indexPage(categories, items.length));
   for (const {items: group} of categories) {
     // The three that follow it in its category.
@@ -216,4 +215,5 @@ export function buildSite(out, items) {
     'Are you using it already? Then go back to the <a href="/store/">store</a> in a normal window, open the extension and press the button there.',
   ]));
   write('not-found', notePage('This page isn\'t here', ['The extension may have been taken out of the store. <a href="/store/">See what there is</a>.']));
+  return files;
 }

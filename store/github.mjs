@@ -1,12 +1,11 @@
-// Reads an extension from its repository on GitHub. Used by store.mjs on the maintainer's computer, and by the server,
-// so that developers learn at once what is wrong.
+// Reads an extension from its repository on GitHub, and says what is wrong with it.
 import {BadZip, CHROMIUM, problemOfName, readFiles} from './crx.mjs';
 import {CATEGORIES} from './site.mjs';
 
 // Something that the developer has to change. The message is for them.
-export class Problem extends Error {}
+export class Problem extends Error { status = 422; }
 // GitHub doesn't answer. Nobody's fault, and over after a while.
-export class Trouble extends Error {}
+export class Trouble extends Error { status = 503; }
 
 const MB = 1048576, MAX_DOWNLOAD = 64 * MB, MAX_PACKAGE = 32 * MB, MAX_SIZE = 100 * MB, MAX_FILES = 5000;
 const SETTINGS = 'quickweb.json';

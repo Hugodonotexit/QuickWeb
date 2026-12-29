@@ -1,24 +1,27 @@
 [Unit]
-Description=quickweb.zetalon.com/store/developers/: where developers send their extensions, on 127.0.0.1:3210
+Description=QuickWeb's extension store: reads GitHub, signs, and writes https://quickweb.zetalon.com/store/
 After=network-online.target postgresql.service
 Wants=network-online.target
+Requires=quickweb-store.socket
+After=quickweb-store.socket
 
 [Service]
-User=quickweb-developers
-Group=quickweb-developers
-# Optional: GITHUB_TOKEN (see README.md).
-EnvironmentFile=-/etc/quickweb-developers.env
-ExecStart=/usr/bin/node /opt/quickweb-developers/server/server.mjs
+User=quickweb-store
+Group=quickweb-store
+# ADMINS, and maybe GITHUB_TOKEN (see README.md). Only root can read it.
+EnvironmentFile=/etc/quickweb-store.env
+ExecStart=/usr/bin/node /opt/quickweb-store/server/server.mjs
 Restart=always
 RestartSec=3
 TimeoutStopSec=15
 MemoryMax=1G
 TasksMax=64
 
-# The door for store.mjs.
-RuntimeDirectory=quickweb-developers
-RuntimeDirectoryMode=0750
-UMask=0077
+# The keys and the packages. The website is the only other place where it can write.
+StateDirectory=quickweb-store
+StateDirectoryMode=0700
+ReadWritePaths=/srv/quickweb-store/store
+UMask=0022
 
 # It reads files from strangers, so it gets as little as possible. (JavaScript is compiled while it runs, so no MemoryDenyWriteExecute.)
 NoNewPrivileges=true

@@ -1,6 +1,6 @@
 {
-  "name": "quickweb-developers",
-  "description": "The part of the QuickWeb store for developers of extensions",
+  "name": "quickweb-store",
+  "description": "The service behind the extension store of QuickWeb",
   "private": true,
   "type": "module",
   "engines": {"node": ">=22"},

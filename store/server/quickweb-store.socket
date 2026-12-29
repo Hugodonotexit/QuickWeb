@@ -1,0 +1,12 @@
+[Unit]
+Description=The door of QuickWeb's extension store, for dev.zetalon.com
+
+[Socket]
+ListenStream=/run/quickweb-store.sock
+# Only the dashboard can open it.
+SocketUser=root
+SocketGroup=zetalon-dev
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

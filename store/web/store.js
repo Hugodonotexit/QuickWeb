@@ -7,7 +7,7 @@
 
   const PROBLEMS = {
     offline: "It couldn't be downloaded. Check your connection and try again.",
-    missing: "It isn't in the store any more.",
+    missing: "Your QuickWeb can't find it in the store. Update QuickWeb in Settings > About, and try again.",
     failed: "It couldn't be added. Try again later.",
   };
 

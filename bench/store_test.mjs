@@ -1,7 +1,7 @@
-// Tests the extension store: its website, and what QuickWeb does with it. Usage: node store_test.mjs [outdir] [folder for screenshots] [--signed] [--only=website,install,outsiders,forged,others]
-// First run `node ../store/store.mjs mirror` and `build`: this serves the website from ../store/build on this computer.
+// Tests the extension store: its website, and what QuickWeb does with it. Usage: node store_test.mjs [outdir] [folder for screenshots] [--only=website,install,outsiders,forged,others]
+// First run `node ../store/build.mjs`: this serves the website from ../store/build on this computer.
 // Opens small windows, because the questions before adding and removing are windows of their own; they are answered without the mouse.
-// The profiles are thrown away. --signed also tests other catalogues. For that it signs them with the real key, only in memory.
+// The profiles are thrown away. The list is signed with the key that build.mjs made, which QuickWeb only takes from a store on this computer.
 // Needs openssl, which comes with Git.
 import {exe} from './browser.mjs';
 import {sleep} from './cdp.mjs';
@@ -10,13 +10,14 @@ import {execFile, execFileSync, spawn} from 'node:child_process';
 import {createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, X509Certificate} from 'node:crypto';
 import {createServer} from 'node:https';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {homedir, tmpdir} from 'node:os';
+import {tmpdir} from 'node:os';
 import {extname, join} from 'node:path';
-const [build = 'Baseline', shots] = process.argv.slice(2).filter(a => !a.startsWith('--')), signed = process.argv.includes('--signed'), only = process.argv.find(a => a.startsWith('--only='))?.slice(7).split(',');
+const [build = 'Baseline', shots] = process.argv.slice(2).filter(a => !a.startsWith('--')), only = process.argv.find(a => a.startsWith('--only='))?.slice(7).split(',');
 let failed = 0; const check = (name, ok, info = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); failed += !ok; };
 const until = async (test, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) { const r = await test(); if (r) return r; } return false; };
 const temp = () => mkdtempSync(join(tmpdir(), 'qwstore-')), remove = dir => { try { rmSync(dir, {recursive: true, force: true, maxRetries: 5, retryDelay: 300}); } catch {} };
-const HOST = 'https://quickweb.zetalon.com', SITE = '../store/build', items = JSON.parse(readFileSync('../store/catalog.json', 'utf8')).items, text = readFileSync(`${SITE}/store/catalog.txt`, 'utf8'), catalog = JSON.parse(text.slice(text.indexOf('\n')));
+const HOST = 'https://quickweb.zetalon.com', SITE = '../store/build', items = JSON.parse(readFileSync('../store/catalog.json', 'utf8')).items, text = readFileSync(`${SITE}/store/list.txt`, 'utf8'), catalog = JSON.parse(text.slice(text.indexOf('\n')));
+const listKey = createPrivateKey(readFileSync(`${SITE}/state/keys/list.pem`)), listKeyText = createPublicKey(listKey).export({type: 'spki', format: 'der'}).subarray(-32).toString('base64');
 const vimium = catalog.items.find(i => i.file.startsWith('vimium-')), id = vimium.id;
 
 const cert = temp(), keyFile = join(cert, 'key.pem'), certFile = join(cert, 'cert.pem');
@@ -39,7 +40,7 @@ const serve = async (other = {}) => {
 
 const start = async (site, fn, {dir = temp(), keep = false, flags = []} = {}) => {
   rmSync(join(dir, 'DevToolsActivePort'), {force: true});  // of the time before
-  const proc = spawn(exe(build), [`--user-data-dir=${dir}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--lang=en-US', '--disable-component-update', '--window-size=1100,850', '--window-position=40,40', `--ignore-certificate-errors-spki-list=${spki}`, `--quickweb-store-url=${site.base}/store/`, ...flags, 'about:blank'], {stdio: 'ignore'});
+  const proc = spawn(exe(build), [`--user-data-dir=${dir}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--lang=en-US', '--disable-component-update', '--window-size=1100,850', '--window-position=40,40', `--ignore-certificate-errors-spki-list=${spki}`, `--quickweb-store-url=${site.base}/store/`, `--quickweb-store-key=${listKeyText}`, ...flags, 'about:blank'], {stdio: 'ignore'});
   let ws;
   try {
     const lines = await until(() => { try { const l = readFileSync(join(dir, 'DevToolsActivePort'), 'utf8').trim().split('\n'); return l.length === 2 && l; } catch {} }, 20000);
@@ -115,30 +116,30 @@ const forged = async () => {
   const site = await serve(), other = site.other, refuse = async (p, name) => { const n = site.seen.length; await p.press(); check(name, await until(async () => /couldn't be downloaded|couldn't be added/.test(await p.status())) && await p.label() === ADD && site.seen.length > n, await p.status()); };
   try { await start(site, async ({open}) => {
     const p = await open('/store/vimium'); await until(() => p.state());
-    other['/store/catalog.txt'] = sealed(JSON.stringify({...catalog, version: 9999}), generateKeyPairSync('ed25519').privateKey); await refuse(p, 'a catalogue signed by someone else is refused');
-    other['/store/catalog.txt'] = text.replace('"items"', '"items" '); await refuse(p, 'and so is a changed one');
-    check('nothing was downloaded', !site.seen.some(path => path.endsWith('.crx'))); delete other['/store/catalog.txt'];
+    other['/store/list.txt'] = sealed(JSON.stringify({...catalog, version: 9999}), generateKeyPairSync('ed25519').privateKey); await refuse(p, 'a catalogue signed by someone else is refused');
+    other['/store/list.txt'] = text.replace('"items"', '"items" '); await refuse(p, 'and so is a changed one');
+    check('nothing was downloaded', !site.seen.some(path => path.endsWith('.crx'))); delete other['/store/list.txt'];
     const file = `/store/files/${vimium.file}`; other[file] = readFileSync(`${SITE}/store/files/${catalog.items.find(i => i.file.startsWith('stylus-')).file}`); await refuse(p, 'another package in its place is refused');
     other[file] = Buffer.concat([readFileSync(SITE + file), Buffer.from('x')]); await refuse(p, 'and so is a changed package'); await p.shot('refused.png');
   }); } finally { site.close(); }
 };
 
 const others = async () => {
-  // Two versions of a small extension, packed as store.mjs does it.
+  // Two versions of a small extension, packed as the store does it.
   const {privateKey} = generateKeyPairSync('rsa', {modulusLength: 2048}), sha256 = data => createHash('sha256').update(data).digest('hex');
   const [first, second] = ['1.0', '1.1'].map(version => writeCrx(writeZip(new Map([['manifest.json', Buffer.from(JSON.stringify({manifest_version: 3, name: 'Our own', version, description: 'A test', permissions: ['tabs'], update_url: `${HOST}/store/updates.xml`}))]])), privateKey)), own = first.id, hash = sha256(first.crx);
-  const update = createPrivateKey(readFileSync(join(homedir(), '.quickweb', 'update-signing-key.pem'))), list = (version, chrome) => sealed(JSON.stringify({version, items: [{id: own, file: 'own-1.0.crx', sha256: hash, chrome}]}), update);
-  const other = {'/store/own.html': readFileSync(`${SITE}/store/vimium.html`, 'utf8').replaceAll(id, own), '/store/files/own-1.0.crx': first.crx, '/store/files/own-1.1.crx': second.crx, '/store/catalog.txt': list(catalog.version + 1, true)}, site = await serve(other), profile = temp();
+  const list = (version, chrome) => sealed(JSON.stringify({version, items: [{id: own, file: 'own-1.0.crx', sha256: hash, chrome}]}), listKey);
+  const other = {'/store/own.html': readFileSync(`${SITE}/store/vimium.html`, 'utf8').replaceAll(id, own), '/store/files/own-1.0.crx': first.crx, '/store/files/own-1.1.crx': second.crx, '/store/list.txt': list(catalog.version + 1, true)}, site = await serve(other), profile = temp();
   try {
     await start(site, async ({open, answer}) => {
       const p = await open('/store/own.html'); await until(() => p.state()); await p.press();
       check('a package without Google\'s signature can\'t pass for one from the Chrome Web Store', await until(async () => /couldn't be added/.test(await p.status())), await p.status());
-      site.other['/store/catalog.txt'] = list(catalog.version + 2, false); await p.press(); const said = await answer('^Add extension$');
+      site.other['/store/list.txt'] = list(catalog.version + 2, false); await p.press(); const said = await answer('^Add extension$');
       check('an extension of our own can be added', await until(async () => await p.label() === REMOVE), said.replace(/\s+/g, ' ').slice(0, 200));
       await p.go('/store/vimium'); await p.press(); check('one that was taken out can\'t', await until(async () => /isn't in the store/.test(await p.status())), await p.status());
     }, {dir: profile, keep: true});
-    delete site.other['/store/catalog.txt'];
-    // What store.mjs writes for the updates. The browser looks there every few hours, or when it is told to.
+    delete site.other['/store/list.txt'];
+    // What the store writes for the updates. The browser looks there every few hours, or when it is told to.
     const updates = (version, sum) => site.other['/store/updates.xml'] = `<?xml version="1.0" encoding="UTF-8"?>\n<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">\n  <app appid="${own}">\n    <updatecheck codebase="${HOST}/store/files/own-${version}.crx" version="${version}" hash_sha256="${sum}"/>\n  </app>\n</gupdate>\n`;
     await start(site, async ({open}) => {
       const p = await open('/store/vimium'); await until(() => p.state()); await p.press(); check('an older catalogue is refused, also after a restart', await until(async () => /couldn't be downloaded/.test(await p.status())), await p.status());
@@ -152,5 +153,5 @@ const others = async () => {
 };
 
 const tests = {website, install, outsiders, forged, others};
-for (const group of only ? [only.map(name => tests[name])] : [[website, install], [outsiders, forged], signed ? [others] : []]) for (const r of await Promise.allSettled(group.map(f => { const began = Date.now(); return f().finally(() => console.log(`      ${f.name}: ${Math.round((Date.now() - began) / 1000)} s`)); }))) if (r.reason) check('no errors', false, r.reason.stack);
+for (const group of only ? [only.map(name => tests[name])] : [[website, install], [outsiders, forged], [others]]) for (const r of await Promise.allSettled(group.map(f => { const began = Date.now(); return f().finally(() => console.log(`      ${f.name}: ${Math.round((Date.now() - began) / 1000)} s`)); }))) if (r.reason) check('no errors', false, r.reason.stack);
 remove(cert); console.log(failed ? `${failed} failed` : 'all passed'); process.exit(failed ? 1 : 0);
