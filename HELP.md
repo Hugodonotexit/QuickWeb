@@ -5,7 +5,14 @@ Short answers about the parts of QuickWeb that have a "Learn more" link. Is your
 ## Settings and data
 
 ### Sync
-Settings > Your QuickWeb creates a sync code. Enter the same code on your other computers to share bookmarks, passwords, settings, extensions and open tabs. Everything except the list of your computers is encrypted before it is sent. Keep the code safe: whoever has it can read the data, and nobody can recover a lost one. The server is [quickweb.zetalon.com](https://quickweb.zetalon.com).
+Sync shares bookmarks, passwords, settings, extensions and open tabs between your computers. Turn it on in Settings > Your QuickWeb, in one of two ways:
+
+- **With a Zetalon account:** select "Sign in" on each computer and use the same account. This is the easy way, but the sync server keeps the key to your data. Whoever gets into your account, or runs the server, can read the data, passwords included.
+- **With a sync code:** select "New sync code", and enter that code on your other computers. Only you have the key. Whoever has the code can read the data, and nobody can recover a lost one.
+
+If you already use a code, "Save in account" stores it in your Zetalon account, so that you can sign in on the next computer. The server then has the key too.
+
+Either way, everything except the list of your computers is encrypted before it is sent. "Turn off" keeps the data on that computer, and signs you out of Zetalon there. A new Zetalon password doesn't change the key: a computer that already syncs goes on until you turn sync off on it. The server is [quickweb.zetalon.com](https://quickweb.zetalon.com).
 
 ### Profiles
 A profile keeps its own bookmarks, passwords, history and settings. Select the picture at the end of the toolbar to add one or to switch.
