@@ -36,10 +36,19 @@ const acc=(name,sec='MZXW6')=>({issuer:'I',name,secret:sec,algorithm:'SHA1',digi
 await t('lists',()=>{let {entries:e,added}=a.addAccounts([],[acc('a'),acc('a'),acc('b')],5);assert.equal(added,2);assert.equal(a.addAccounts(e,[acc('A')],6).added,0);
  const gone=e.map((x,i)=>i?x:{id:x.id,modified:9,deleted:true});assert.deepEqual(a.mergeEntries(e,gone),gone);assert.ok(a.sameEntries(a.mergeEntries(gone,e),gone));
  // Random edits on three PCs: any order of merging ends the same, and settles.
- for(let r=0;r<500;r++){const pick=k=>Math.floor(Math.random()*k);const mk=()=>Array.from({length:6},()=>pick(4)?{...acc('n'+pick(3)),id:'i'+pick(6),modified:pick(4)}:{id:'i'+pick(6),modified:pick(4),deleted:true});
+ for(let r=0;r<500;r++){const pick=k=>Math.floor(Math.random()*k);const mk=()=>Array.from({length:6},()=>pick(4)?{...acc('n'+pick(3)),id:'i'+pick(6),modified:pick(4),place:pick(3),placed:pick(3)}:{id:'i'+pick(6),modified:pick(4),deleted:true});
   const u=l=>[...new Map(l.map(x=>[x.id,x])).values()];const [p,q]=[u(mk()),u(mk())];const pq=a.mergeEntries(p,q),qp=a.mergeEntries(q,p);assert.ok(a.sameEntries(pq,qp));assert.ok(a.sameEntries(a.mergeEntries(pq,q),pq));assert.ok(a.sameEntries(a.mergeEntries(pq,p),pq))}
  assert.deepEqual(a.parseEntries(JSON.parse(JSON.stringify(gone))),gone);assert.throws(()=>a.parseEntries({}));assert.equal(a.parseEntries([null,{id:'x'},{id:3,secret:'MZXW6'}]).length,0);
  assert.ok(a.matchesSearch(acc('Bob'),'i bo'));assert.ok(a.matchesSearch(acc('Bob'),''));assert.ok(!a.matchesSearch(acc('Bob'),'x'))});
+const named=(...l)=>l.map((name,i)=>({...acc(name),id:'i'+i,modified:5,place:0,placed:0})),order=e=>a.sortAccounts(e.filter(a.isAccount)).map(x=>x.name).join('');
+await t('order',()=>{const e=named('c','a','b');assert.equal(order(e),'abc');assert.deepEqual(a.arrange(e,['i1','i2','i0'],9),e);const m=a.arrange(e,['i0','i1','i2'],9);assert.equal(order(m),'cab');assert.ok(m.every(x=>x.modified===5&&x.placed===9));assert.ok(!a.sameEntries(e,m));
+ assert.deepEqual(a.parseEntries(JSON.parse(JSON.stringify(m))),m);assert.equal(a.parseEntries([{...m[0],placed:0}])[0].place,0);assert.equal(a.parseEntries([{...m[0],place:-1,placed:'x'}])[0].placed,0);
+ // Only what moved changes, a new one goes last, and one that isn't known or not mentioned does no harm.
+ const n=a.arrange(m,['i1','i0','i2'],1);assert.equal(order(n),'acb');assert.equal(n[2],m[2]);assert.ok(n[0].placed===10);const w=a.addAccounts(n,[acc('0')],7).entries;assert.equal(order(w),'acb0');assert.equal(order(a.arrange(w,['i2','gone'],20)),'bac0');
+ // An older QuickWeb forgets the order, and mustn't win with that. An edit on one PC and a move on another both stay.
+ const old=n.map(x=>({...x,place:0,placed:0}));for(const z of [a.mergeEntries(old,n),a.mergeEntries(n,old)])assert.ok(a.sameEntries(z,n));
+ const edited=e.map(x=>x.id==='i0'?{...x,name:'z',modified:6}:x);for(const z of [a.mergeEntries(edited,m),a.mergeEntries(m,edited)])assert.equal(order(z),'zab');
+ const gone=m.map(x=>x.id==='i1'?{id:x.id,modified:6,deleted:true}:x);assert.equal(order(a.arrange(gone,['i2','i1','i0'],30)),'bc')});
 await t('vault',async()=>{const k=await v.createKey('pä55');const s=await v.seal([1,'ü'],k);assert.ok(v.isSealed(JSON.parse(JSON.stringify(s))));assert.deepEqual((await v.openWithPassword(s,'pa\u030855'.replace('a\u0308','a\u0308'))).value,[1,'ü']);
  await assert.rejects(v.openWithPassword(s,'no'),v.WrongPasswordError);await assert.rejects(v.openWithKey({...s,data:s.data.replace(/^./,c=>c==='A'?'B':'A')},k),v.WrongPasswordError);
  const kk=pbkdf2Sync('pä55'.normalize('NFKC'),Buffer.from(s.salt,'base64'),600000,32,'sha256');const d=Buffer.from(s.data,'base64');const c=createDecipheriv('aes-256-gcm',kk,Buffer.from(s.iv,'base64'));c.setAuthTag(d.subarray(-16));assert.equal(c.update(d.subarray(0,-16),null,'utf8')+c.final('utf8'),'[1,"ü"]');
@@ -64,6 +73,8 @@ await t('sync, join, delete, change password',async()=>{const c=cloud(),p=new PC
  await b.change(e=>e.map(x=>x.name==='x'?{id:x.id,modified:x.modified+1,deleted:true}:x));await settle();assert.equal(names(a),'y');
  await a.setPassword('two');await settle();assert(b.needsSyncPassword);await b.add([make('z')]);await settle();assert.equal(names(a),'y');await b.joinSync('two');await settle();assert.equal(names(a),'y,z');assert.equal(names(b),'y,z');
  await a.setPassword(null);assert(!p.on);assert(c.text);assert(p.writes<12&&q.writes<12);assert(!p.err&&!q.err)});
+await t('the order syncs, and is in the backup',async()=>{const c=cloud(),p=new PC(c),q=new PC(c),m=p.page(),n=q.page(),shown=x=>a.sortAccounts(x.accounts).map(y=>y.name).join('');await m.refresh();await n.refresh();await m.add([make('x'),make('y'),make('z')]);await m.setPassword('one');await m.setSync(true);await settle();await n.joinSync('one');
+ const ids=Object.fromEntries(m.accounts.map(x=>[x.name,x.id]));await m.change(e=>a.arrange(e,[ids.z,ids.x,ids.y],Date.now()));await settle();assert.equal(shown(m),'zxy');assert.equal(shown(n),'zxy');const copy=await n.makeBackup();const r=new PC(cloud()).page();await r.refresh();await r.add(await r.readBackup(copy,'one'));assert.equal(shown(r),'zxy');assert(p.writes<12&&q.writes<12)});
 await t('not ready: nothing is sent',async()=>{const c=cloud(),p=new PC(c),a=p.page();p.ready=false;await a.refresh();await a.setPassword('k');await a.setSync(true);await a.add([make('x')]);assert.equal(c.text,'');p.ready=true;await a.refresh();assert(c.text)});
 await t('reset, unreadable, backup',async()=>{const c=cloud(),p=new PC(c),a=p.page();await a.refresh();await a.add([make('x')]);const plain=await a.makeBackup();await a.setPassword('k');const sealed=await a.makeBackup();assert(!sealed.includes('JBSW'));await a.setSync(true);await a.lock();
  await a.reset();assert.equal(a.status,'open');assert.equal(names(a),'');assert(c.text);assert(!p.on);

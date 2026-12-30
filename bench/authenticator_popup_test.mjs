@@ -29,36 +29,47 @@ const start = async (flags, fn) => {
 };
 const button = text => `[...document.querySelectorAll('button')].find(b => b.textContent === '${text}')`;
 
-const main = () => start([], async t => {
+const main = () => start(['--use-fake-device-for-media-stream'], async t => {
   const {d} = t;
   check('the puzzle button is there without extensions', (await d.list()).some(l => l.startsWith('Button|Extensions')), await d.list());
   check('its menu opens the popup', await t.open(), await d.list());
   let p = await t.attach(POPUP); await until(() => p(`return !!document.querySelector('.middle h2')`));
   check('the menu is gone', !(await d.list()).some(l => l.includes('Manage extensions')));
   check('an empty one offers to add an account', await p(`return !!${button('Add account')}`), await p('return document.body.innerText'));
-  await p(`${button('Add account')}.click()`); const page = await t.attach(TAB); check('in a tab', !!page); check('which closes the popup', await until(async () => !await t.shown()));
-  await until(() => page(`return !!document.querySelector('.middle h2')`));
+  await p(`${button('Add account')}.click(); ${button('Or type it in')}.click()`); check('right there', await until(() => p(`return !!document.querySelector('dialog[open] input[required]')`)));
+  await d.run('key', '^Authenticator$', 27); check('where Esc only closes the dialog', await until(() => p(`return !document.querySelector('dialog')`)) && await t.shown());
+  await p(`${button('Add account')}.click(); ${button('Or type it in')}.click(); const i = document.querySelectorAll('dialog[open] input'); i[0].value = 'Typed'; i[2].value = 'gezd gnbv gy3t qojq'; document.querySelector('dialog[open] form').requestSubmit()`); check('a key that is typed in', await until(() => p(`return document.querySelector('.issuer')?.textContent === 'Typed' && !document.querySelector('dialog')`)), await p('return document.body.innerText'));
+  // The camera is a pretend one.
+  await p(`${button('Add key')}.click(); ${button('Use camera')}.click()`); check('the camera works there', await until(() => p(`return document.querySelector('video')?.videoWidth > 0`)), await p('return document.body.innerText')); await p(`${button('Close')}.click()`);
+  await until(() => p(`return !document.querySelector('dialog')`)); await p(`${button('Add key')}.click()`); await t.click(p, 'dialog[open] .main'); check('a dialog to choose a picture opens', await until(async () => (await d.run('dialogs')).length > 0, 10000), await d.run('windows'));
+  await sleep(500); check('and leaves the popup open', await t.shown()); await d.run('closedialogs'); check('also when it is gone', await until(async () => !(await d.run('dialogs')).length) && (await sleep(500), await t.shown()), await d.run('windows'));
+  await p(`${button('Open in a tab')}.click()`); const page = await t.attach(TAB); check('"Open in a tab"', !!page); check('which closes the popup', await until(async () => !await t.shown()));
+  await until(() => page(`return document.querySelectorAll('.card').length === 1`)); await page(`${button('Remove')}.click(); document.querySelector('dialog form').requestSubmit()`); await until(() => page(`return !!document.querySelector('.middle h2')`));
   const add = s => page(`const d = new DataTransfer(); d.setData('text/plain', '${s}'); document.dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true}))`);
   await add('otpauth://totp/GitHub:me@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub'); await until(() => page(`return document.querySelectorAll('.card').length === 1`)); await add('otpauth://totp/Steam:you@example.com?secret=GEZDGNBVGY3TQOJQ&issuer=Shop'); await until(() => page(`return document.querySelectorAll('.card').length === 2`));
 
   // Right after the new tab, the button does nothing here.
   await sleep(1000); check('it opens beside the tab', await t.open()); p = await t.attach(POPUP); check('the popup shows the accounts', await until(() => p(`return document.querySelectorAll('.card').length === 2`)));
-  check('and only what is needed for codes', await p(`return [...document.querySelectorAll('button')].filter(b => b.checkVisibility()).map(b => b.className === 'code' || /^[0-9 ]+$/.test(b.textContent) ? 'code' : b.textContent).join()`) === 'Open in a tab,code,code', await p(`return [...document.querySelectorAll('button')].filter(b => b.checkVisibility()).map(b => b.textContent).join()`));
+  check('and only what is needed for codes', await p(`return [...document.querySelectorAll('button')].filter(b => b.checkVisibility()).map(b => b.className === 'code' || /^[0-9 ]+$/.test(b.textContent) ? 'code' : b.textContent).join()`) === 'Add key,Open in a tab,,code,,code', await p(`return [...document.querySelectorAll('button')].filter(b => b.checkVisibility()).map(b => b.textContent).join()`));
   await d.run('copytext', 'before'); const code = await p(`return document.querySelector('.code').textContent.replace(/ /g, '')`); await t.click(p, '.code'); check('a click copies the code', await until(async () => (await d.run('pasted'))[0] === code), [code, await d.run('pasted')]);
   check('and leaves the popup open', await t.shown(), [await d.run('windows'), await d.list()]);
   await p(`const s = document.querySelector('[type=search]'); s.value = 'shop'; s.dispatchEvent(new Event('input'))`); check('the search', await p(`return document.querySelectorAll('.card').length`) === 1);
   const width = await p('return [innerWidth, document.documentElement.scrollWidth, document.documentElement.scrollHeight]'); check('nothing sticks out to the side', width[1] <= width[0], width);
+  await d.run('key', '^Authenticator$', 27); check('Esc first clears the search', await until(() => p(`return document.querySelectorAll('.card').length === 2`)) && await t.shown());
   await d.run('key', '^Authenticator$', 27);
   check('Esc closes it', await until(async () => !await t.shown(), 2000));
-  const kept = p.id; await t.open(); check('it opens again as it was, with the search empty', (await t.targets(POPUP)).map(x => x.targetId) + '' === kept && await until(() => p(`return document.querySelectorAll('.card').length + document.querySelector('[type=search]').value === '2'`), 1000), await t.targets(POPUP));
+  check('and ends its page', await until(async () => !(await t.targets(POPUP)).length, 3000), await t.targets(POPUP)); await t.open(); p = await t.attach(POPUP); check('it opens again with everything', await until(() => p(`return document.querySelectorAll('.card').length + document.querySelector('[type=search]').value === '2'`)));
+  await p(`document.querySelectorAll('.move')[1].focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true, cancelable: true}))`); check('the order can be changed, and the tab follows', await until(() => page(`return [...document.querySelectorAll('.issuer')].map(e => e.textContent).join() === 'Shop,GitHub'`)), await page(`return [...document.querySelectorAll('.issuer')].map(e => e.textContent).join()`));
   await p(`${button('Open in a tab')}.click()`); check('"Open in a tab" goes to the tab that is open', await until(async () => !await t.shown()) && (await t.targets(TAB)).length === 1, await t.targets(TAB));
 
   // With a password.
   await page(`${button('Settings')}.click(); ${button('Set password')}.click(); const top = [...document.querySelectorAll('dialog[open]')].at(-1); top.querySelectorAll('input').forEach(i => i.value = 'correct horse'); top.querySelector('form').requestSubmit()`);
-  check('setting a password locks it', await until(() => p(`return !!${button('Unlock')} && !document.querySelector('.card')`), 10000)); await t.open();
+  await until(() => page(`return !document.querySelector('dialog form input[type=password]')`), 10000); await sleep(1000); await t.open(); p = await t.attach(POPUP); await until(() => p(`return !!${button('Unlock')}`));
   check('it asks for the password, and nothing else', await p(`return [...document.querySelectorAll('button')].filter(b => b.checkVisibility()).map(b => b.textContent).join()`) === 'Unlock', await p('return document.body.innerText'));
   await p(`document.querySelector('input[type=password]').value = 'correct horse'; document.querySelector('main form').requestSubmit()`); check('and opens with it', await until(() => p(`return document.querySelectorAll('.card').length === 2`)));
-  await p(`${button('Lock now')}.click()`); check('Lock now', await until(() => p(`return !!${button('Unlock')} && !document.querySelector('.card')`)));
+  check('in the order from before', await p(`return [...document.querySelectorAll('.issuer')].map(e => e.textContent).join()`) === 'Shop,GitHub');
+  check('without Lock now', await p(`return !${button('Lock now')}`)); await d.run('key', '^Authenticator$', 27); await until(async () => !await t.shown() && !(await t.targets(POPUP)).length);
+  await sleep(1000); await t.open(); p = await t.attach(POPUP); check('closing it locks it', await until(() => p(`return !!${button('Unlock')} && !document.querySelector('.card')`)));
 
   // The main menu. The popup is still open, and closing the browser with it must not crash.
   await t.send('Target.createTarget', {url: 'about:blank'});

@@ -1,0 +1,1110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 18:35:52 +1030
+Subject: [PATCH] Lock the authenticator popup when it closes, add keys in it,
+ and let users order accounts
+
+The popup's page now ends when the popup closes. The order is merged apart from other changes to an account, so that moving one on a PC doesn't undo an edit on another.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../quickweb_authenticator/account.ts         |  79 +++++++-
+ .../resources/quickweb_authenticator/app.css  |  36 +++-
+ .../resources/quickweb_authenticator/app.ts   | 172 +++++++++++++++---
+ .../resources/quickweb_authenticator/i18n.ts  |  45 +++++
+ .../ui/views/quickweb_authenticator/BUILD.gn  |   5 +
+ .../authenticator_popup.cc                    | 124 +++++++++----
+ 6 files changed, 395 insertions(+), 66 deletions(-)
+
+diff --git a/chrome/browser/resources/quickweb_authenticator/account.ts b/chrome/browser/resources/quickweb_authenticator/account.ts
+index cd569c01db..d57ea6d388 100644
+--- a/chrome/browser/resources/quickweb_authenticator/account.ts
++++ b/chrome/browser/resources/quickweb_authenticator/account.ts
+@@ -19,6 +19,11 @@ export interface Account {
+   period: number;
+   counter: number;
+   modified: number;
++  // Where the user moved it in the list, and when: both 0 if they never did.
++  // Kept apart from `modified`, so that moving an account on one computer
++  // doesn't undo a change to it on another.
++  place: number;
++  placed: number;
+ }
+ 
+ // What is left of an account that was removed, so that another computer
+@@ -31,7 +36,8 @@ export interface Removed {
+ 
+ export type Entry = Account|Removed;
+ 
+-export type NewAccount = Omit<Account, 'id'|'modified'>;
++export type NewAccount =
++    Omit<Account, 'id'|'modified'|'place'|'placed'>;
+ 
+ const MAX_TEXT = 256;
+ const MAX_SECRET = 1024;
+@@ -343,7 +349,14 @@ export function addAccounts(
+       continue;
+     }
+     known.add(key);
+-    result.push({...account, id: crypto.randomUUID(), modified: now});
++    // One from a backup brings its place.
++    result.push({
++      place: 0,
++      placed: 0,
++      ...account,
++      id: crypto.randomUUID(),
++      modified: now,
++    });
+     count++;
+   }
+   return {entries: result, added: count};
+@@ -361,9 +374,7 @@ export function mergeEntries(
+   const byId = new Map<string, Entry>();
+   for (const entry of [...ours, ...theirs]) {
+     const other = byId.get(entry.id);
+-    if (!other || wins(entry, other)) {
+-      byId.set(entry.id, entry);
+-    }
++    byId.set(entry.id, other ? mergeEntry(entry, other) : entry);
+   }
+   // The same account added on two computers has two ids: keep the lowest.
+   const keep = new Map<string, Account>();
+@@ -383,6 +394,17 @@ export function mergeEntries(
+   });
+ }
+ 
++function mergeEntry(entry: Entry, other: Entry): Entry {
++  const winner = wins(entry, other) ? entry : other;
++  if (!isAccount(entry) || !isAccount(other)) {
++    return winner;
++  }
++  const {place, placed} =
++      (entry.placed - other.placed || entry.place - other.place) > 0 ? entry :
++                                                                       other;
++  return {...winner, place, placed};
++}
++
+ function wins(entry: Entry, other: Entry): boolean {
+   if (entry.modified !== other.modified) {
+     return entry.modified > other.modified;
+@@ -390,10 +412,10 @@ function wins(entry: Entry, other: Entry): boolean {
+   if (isAccount(entry) !== isAccount(other)) {
+     return !isAccount(entry);
+   }
+-  return entryKey(entry) > entryKey(other);
++  return contentKey(entry) > contentKey(other);
+ }
+ 
+-function entryKey(entry: Entry): string {
++function contentKey(entry: Entry): string {
+   return isAccount(entry) ?
+       JSON.stringify([
+         entry.id, entry.modified, entry.issuer, entry.name, entry.secret,
+@@ -402,6 +424,11 @@ function entryKey(entry: Entry): string {
+       JSON.stringify([entry.id, entry.modified]);
+ }
+ 
++function entryKey(entry: Entry): string {
++  return contentKey(entry) +
++      (isAccount(entry) ? `${entry.place} ${entry.placed}` : '');
++}
++
+ // Whether two copies hold the same, whatever their order.
+ export function sameEntries(
+     left: readonly Entry[], right: readonly Entry[]): boolean {
+@@ -429,12 +456,48 @@ export function parseEntries(value: unknown): Entry[] {
+     }
+     const account = cleanAccount(item);
+     if (account) {
+-      result.set(id, {...account, id, modified});
++      const placed =
++          wholeNumber(item['placed'], 0, Number.MAX_SAFE_INTEGER, 0);
++      const place = placed ?
++          wholeNumber(item['place'], 0, Number.MAX_SAFE_INTEGER, 0) :
++          0;
++      result.set(id, {...account, id, modified, place, placed});
+     }
+   }
+   return [...result.values()];
+ }
+ 
++// The order to show them in: as the user arranged them, then the others by name.
++export function sortAccounts(accounts: readonly Account[]): Account[] {
++  const order = new Intl.Collator();
++  return [...accounts].sort(
++      (a, b) => Number(!a.placed) - Number(!b.placed) || a.place - b.place ||
++          order.compare(a.issuer || a.name, b.issuer || b.name) ||
++          order.compare(a.name, b.name) || (a.id < b.id ? -1 : 1));
++}
++
++// Puts the accounts in the order of `ids`. Any that aren't in there, because
++// they were added meanwhile, go to the end.
++export function arrange(
++    entries: readonly Entry[], ids: readonly string[], now: number): Entry[] {
++  const sorted = sortAccounts(entries.filter(isAccount)).map(({id}) => id);
++  const known = new Set(sorted);
++  const wanted = new Set([...ids.filter(id => known.has(id)), ...sorted]);
++  if ([...wanted].join() === sorted.join()) {
++    return [...entries];
++  }
++  const places = new Map([...wanted].map((id, i) => [id, i + 1]));
++  return entries.map(entry => {
++    if (!isAccount(entry)) {
++      return entry;
++    }
++    const place = places.get(entry.id)!;
++    return entry.placed && entry.place === place ?
++        entry :
++        {...entry, place, placed: nextTime(entry.placed, now)};
++  });
++}
++
+ export function matchesSearch(account: Account, search: string): boolean {
+   const text = `${account.issuer} ${account.name}`.toLocaleLowerCase();
+   return search.toLocaleLowerCase()
+diff --git a/chrome/browser/resources/quickweb_authenticator/app.css b/chrome/browser/resources/quickweb_authenticator/app.css
+index 249d3687d5..10ea4121f3 100644
+--- a/chrome/browser/resources/quickweb_authenticator/app.css
++++ b/chrome/browser/resources/quickweb_authenticator/app.css
+@@ -198,6 +198,31 @@ main {
+   padding: 2px 8px;
+ }
+ 
++.who .move {
++  background: radial-gradient(circle, var(--faint) 1.5px, transparent 2px)
++      center / 6px 6px content-box;
++  cursor: grab;
++  flex: none;
++  padding: 5px 8px;
++  touch-action: none;
++  width: 28px;
++}
++
++.fixed .move {
++  display: none;
++}
++
++.dragged {
++  border-color: var(--accent);
++  box-shadow: 0 4px 16px rgba(5, 10, 25, 0.3);
++  opacity: 0.85;
++}
++
++.cards:has(.dragged),
++.cards:has(.dragged) button {
++  cursor: grabbing;
++}
++
+ .row {
+   align-items: center;
+   display: flex;
+@@ -351,7 +376,16 @@ body.dropping main {
+ }
+ 
+ .popup header input {
+-  flex-basis: 120px;
++  flex-basis: 100%;
++}
++
++.popup header button {
++  flex: 1;
++}
++
++.popup dialog {
++  max-height: calc(100vh - 24px);
++  padding: 16px;
+ }
+ 
+ .popup main {
+diff --git a/chrome/browser/resources/quickweb_authenticator/app.ts b/chrome/browser/resources/quickweb_authenticator/app.ts
+index d59d0ee734..f17fe9ba2c 100644
+--- a/chrome/browser/resources/quickweb_authenticator/app.ts
++++ b/chrome/browser/resources/quickweb_authenticator/app.ts
+@@ -9,7 +9,7 @@
+ import {addWebUiListener, sendWithPromise} from 'chrome://resources/js/cr.js';
+ 
+ import type {Account, NewAccount} from './account.js';
+-import {cleanSecret, matchesSearch, nextTime, parseMigration, parseOtpauth} from './account.js';
++import {arrange, cleanSecret, matchesSearch, nextTime, parseMigration, parseOtpauth, sortAccounts} from './account.js';
+ import type {TextId} from './i18n.js';
+ import {pickLanguage, setLanguage, text} from './i18n.js';
+ import type {Place} from './model.js';
+@@ -22,8 +22,9 @@ import {WrongPasswordError} from './vault.js';
+ 
+ const SOURCE_URL = 'https://github.com/Hugodonotexit/QuickWeb';
+ const SYNC_SETTINGS_URL = 'chrome://settings/people';
+-// The small panel that the menu of extensions opens. It shows the codes, and
+-// leaves everything else to the page in a tab.
++// The small panel that the menu of extensions opens. It shows the codes and adds
++// accounts, and leaves everything else to the page in a tab. Closing it ends the
++// page, so it always starts locked.
+ const IS_POPUP = location.hash === '#popup';
+ const MIN_PASSWORD = 8;
+ // Larger pictures are made smaller before looking for codes.
+@@ -32,6 +33,9 @@ const MAX_PICTURE_SIDE = 3000;
+ const MAX_FILE = 4 * 1024 * 1024;
+ // The accounts are locked after this time without a click or a key.
+ const LOCK_AFTER = 5 * 60 * 1000;
++// While a card is dragged this close to the edge, the page scrolls.
++const SCROLL_EDGE = 40;
++const SCROLL_STEP = 8;
+ const PLACES: Array<[Place, string]> = [
+   ['onedrive', 'OneDrive'],
+   ['dropbox', 'Dropbox'],
+@@ -280,7 +284,8 @@ function chooseFile(accept: string, multiple: boolean) {
+ 
+ // Takes the picture of a web page that waits in the browser, if there is one.
+ async function takePicture(): Promise<void> {
+-  // It stays there until the accounts are unlocked.
++  // It stays there until the accounts are unlocked, in the tab that opens for
++  // it.
+   if (IS_POPUP || model.status !== 'open') {
+     return;
+   }
+@@ -530,7 +535,10 @@ function openAdd() {
+     title: text('add'),
+     body: [
+       h('h3', {}, text('scan')),
+-      h('p', {className: 'hint'}, text('scanHint', {menu: model.state.menu})),
++      h('p', {className: 'hint'},
++        text(
++            IS_POPUP ? 'scanHintPopup' : 'scanHint',
++            {menu: model.state.menu})),
+       h('div', {className: 'buttons'},
+         button(
+             'choosePicture',
+@@ -850,33 +858,129 @@ function renderClosed() {
+ 
+ function renderCards() {
+   const accounts = model.accounts;
+-  const order = new Intl.Collator();
+-  const wanted =
+-      accounts.filter(account => matchesSearch(account, search.value))
+-          .sort(
+-              (a, b) => order.compare(a.issuer || a.name, b.issuer || b.name) ||
+-                  order.compare(a.name, b.name) || (a.id < b.id ? -1 : 1));
++  const wanted = sortAccounts(
++      accounts.filter(account => matchesSearch(account, search.value)));
+   const key = JSON.stringify([model.status, accounts.length, wanted]);
+   if (key === shownCards) {
+     return;
+   }
+   shownCards = key;
+-  const old = new Map(cards.map(card => [JSON.stringify(card.account), card]));
+-  cards =
+-      wanted.map(account => old.get(JSON.stringify(account)) ??
+-                     makeCard(account));
++  const old = new Map(cards.map(card => [cardKey(card.account), card]));
++  cards = wanted.map(account => old.get(cardKey(account)) ?? makeCard(account));
++  const focused = document.activeElement;
+   cardList.replaceChildren(...cards.map(card => card.element));
++  if (focused instanceof HTMLElement && cardList.contains(focused)) {
++    focused.focus({preventScroll: true});
++  }
++  // There's no telling where a card goes among those that aren't shown.
++  cardList.classList.toggle(
++      'fixed', cards.length < 2 || cards.length < accounts.length);
+   message.hidden = wanted.length > 0;
+   if (accounts.length) {
+     message.replaceChildren(h('p', {}, text('noMatch')));
+   } else {
+     message.replaceChildren(
+         h('h2', {}, text('empty')), h('p', {}, text('emptyHint')),
+-        button('add', IS_POPUP ? openTab : openAdd, 'main'));
++        button('add', openAdd, 'main'));
+   }
+   tick();
+ }
+ 
++// A card that only moves stays the same.
++function cardKey(account: Account): string {
++  return JSON.stringify({...account, place: 0, placed: 0});
++}
++
++function saveOrder() {
++  const ids = [...cardList.children].map(
++      element => cards.find(card => card.element === element)!.account.id);
++  // Show what is saved, even if that fails.
++  shownCards = '';
++  run(() => model.change(entries => arrange(entries, ids, Date.now())));
++}
++
++function moveByKey(event: KeyboardEvent, element: HTMLElement) {
++  const back = event.key === 'ArrowUp' || event.key === 'ArrowLeft';
++  if (!back && event.key !== 'ArrowDown' && event.key !== 'ArrowRight') {
++    return;
++  }
++  event.preventDefault();
++  if (back) {
++    element.previousElementSibling?.before(element);
++  } else {
++    element.nextElementSibling?.after(element);
++  }
++  // Moving it takes the focus away.
++  (event.currentTarget as HTMLElement).focus();
++  saveOrder();
++}
++
++function drag(event: PointerEvent, element: HTMLElement) {
++  if (event.button !== 0) {
++    return;
++  }
++  let {clientX: x, clientY: y} = event;
++  let frame = 0;
++  const listening = new AbortController();
++  const stop = (save: boolean) => {
++    listening.abort();
++    cancelAnimationFrame(frame);
++    element.classList.remove('dragged');
++    // Locking takes the cards away.
++    if (save && element.isConnected) {
++      saveOrder();
++    } else {
++      shownCards = '';
++      renderCards();
++    }
++  };
++  const follow = () => {
++    if (!element.isConnected) {
++      stop(false);
++      return;
++    }
++    frame = requestAnimationFrame(follow);
++    if (y < header.offsetHeight + SCROLL_EDGE) {
++      window.scrollBy(0, -SCROLL_STEP);
++    } else if (y > window.innerHeight - SCROLL_EDGE) {
++      window.scrollBy(0, SCROLL_STEP);
++    }
++    // Above the first card means the first place, and below the last the last.
++    const list = cardList.getBoundingClientRect();
++    const top = Math.max(list.top, header.offsetHeight) + 1;
++    const bottom = Math.min(list.bottom, window.innerHeight) - 1;
++    const at = Math.max(top, Math.min(y, bottom));
++    const under = cards.find(card => {
++      const box = card.element.getBoundingClientRect();
++      return x >= box.left && x <= box.right && at >= box.top &&
++          at <= box.bottom;
++    });
++    if (!under || under.element === element) {
++      return;
++    }
++    if (element.compareDocumentPosition(under.element) &
++        Node.DOCUMENT_POSITION_FOLLOWING) {
++      under.element.after(element);
++    } else {
++      under.element.before(element);
++    }
++  };
++  const {signal} = listening;
++  cardList.addEventListener('pointermove', move => {
++    x = move.clientX;
++    y = move.clientY;
++    // Not before, because a press alone mustn't scroll.
++    if (!frame) {
++      follow();
++    }
++  }, {signal});
++  cardList.addEventListener('pointerup', () => stop(true), {signal});
++  cardList.addEventListener('lostpointercapture', () => stop(false), {signal});
++  // The card itself would lose it by moving.
++  cardList.setPointerCapture(event.pointerId);
++  element.classList.add('dragged');
++}
++
+ function makeCard(account: Account): Card {
+   const code = h('button', {
+     type: 'button',
+@@ -892,7 +996,16 @@ function makeCard(account: Account): Card {
+   const seconds = h('span', {className: 'seconds'});
+   const time = h('div', {className: 'time'});
+   const timed = account.type === 'totp';
+-  const element = h(
++  const handle = h('button', {
++    type: 'button',
++    className: 'move',
++    title: text('move'),
++    onpointerdown: event => drag(event, element),
++    onkeydown: event => moveByKey(event, element),
++  });
++  handle.setAttribute(
++      'aria-label', `${account.issuer || account.name}: ${text('move')}`);
++  const element: HTMLElement = h(
+       'article', {className: 'card'},
+       h('div', {className: 'who'},
+         h('div', {},
+@@ -901,7 +1014,8 @@ function makeCard(account: Account): Card {
+           h('div', {className: 'name', title: account.name},
+             account.issuer ? account.name : '')),
+         IS_POPUP ? null : button('edit', () => openAccount(account)),
+-        IS_POPUP ? null : button('remove', () => openRemove(account))),
++        IS_POPUP ? null : button('remove', () => openRemove(account)),
++        handle),
+       h('div', {className: 'row'}, code,
+         timed ? seconds :
+                 button(
+@@ -968,10 +1082,6 @@ function startOrStop() {
+   if (!document.hidden) {
+     tick();
+     ticker = setInterval(tick, 1000);
+-  } else if (IS_POPUP && search.value) {
+-    // The next time is for another account.
+-    search.value = '';
+-    renderCards();
+   }
+ }
+ 
+@@ -989,7 +1099,15 @@ function listen() {
+     }, {capture: true, passive: true});
+   }
+   document.addEventListener('keydown', event => {
+-    if (model.status !== 'open' || document.querySelector('dialog[open]')) {
++    const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
++    if (IS_POPUP && event.key === 'Escape' &&
++        dialog instanceof HTMLDialogElement) {
++      // A dialog closes by itself, but the key would close the popup as well.
++      event.preventDefault();
++      dialog.close();
++      return;
++    }
++    if (model.status !== 'open' || dialog) {
+       return;
+     }
+     if (event.key === '/' && !isTyping(event.target)) {
+@@ -997,13 +1115,15 @@ function listen() {
+       search.focus();
+       search.select();
+     } else if (event.key === 'Escape' && search.value) {
++      // Otherwise it closes the popup.
++      event.preventDefault();
+       search.value = '';
+       renderCards();
+     }
+   });
+   document.addEventListener('paste', event => {
+     const data = event.clipboardData;
+-    if (IS_POPUP || model.status !== 'open' || !data) {
++    if (model.status !== 'open' || !data) {
+       return;
+     }
+     if (data.files.length) {
+@@ -1063,7 +1183,9 @@ async function start(): Promise<void> {
+   header.hidden = true;
+   if (IS_POPUP) {
+     document.body.classList.add('popup');
+-    header.append(search, lockButton, button('openTab', openTab));
++    header.append(
++        search, button('addKey', openAdd, 'main'),
++        button('openTab', openTab));
+   } else {
+     header.append(
+         h('h1', {}, text('title')), search, button('add', openAdd, 'main'),
+diff --git a/chrome/browser/resources/quickweb_authenticator/i18n.ts b/chrome/browser/resources/quickweb_authenticator/i18n.ts
+index 2051d738eb..db66584794 100644
+--- a/chrome/browser/resources/quickweb_authenticator/i18n.ts
++++ b/chrome/browser/resources/quickweb_authenticator/i18n.ts
+@@ -11,6 +11,7 @@ const en = {
+   title: 'Authenticator',
+   search: 'Search (press /)',
+   add: 'Add account',
++  addKey: 'Add key',
+   settings: 'Settings',
+   empty: 'No accounts yet',
+   emptyHint: 'When you turn on two-step verification, a website shows a QR code. Scan it here to get the codes for signing in.',
+@@ -19,6 +20,7 @@ const en = {
+   copied: 'Code copied',
+   next: 'Next code',
+   edit: 'Edit',
++  move: 'Move: drag it, or press the arrow keys',
+   remove: 'Remove',
+   removeTitle: 'Remove “{name}”?',
+   removeHint: 'Without its codes you may be locked out of this account. Turn off two-step verification on the website first.',
+@@ -28,6 +30,7 @@ const en = {
+   ok: 'OK',
+   scan: 'Scan a QR code',
+   scanHint: 'Choose, drop or paste a picture of the code. If a web page shows it, right-click that page and choose “{menu}”.',
++  scanHintPopup: 'Choose or paste a picture of the code. If a web page shows it, right-click that page and choose “{menu}”.',
+   choosePicture: 'Choose picture',
+   useCamera: 'Use camera',
+   cameraHint: 'Hold the QR code in front of the camera.',
+@@ -99,6 +102,7 @@ const de: Texts = {
+   title: 'Authenticator',
+   search: 'Suchen (Taste /)',
+   add: 'Konto hinzufügen',
++  addKey: 'Schlüssel hinzufügen',
+   settings: 'Einstellungen',
+   empty: 'Noch keine Konten',
+   emptyHint: 'Wenn du die Bestätigung in zwei Schritten einschaltest, zeigt die Website einen QR-Code. Scanne ihn hier, um die Codes für die Anmeldung zu bekommen.',
+@@ -107,6 +111,7 @@ const de: Texts = {
+   copied: 'Code kopiert',
+   next: 'Nächster Code',
+   edit: 'Bearbeiten',
++  move: 'Verschieben: ziehen oder Pfeiltasten drücken',
+   remove: 'Entfernen',
+   removeTitle: '„{name}“ entfernen?',
+   removeHint: 'Ohne die Codes kommst du vielleicht nicht mehr in dieses Konto. Schalte vorher auf der Website die Bestätigung in zwei Schritten aus.',
+@@ -116,6 +121,7 @@ const de: Texts = {
+   ok: 'OK',
+   scan: 'QR-Code scannen',
+   scanHint: 'Wähle ein Bild des Codes, ziehe es hierher oder füge es ein. Zeigt eine Webseite den Code, klicke dort mit der rechten Maustaste und wähle „{menu}“.',
++  scanHintPopup: 'Wähle ein Bild des Codes oder füge es ein. Zeigt eine Webseite den Code, klicke dort mit der rechten Maustaste und wähle „{menu}“.',
+   choosePicture: 'Bild auswählen',
+   useCamera: 'Kamera verwenden',
+   cameraHint: 'Halte den QR-Code vor die Kamera.',
+@@ -183,6 +189,7 @@ const fr: Texts = {
+   title: 'Authenticator',
+   search: 'Rechercher (touche /)',
+   add: 'Ajouter un compte',
++  addKey: 'Ajouter une clé',
+   settings: 'Paramètres',
+   empty: 'Aucun compte pour l’instant',
+   emptyHint: 'Quand vous activez la validation en deux étapes, le site affiche un code QR. Scannez-le ici pour obtenir les codes de connexion.',
+@@ -191,6 +198,7 @@ const fr: Texts = {
+   copied: 'Code copié',
+   next: 'Code suivant',
+   edit: 'Modifier',
++  move: 'Déplacer : faites glisser ou utilisez les flèches du clavier',
+   remove: 'Supprimer',
+   removeTitle: 'Supprimer « {name} » ?',
+   removeHint: 'Sans ses codes, vous risquez de ne plus pouvoir vous connecter. Désactivez d’abord la validation en deux étapes sur le site.',
+@@ -200,6 +208,7 @@ const fr: Texts = {
+   ok: 'OK',
+   scan: 'Scanner un code QR',
+   scanHint: 'Choisissez, déposez ou collez une image du code. S’il est affiché sur une page web, faites un clic droit sur cette page et choisissez « {menu} ».',
++  scanHintPopup: 'Choisissez ou collez une image du code. S’il est affiché sur une page web, faites un clic droit sur cette page et choisissez « {menu} ».',
+   choosePicture: 'Choisir une image',
+   useCamera: 'Utiliser la caméra',
+   cameraHint: 'Placez le code QR devant la caméra.',
+@@ -267,6 +276,7 @@ const es: Texts = {
+   title: 'Authenticator',
+   search: 'Buscar (tecla /)',
+   add: 'Añadir cuenta',
++  addKey: 'Añadir clave',
+   settings: 'Ajustes',
+   empty: 'Aún no hay cuentas',
+   emptyHint: 'Al activar la verificación en dos pasos, el sitio muestra un código QR. Escanéalo aquí para obtener los códigos de acceso.',
+@@ -275,6 +285,7 @@ const es: Texts = {
+   copied: 'Código copiado',
+   next: 'Código siguiente',
+   edit: 'Editar',
++  move: 'Mover: arrastra o pulsa las teclas de flecha',
+   remove: 'Eliminar',
+   removeTitle: '¿Eliminar «{name}»?',
+   removeHint: 'Sin sus códigos podrías perder el acceso a esta cuenta. Desactiva antes la verificación en dos pasos en el sitio.',
+@@ -284,6 +295,7 @@ const es: Texts = {
+   ok: 'Aceptar',
+   scan: 'Escanear un código QR',
+   scanHint: 'Elige, arrastra o pega una imagen del código. Si está en una página web, haz clic derecho en ella y elige «{menu}».',
++  scanHintPopup: 'Elige o pega una imagen del código. Si está en una página web, haz clic derecho en ella y elige «{menu}».',
+   choosePicture: 'Elegir imagen',
+   useCamera: 'Usar cámara',
+   cameraHint: 'Pon el código QR delante de la cámara.',
+@@ -351,6 +363,7 @@ const pt: Texts = {
+   title: 'Authenticator',
+   search: 'Pesquisar (tecla /)',
+   add: 'Adicionar conta',
++  addKey: 'Adicionar chave',
+   settings: 'Configurações',
+   empty: 'Ainda não há contas',
+   emptyHint: 'Ao ativar a verificação em duas etapas, o site mostra um código QR. Leia-o aqui para receber os códigos de acesso.',
+@@ -359,6 +372,7 @@ const pt: Texts = {
+   copied: 'Código copiado',
+   next: 'Próximo código',
+   edit: 'Editar',
++  move: 'Mover: arraste ou use as teclas de seta',
+   remove: 'Remover',
+   removeTitle: 'Remover “{name}”?',
+   removeHint: 'Sem os códigos, você pode perder o acesso a esta conta. Desative antes a verificação em duas etapas no site.',
+@@ -368,6 +382,7 @@ const pt: Texts = {
+   ok: 'OK',
+   scan: 'Ler um código QR',
+   scanHint: 'Escolha, arraste ou cole uma imagem do código. Se ele estiver em uma página, clique nela com o botão direito e escolha “{menu}”.',
++  scanHintPopup: 'Escolha ou cole uma imagem do código. Se ele estiver em uma página, clique nela com o botão direito e escolha “{menu}”.',
+   choosePicture: 'Escolher imagem',
+   useCamera: 'Usar câmera',
+   cameraHint: 'Coloque o código QR em frente à câmera.',
+@@ -435,6 +450,7 @@ const it: Texts = {
+   title: 'Authenticator',
+   search: 'Cerca (tasto /)',
+   add: 'Aggiungi account',
++  addKey: 'Aggiungi chiave',
+   settings: 'Impostazioni',
+   empty: 'Ancora nessun account',
+   emptyHint: 'Quando attivi la verifica in due passaggi, il sito mostra un codice QR. Scansionalo qui per ottenere i codici di accesso.',
+@@ -443,6 +459,7 @@ const it: Texts = {
+   copied: 'Codice copiato',
+   next: 'Codice successivo',
+   edit: 'Modifica',
++  move: 'Sposta: trascina o premi i tasti freccia',
+   remove: 'Rimuovi',
+   removeTitle: 'Rimuovere “{name}”?',
+   removeHint: 'Senza i codici potresti perdere l’accesso a questo account. Disattiva prima la verifica in due passaggi sul sito.',
+@@ -452,6 +469,7 @@ const it: Texts = {
+   ok: 'OK',
+   scan: 'Scansiona un codice QR',
+   scanHint: 'Scegli, trascina o incolla un’immagine del codice. Se è in una pagina web, fai clic destro sulla pagina e scegli “{menu}”.',
++  scanHintPopup: 'Scegli o incolla un’immagine del codice. Se è in una pagina web, fai clic destro sulla pagina e scegli “{menu}”.',
+   choosePicture: 'Scegli immagine',
+   useCamera: 'Usa fotocamera',
+   cameraHint: 'Tieni il codice QR davanti alla fotocamera.',
+@@ -519,6 +537,7 @@ const nl: Texts = {
+   title: 'Authenticator',
+   search: 'Zoeken (toets /)',
+   add: 'Account toevoegen',
++  addKey: 'Sleutel toevoegen',
+   settings: 'Instellingen',
+   empty: 'Nog geen accounts',
+   emptyHint: 'Als je verificatie in twee stappen aanzet, toont de website een QR-code. Scan die hier om de inlogcodes te krijgen.',
+@@ -527,6 +546,7 @@ const nl: Texts = {
+   copied: 'Code gekopieerd',
+   next: 'Volgende code',
+   edit: 'Bewerken',
++  move: 'Verplaatsen: sleep of druk op de pijltoetsen',
+   remove: 'Verwijderen',
+   removeTitle: '‘{name}’ verwijderen?',
+   removeHint: 'Zonder de codes kun je misschien niet meer inloggen. Zet eerst op de website verificatie in twee stappen uit.',
+@@ -536,6 +556,7 @@ const nl: Texts = {
+   ok: 'OK',
+   scan: 'QR-code scannen',
+   scanHint: 'Kies, sleep of plak een afbeelding van de code. Staat die op een webpagina, klik daar dan met rechts en kies ‘{menu}’.',
++  scanHintPopup: 'Kies of plak een afbeelding van de code. Staat die op een webpagina, klik daar dan met rechts en kies ‘{menu}’.',
+   choosePicture: 'Afbeelding kiezen',
+   useCamera: 'Camera gebruiken',
+   cameraHint: 'Houd de QR-code voor de camera.',
+@@ -603,6 +624,7 @@ const pl: Texts = {
+   title: 'Authenticator',
+   search: 'Szukaj (klawisz /)',
+   add: 'Dodaj konto',
++  addKey: 'Dodaj klucz',
+   settings: 'Ustawienia',
+   empty: 'Nie ma jeszcze kont',
+   emptyHint: 'Po włączeniu weryfikacji dwuetapowej strona pokazuje kod QR. Zeskanuj go tutaj, aby otrzymywać kody logowania.',
+@@ -611,6 +633,7 @@ const pl: Texts = {
+   copied: 'Skopiowano kod',
+   next: 'Następny kod',
+   edit: 'Edytuj',
++  move: 'Przenieś: przeciągnij lub naciśnij klawisze strzałek',
+   remove: 'Usuń',
+   removeTitle: 'Usunąć „{name}”?',
+   removeHint: 'Bez kodów możesz stracić dostęp do tego konta. Najpierw wyłącz na stronie weryfikację dwuetapową.',
+@@ -620,6 +643,7 @@ const pl: Texts = {
+   ok: 'OK',
+   scan: 'Zeskanuj kod QR',
+   scanHint: 'Wybierz, upuść lub wklej obraz kodu. Jeśli kod jest na stronie, kliknij ją prawym przyciskiem i wybierz „{menu}”.',
++  scanHintPopup: 'Wybierz lub wklej obraz kodu. Jeśli kod jest na stronie, kliknij ją prawym przyciskiem i wybierz „{menu}”.',
+   choosePicture: 'Wybierz obraz',
+   useCamera: 'Użyj kamery',
+   cameraHint: 'Przytrzymaj kod QR przed kamerą.',
+@@ -687,6 +711,7 @@ const ru: Texts = {
+   title: 'Authenticator',
+   search: 'Поиск (клавиша /)',
+   add: 'Добавить аккаунт',
++  addKey: 'Добавить ключ',
+   settings: 'Настройки',
+   empty: 'Аккаунтов пока нет',
+   emptyHint: 'При включении двухэтапной проверки сайт показывает QR-код. Отсканируйте его здесь, чтобы получать коды для входа.',
+@@ -695,6 +720,7 @@ const ru: Texts = {
+   copied: 'Код скопирован',
+   next: 'Следующий код',
+   edit: 'Изменить',
++  move: 'Переместить: перетащите или нажимайте клавиши со стрелками',
+   remove: 'Удалить',
+   removeTitle: 'Удалить «{name}»?',
+   removeHint: 'Без кодов вы можете потерять доступ к этому аккаунту. Сначала отключите двухэтапную проверку на сайте.',
+@@ -704,6 +730,7 @@ const ru: Texts = {
+   ok: 'ОК',
+   scan: 'Сканировать QR-код',
+   scanHint: 'Выберите, перетащите или вставьте изображение кода. Если код на веб-странице, щёлкните её правой кнопкой и выберите «{menu}».',
++  scanHintPopup: 'Выберите или вставьте изображение кода. Если код на веб-странице, щёлкните её правой кнопкой и выберите «{menu}».',
+   choosePicture: 'Выбрать изображение',
+   useCamera: 'Использовать камеру',
+   cameraHint: 'Поднесите QR-код к камере.',
+@@ -771,6 +798,7 @@ const tr: Texts = {
+   title: 'Authenticator',
+   search: 'Ara (/ tuşu)',
+   add: 'Hesap ekle',
++  addKey: 'Anahtar ekle',
+   settings: 'Ayarlar',
+   empty: 'Henüz hesap yok',
+   emptyHint: 'İki adımlı doğrulamayı açtığınızda site bir QR kodu gösterir. Giriş kodlarını almak için onu burada tarayın.',
+@@ -779,6 +807,7 @@ const tr: Texts = {
+   copied: 'Kod kopyalandı',
+   next: 'Sonraki kod',
+   edit: 'Düzenle',
++  move: 'Taşı: sürükleyin veya ok tuşlarına basın',
+   remove: 'Kaldır',
+   removeTitle: '“{name}” kaldırılsın mı?',
+   removeHint: 'Kodlar olmadan bu hesaba giremeyebilirsiniz. Önce sitede iki adımlı doğrulamayı kapatın.',
+@@ -788,6 +817,7 @@ const tr: Texts = {
+   ok: 'Tamam',
+   scan: 'QR kodu tara',
+   scanHint: 'Kodun resmini seçin, sürükleyin veya yapıştırın. Kod bir web sayfasındaysa sayfaya sağ tıklayıp “{menu}” seçin.',
++  scanHintPopup: 'Kodun resmini seçin veya yapıştırın. Kod bir web sayfasındaysa sayfaya sağ tıklayıp “{menu}” seçin.',
+   choosePicture: 'Resim seç',
+   useCamera: 'Kamerayı kullan',
+   cameraHint: 'QR kodunu kameranın önüne tutun.',
+@@ -855,6 +885,7 @@ const ja: Texts = {
+   title: 'Authenticator',
+   search: '検索（/ キー）',
+   add: 'アカウントを追加',
++  addKey: 'キーを追加',
+   settings: '設定',
+   empty: 'アカウントはまだありません',
+   emptyHint: '2 段階認証を有効にすると、サイトに QR コードが表示されます。ここで読み取ると、ログイン用のコードが表示されます。',
+@@ -863,6 +894,7 @@ const ja: Texts = {
+   copied: 'コードをコピーしました',
+   next: '次のコード',
+   edit: '編集',
++  move: '移動: ドラッグするか矢印キーを押します',
+   remove: '削除',
+   removeTitle: '「{name}」を削除しますか？',
+   removeHint: 'コードがないとログインできなくなる場合があります。先にサイトで 2 段階認証を無効にしてください。',
+@@ -872,6 +904,7 @@ const ja: Texts = {
+   ok: 'OK',
+   scan: 'QR コードを読み取る',
+   scanHint: 'コードの画像を選択、ドロップ、または貼り付けてください。ウェブページにある場合は、そのページを右クリックして「{menu}」を選びます。',
++  scanHintPopup: 'コードの画像を選択するか貼り付けてください。ウェブページにある場合は、そのページを右クリックして「{menu}」を選びます。',
+   choosePicture: '画像を選択',
+   useCamera: 'カメラを使う',
+   cameraHint: 'QR コードをカメラにかざしてください。',
+@@ -939,6 +972,7 @@ const ko: Texts = {
+   title: 'Authenticator',
+   search: '검색(/ 키)',
+   add: '계정 추가',
++  addKey: '키 추가',
+   settings: '설정',
+   empty: '아직 계정이 없습니다',
+   emptyHint: '2단계 인증을 켜면 웹사이트에 QR 코드가 표시됩니다. 여기에서 스캔하면 로그인 코드를 받을 수 있습니다.',
+@@ -947,6 +981,7 @@ const ko: Texts = {
+   copied: '코드를 복사했습니다',
+   next: '다음 코드',
+   edit: '수정',
++  move: '이동: 끌거나 화살표 키를 누르세요',
+   remove: '삭제',
+   removeTitle: '‘{name}’을(를) 삭제할까요?',
+   removeHint: '코드가 없으면 이 계정에 로그인하지 못할 수 있습니다. 먼저 웹사이트에서 2단계 인증을 끄세요.',
+@@ -956,6 +991,7 @@ const ko: Texts = {
+   ok: '확인',
+   scan: 'QR 코드 스캔',
+   scanHint: '코드 사진을 선택하거나 끌어다 놓거나 붙여넣으세요. 웹페이지에 있으면 그 페이지를 마우스 오른쪽 버튼으로 클릭하고 ‘{menu}’를 선택하세요.',
++  scanHintPopup: '코드 사진을 선택하거나 붙여넣으세요. 웹페이지에 있으면 그 페이지를 마우스 오른쪽 버튼으로 클릭하고 ‘{menu}’를 선택하세요.',
+   choosePicture: '사진 선택',
+   useCamera: '카메라 사용',
+   cameraHint: 'QR 코드를 카메라 앞에 대세요.',
+@@ -1023,6 +1059,7 @@ const zhCN: Texts = {
+   title: '身份验证器',
+   search: '搜索（按 /）',
+   add: '添加账号',
++  addKey: '添加密钥',
+   settings: '设置',
+   empty: '还没有账号',
+   emptyHint: '开启两步验证时，网站会显示一个二维码。在这里扫描它即可获得登录验证码。',
+@@ -1031,6 +1068,7 @@ const zhCN: Texts = {
+   copied: '已复制验证码',
+   next: '下一个验证码',
+   edit: '编辑',
++  move: '移动：拖动或按方向键',
+   remove: '删除',
+   removeTitle: '要删除“{name}”吗？',
+   removeHint: '没有验证码，您可能无法再登录此账号。请先在网站上关闭两步验证。',
+@@ -1040,6 +1078,7 @@ const zhCN: Texts = {
+   ok: '确定',
+   scan: '扫描二维码',
+   scanHint: '选择、拖入或粘贴二维码图片。如果二维码在网页上，请右键点击该网页并选择“{menu}”。',
++  scanHintPopup: '选择或粘贴二维码图片。如果二维码在网页上，请右键点击该网页并选择“{menu}”。',
+   choosePicture: '选择图片',
+   useCamera: '使用摄像头',
+   cameraHint: '将二维码放在摄像头前。',
+@@ -1107,6 +1146,7 @@ const zhTW: Texts = {
+   title: '驗證器',
+   search: '搜尋（按 /）',
+   add: '新增帳號',
++  addKey: '新增金鑰',
+   settings: '設定',
+   empty: '還沒有帳號',
+   emptyHint: '開啟兩步驟驗證時，網站會顯示 QR 碼。在這裡掃描即可取得登入驗證碼。',
+@@ -1115,6 +1155,7 @@ const zhTW: Texts = {
+   copied: '已複製驗證碼',
+   next: '下一個驗證碼',
+   edit: '編輯',
++  move: '移動：拖曳或按方向鍵',
+   remove: '移除',
+   removeTitle: '要移除「{name}」嗎？',
+   removeHint: '沒有驗證碼，您可能無法再登入此帳號。請先在網站上關閉兩步驟驗證。',
+@@ -1124,6 +1165,7 @@ const zhTW: Texts = {
+   ok: '確定',
+   scan: '掃描 QR 碼',
+   scanHint: '選擇、拖曳或貼上 QR 碼圖片。如果 QR 碼在網頁上，請在該網頁按右鍵並選擇「{menu}」。',
++  scanHintPopup: '選擇或貼上 QR 碼圖片。如果 QR 碼在網頁上，請在該網頁按右鍵並選擇「{menu}」。',
+   choosePicture: '選擇圖片',
+   useCamera: '使用相機',
+   cameraHint: '將 QR 碼放在相機前。',
+@@ -1191,6 +1233,7 @@ const vi: Texts = {
+   title: 'Trình xác thực',
+   search: 'Tìm kiếm (phím /)',
+   add: 'Thêm tài khoản',
++  addKey: 'Thêm khóa',
+   settings: 'Cài đặt',
+   empty: 'Chưa có tài khoản nào',
+   emptyHint: 'Khi bạn bật xác minh hai bước, trang web sẽ hiện mã QR. Quét mã đó tại đây để nhận mã đăng nhập.',
+@@ -1199,6 +1242,7 @@ const vi: Texts = {
+   copied: 'Đã sao chép mã',
+   next: 'Mã tiếp theo',
+   edit: 'Sửa',
++  move: 'Di chuyển: kéo hoặc nhấn phím mũi tên',
+   remove: 'Xóa',
+   removeTitle: 'Xóa “{name}”?',
+   removeHint: 'Không có mã, bạn có thể không đăng nhập được nữa. Hãy tắt xác minh hai bước trên trang web trước.',
+@@ -1208,6 +1252,7 @@ const vi: Texts = {
+   ok: 'OK',
+   scan: 'Quét mã QR',
+   scanHint: 'Chọn, kéo thả hoặc dán ảnh của mã. Nếu mã nằm trên trang web, hãy nhấp chuột phải vào trang và chọn “{menu}”.',
++  scanHintPopup: 'Chọn hoặc dán ảnh của mã. Nếu mã nằm trên trang web, hãy nhấp chuột phải vào trang và chọn “{menu}”.',
+   choosePicture: 'Chọn ảnh',
+   useCamera: 'Dùng máy ảnh',
+   cameraHint: 'Đưa mã QR ra trước máy ảnh.',
+diff --git a/chrome/browser/ui/views/quickweb_authenticator/BUILD.gn b/chrome/browser/ui/views/quickweb_authenticator/BUILD.gn
+index 7d8cad622a..e45ee439ff 100644
+--- a/chrome/browser/ui/views/quickweb_authenticator/BUILD.gn
++++ b/chrome/browser/ui/views/quickweb_authenticator/BUILD.gn
+@@ -17,6 +17,8 @@ source_set("quickweb_authenticator") {
+ 
+   deps = [
+     "//chrome/app:generated_resources",
++    "//chrome/browser:file_select_helper",
++    "//chrome/browser/media/webrtc",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/task_manager",
+     "//chrome/browser/ui/browser_window",
+@@ -25,8 +27,11 @@ source_set("quickweb_authenticator") {
+     "//chrome/common",
+     "//components/input",
+     "//content/public/browser",
++    "//third_party/blink/public/common",
++    "//third_party/blink/public/mojom:mojom_platform",
+     "//ui/base",
+     "//ui/base/mojom:ui_base_types",
++    "//ui/color",
+     "//ui/events",
+     "//ui/gfx/geometry",
+     "//ui/views/controls/webview",
+diff --git a/chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.cc b/chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.cc
+index c7cb7c49f3..d9d45bb26b 100644
+--- a/chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.cc
++++ b/chrome/browser/ui/views/quickweb_authenticator/authenticator_popup.cc
+@@ -6,15 +6,19 @@
+ 
+ #include <memory>
+ #include <utility>
++#include <vector>
+ 
++#include "base/files/file_path.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "base/supports_user_data.h"
+ #include "base/task/sequenced_task_runner.h"
+-#include "base/time/time.h"
+-#include "base/timer/timer.h"
++#include "chrome/browser/file_select_helper.h"
++#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_observer.h"
+ #include "chrome/browser/task_manager/web_contents_tags.h"
+@@ -24,13 +28,17 @@
+ #include "chrome/common/webui_url_constants.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/input/native_web_keyboard_event.h"
+-#include "content/public/browser/keyboard_event_processing_result.h"
++#include "content/public/browser/file_select_listener.h"
++#include "content/public/browser/media_stream_request.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/site_instance.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_delegate.h"
++#include "third_party/blink/public/mojom/choosers/file_chooser.mojom.h"
++#include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/mojom/dialog_button.mojom.h"
++#include "ui/color/color_provider_key.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+@@ -51,11 +59,39 @@ constexpr char kUserDataKey[] = "quickweb_authenticator_popup";
+ constexpr gfx::Size kSize(360, 440);
+ constexpr int kCornerRadius = 12;
+ 
+-// The page locks itself after five minutes without use, so that those who have
+-// a password don't have to enter it for every code. Keeping the page longer
+-// than that would only take memory.
+-constexpr base::TimeDelta kKeepPage = base::Minutes(5);
++// The background of the page (--page in app.css), to show while it loads.
++constexpr SkColor kLightPage = SkColorSetRGB(0xf3, 0xf5, 0xfa);
++constexpr SkColor kDarkPage = SkColorSetRGB(0x0d, 0x14, 0x24);
+ 
++// Tells when the user is done choosing files.
++class FileListener : public content::FileSelectListener {
++ public:
++  FileListener(scoped_refptr<content::FileSelectListener> listener,
++               base::OnceClosure done)
++      : listener_(std::move(listener)), done_(std::move(done)) {}
++
++  // content::FileSelectListener:
++  void FileSelected(std::vector<blink::mojom::FileChooserFileInfoPtr> files,
++                    const base::FilePath& base_dir,
++                    blink::mojom::FileChooserParams::Mode mode) override {
++    listener_->FileSelected(std::move(files), base_dir, mode);
++    std::move(done_).Run();
++  }
++
++  void FileSelectionCanceled() override {
++    listener_->FileSelectionCanceled();
++    std::move(done_).Run();
++  }
++
++ private:
++  ~FileListener() override = default;
++
++  const scoped_refptr<content::FileSelectListener> listener_;
++  base::OnceClosure done_;
++};
++
++// The page only lives as long as the popup is open. That locks the accounts, if
++// there is a password, and frees the memory.
+ class AuthenticatorPopup : public base::SupportsUserData::Data,
+                            public content::WebContentsDelegate,
+                            public ProfileObserver {
+@@ -81,10 +117,7 @@ class AuthenticatorPopup : public base::SupportsUserData::Data,
+ 
+   void Show(BrowserWindowInterface* browser, views::BubbleAnchor anchor) {
+     Close();
+-    forget_timer_.Stop();
+-    if (!contents_ || contents_->IsCrashed()) {
+-      CreateContents();
+-    }
++    CreateContents();
+     // For the button that opens the page in a tab.
+     webui::SetBrowserWindowInterface(contents_.get(), browser);
+ 
+@@ -112,29 +145,52 @@ class AuthenticatorPopup : public base::SupportsUserData::Data,
+   }
+ 
+   // content::WebContentsDelegate:
+-  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
++  bool HandleKeyboardEvent(
+       content::WebContents* source,
+       const input::NativeWebKeyboardEvent& event) override {
+-    if (widget_ && event.GetType() == blink::WebInputEvent::Type::kRawKeyDown &&
++    if (!widget_) {
++      return false;
++    }
++    // Only what the page has no use for comes here: in a dialog, Esc closes
++    // that.
++    if (event.GetType() == blink::WebInputEvent::Type::kRawKeyDown &&
+         event.windows_key_code == ui::VKEY_ESCAPE) {
+       widget_->CloseWithReason(views::Widget::ClosedReason::kEscKeyPressed);
+-      return content::KeyboardEventProcessingResult::HANDLED;
++      return true;
+     }
+-    return content::KeyboardEventProcessingResult::NOT_HANDLED;
++    return keyboard_handler_.HandleKeyboardEvent(event,
++                                                 widget_->GetFocusManager());
+   }
+ 
+-  bool HandleKeyboardEvent(
+-      content::WebContents* source,
+-      const input::NativeWebKeyboardEvent& event) override {
+-    return widget_ && keyboard_handler_.HandleKeyboardEvent(
+-                          event, widget_->GetFocusManager());
++  void RunFileChooser(content::RenderFrameHost* render_frame_host,
++                      scoped_refptr<content::FileSelectListener> listener,
++                      const blink::mojom::FileChooserParams& params) override {
++    if (!widget_) {
++      listener->FileSelectionCanceled();
++      return;
++    }
++    // The dialog takes the focus, which would close the popup.
++    file_pin_ = delegate_->PreventCloseOnDeactivate();
++    FileSelectHelper::RunFileChooser(
++        render_frame_host,
++        base::MakeRefCounted<FileListener>(
++            std::move(listener),
++            base::BindOnce(&AuthenticatorPopup::OnFilesChosen,
++                           close_factory_.GetWeakPtr())),
++        params);
++  }
++
++  void RequestMediaAccessPermission(
++      content::WebContents* web_contents,
++      const content::MediaStreamRequest& request,
++      content::MediaResponseCallback callback) override {
++    MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
++        web_contents, request, std::move(callback), /*extension=*/nullptr);
+   }
+ 
+   // ProfileObserver:
+   void OnProfileWillBeDestroyed(Profile* profile) override {
+     Close();
+-    forget_timer_.Stop();
+-    contents_.reset();
+     profile_observation_.Reset();
+   }
+ 
+@@ -144,6 +200,10 @@ class AuthenticatorPopup : public base::SupportsUserData::Data,
+     contents_ = content::WebContents::Create(content::WebContents::CreateParams(
+         profile_, content::SiteInstance::CreateForURL(profile_, url)));
+     contents_->SetDelegate(this);
++    contents_->SetPageBaseBackgroundColor(
++        contents_->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark
++            ? kDarkPage
++            : kLightPage);
+     PrefsTabHelper::CreateForWebContents(contents_.get());
+     task_manager::WebContentsTags::CreateForToolContents(
+         contents_.get(), IDS_SHOW_AUTHENTICATOR);
+@@ -152,6 +212,12 @@ class AuthenticatorPopup : public base::SupportsUserData::Data,
+                                        std::string());
+   }
+ 
++  void OnFilesChosen() {
++    // Without the focus, it wouldn't notice a click elsewhere.
++    widget_->Activate();
++    file_pin_.reset();
++  }
++
+   // Called by the widget, which therefore can't go yet.
+   void OnClosed(views::Widget::ClosedReason) {
+     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+@@ -167,24 +233,18 @@ class AuthenticatorPopup : public base::SupportsUserData::Data,
+     widget_.reset();
+     // That mustn't close the next popup.
+     close_factory_.InvalidateWeakPtrs();
++    file_pin_.reset();
+     delegate_.reset();
+-    webui::SetBrowserWindowInterface(contents_.get(), nullptr);
+-    contents_->WasHidden();
+-    forget_timer_.Start(
+-        FROM_HERE, kKeepPage,
+-        base::BindOnce(
+-            [](std::unique_ptr<content::WebContents>* contents) {
+-              contents->reset();
+-            },
+-            base::Unretained(&contents_)));
++    // Last, because the widget shows it.
++    contents_.reset();
+   }
+ 
+   const raw_ptr<Profile> profile_;
+   std::unique_ptr<content::WebContents> contents_;
+   std::unique_ptr<views::BubbleDialogDelegate> delegate_;
++  std::unique_ptr<views::BubbleDialogDelegate::CloseOnDeactivatePin> file_pin_;
+   std::unique_ptr<views::Widget> widget_;
+   views::UnhandledKeyboardEventHandler keyboard_handler_;
+-  base::OneShotTimer forget_timer_;
+   base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
+   base::WeakPtrFactory<AuthenticatorPopup> close_factory_{this};
+ };
+-- 
+2.52.0.windows.1
+
