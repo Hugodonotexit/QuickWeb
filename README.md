@@ -3,7 +3,7 @@
 
 # QuickWeb
 
-A web browser for Windows that aims to use less memory and CPU. Version 0.3.4. Based on Chromium 159.0.8154.113.
+A web browser for Windows that aims to use less memory and CPU. Version 0.3.5. Based on Chromium 159.0.8154.113.
 
 QuickWeb started from Chromium and now goes its own way: it doesn't follow every Chromium release. Security fixes are brought in, and now and then it moves to a newer base when security needs it.
 
@@ -25,7 +25,7 @@ You can also update by running a newer installer: it stays in the same folder, k
 - **Warnings about dangerous sites.** Known phishing sites are checked against a list on your PC, so nobody is told which sites you visit.
 - **Tab islands.** A page and the tabs opened from its links are grouped automatically.
 - **PDF tools.** Highlight, comment, draw and sign, and reorder, delete or merge pages.
-- **Sync without an account.** One code shares your bookmarks, passwords, settings, extensions and open tabs, encrypted before they are sent. Nobody can recover a lost code.
+- **Sync.** Shares your bookmarks, passwords, settings, extensions and open tabs. Sign in with a [Zetalon account](https://zetalon.com/account/), or use a sync code without any account: then only you have the key, and nobody can recover a lost code.
 - **Quick uploads.** When a website asks for a file, your copied picture and recent downloads are offered first.
 - **Built-in authenticator.** Shows the codes for two-step verification, from the puzzle button in the toolbar. Scan QR codes, from a web page too, or bring your accounts over from Google Authenticator.
 - **Extension store.** A small selection of open-source extensions at [quickweb.zetalon.com/store](https://quickweb.zetalon.com/store/). The Chrome Web Store works too. Developers can [publish theirs](https://dev.zetalon.com/) with a link to GitHub.
@@ -159,6 +159,7 @@ node codec_test.mjs
 node encode_test.mjs
 node drm_test.mjs
 node sync_test.mjs
+node sync_account_test.mjs   # needs two test servers, see the file
 node import_test.mjs
 node ads_test.mjs
 node islands_test.mjs
