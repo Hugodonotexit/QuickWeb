@@ -1,0 +1,217 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 14:57:01 +1030
+Subject: [PATCH] Show QuickWeb's extension store on the start page
+
+The New Tab Page had a shortcut to the Chrome Web Store. Saved shortcuts that the browser added itself change along; those that the user made stay. Who removed the old one doesn't get the new one.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/generated_resources.grd            |  4 +--
+ chrome/app/resources/locale_settings.grd      |  5 ++--
+ chrome/browser/history/BUILD.gn               |  1 +
+ chrome/browser/history/top_sites_factory.cc   | 25 ++++++++++++++--
+ components/ntp_tiles/custom_links_store.cc    | 29 +++++++++++++++++++
+ .../ntp_tiles/custom_links_store_unittest.cc  | 26 +++++++++++++++++
+ 6 files changed, 84 insertions(+), 6 deletions(-)
+
+diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
+index 78739d1165..7e5e6c08ce 100644
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -6033,8 +6033,8 @@ Keep your key file in a safe place. You will need it to create new versions of y
+       <message name="IDS_EXTENSION_PROMPT_UNINSTALL_TRIGGERED_BY_EXTENSION" desc="Text in uninstall-extension dialog that indicates the uninstall was triggered by another extension (the name of the extension being uninstalled is already present in the dialog title).">
+         "<ph name="TRIGGERING_EXTENSION_NAME">$1<ex>Extension Manager</ex></ph>" would like to remove this extension.
+       </message>
+-      <message name="IDS_EXTENSION_WEB_STORE_TITLE_SHORT" desc="Shortened version of text for the Chrome Web Store">
+-        Web Store
++      <message name="IDS_EXTENSION_WEB_STORE_TITLE_SHORT" desc="The title of the shortcut on the New Tab Page that opens QuickWeb's extension store">
++        Extension Store
+       </message>
+       <message name="IDS_EXTENSIONS_SHOW_ALL" desc="Text for the link next to an extension permission that shows all details">
+         Show all
+diff --git a/chrome/app/resources/locale_settings.grd b/chrome/app/resources/locale_settings.grd
+index 9d4dd46bb2..32f2121444 100644
+--- a/chrome/app/resources/locale_settings.grd
++++ b/chrome/app/resources/locale_settings.grd
+@@ -166,9 +166,10 @@
+         25
+       </message>
+ 
+-      <!-- The URL for the webstore. -->
++      <!-- The URL of QuickWeb's extension store, the same as in
++           chrome/browser/quickweb_store/store_url.cc. -->
+       <message name="IDS_WEBSTORE_URL" translateable="false">
+-        https://chrome.google.com/webstore?hl=[GRITLANGCODE]
++        https://quickweb.zetalon.com/store/
+       </message>
+ 
+       <!-- The width of the media galleries configuration dialog in characters. -->
+diff --git a/chrome/browser/history/BUILD.gn b/chrome/browser/history/BUILD.gn
+index 5b6e827d97..47514dc1ed 100644
+--- a/chrome/browser/history/BUILD.gn
++++ b/chrome/browser/history/BUILD.gn
+@@ -44,6 +44,7 @@ source_set("impl") {
+   deps = [
+     "//base",
+     "//chrome/browser:after_startup_task_utils",
++    "//chrome/browser:browser_process",
+     "//chrome/browser/actor",
+     "//chrome/browser/bookmarks",
+     "//chrome/browser/complex_tasks",
+diff --git a/chrome/browser/history/top_sites_factory.cc b/chrome/browser/history/top_sites_factory.cc
+index 92e0b8eab2..f8b60c9ef3 100644
+--- a/chrome/browser/history/top_sites_factory.cc
++++ b/chrome/browser/history/top_sites_factory.cc
+@@ -8,11 +8,13 @@
+ 
+ #include <array>
+ #include <memory>
++#include <string>
+ 
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/no_destructor.h"
+ #include "build/build_config.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/engagement/site_engagement_service_factory.h"
+ #include "chrome/browser/history/history_service_factory.h"
+ #include "chrome/browser/history/history_utils.h"
+@@ -62,8 +64,8 @@ constexpr auto kRawPrepopulatedPages = std::to_array<RawPrepopulatedPage>({
+     {
+         IDS_WEBSTORE_URL,
+         IDS_EXTENSION_WEB_STORE_TITLE_SHORT,
+-        IDR_WEBSTORE_ICON_32,
+-        SkColorSetRGB(63, 132, 197),
++        IDR_PRODUCT_LOGO_32,
++        SkColorSetRGB(18, 52, 110),
+     },
+ });
+ 
+@@ -117,6 +119,24 @@ void InitializePrepopulatedPageList(
+ #endif  // !BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ }
+ 
++// QuickWeb up to 0.3.5 had the Chrome Web Store as its prepopulated page. Who
++// removed that from the New Tab Page doesn't want its replacement either.
++void KeepStoreRemoved(history::TopSitesImpl& top_sites) {
++  // The address had the language of the resources, which differs from the
++  // locale for these two.
++  std::string language = g_browser_process->GetApplicationLocale();
++  if (language == "en-US") {
++    language = "en";
++  } else if (language == "nb") {
++    language = "no";
++  }
++  const GURL old_store("https://chrome.google.com/webstore?hl=" + language);
++  if (top_sites.IsBlocked(old_store)) {
++    top_sites.RemoveBlockedUrl(old_store);
++    top_sites.AddBlockedUrl(GURL(l10n_util::GetStringUTF8(IDS_WEBSTORE_URL)));
++  }
++}
++
+ }  // namespace
+ 
+ // static
+@@ -147,6 +167,7 @@ scoped_refptr<history::TopSites> TopSitesFactory::BuildTopSites(
+   scoped_refptr<history::TopSitesImpl> top_sites(new history::TopSitesImpl(
+       profile->GetPrefs(), history_service, template_url_service,
+       prepopulated_page_list, base::BindRepeating(CanAddURLToHistory)));
++  KeepStoreRemoved(*top_sites);
+   top_sites->Init(context->GetPath().Append(history::kTopSitesFilename));
+   return top_sites;
+ }
+diff --git a/components/ntp_tiles/custom_links_store.cc b/components/ntp_tiles/custom_links_store.cc
+index c0f292fe51..dd8cdad6f4 100644
+--- a/components/ntp_tiles/custom_links_store.cc
++++ b/components/ntp_tiles/custom_links_store.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <stdint.h>
+ 
++#include <algorithm>
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -24,6 +25,32 @@ const char* kDictionaryKeyUrl = "url";
+ const char* kDictionaryKeyTitle = "title";
+ const char* kDictionaryKeyIsMostVisited = "isMostVisited";
+ 
++// The shortcut to an extension store that the browser itself adds: the same as
++// IDS_WEBSTORE_URL and IDS_EXTENSION_WEB_STORE_TITLE_SHORT.
++constexpr char kExtensionStoreUrl[] = "https://quickweb.zetalon.com/store/";
++constexpr char16_t kExtensionStoreTitle[] = u"Extension Store";
++
++// Shortcuts are saved as soon as someone changes one of them, and then still
++// have the Chrome Web Store that QuickWeb up to 0.3.5 added. One that the user
++// added or changed is not marked as most visited, and stays as it is.
++void ReplaceChromeWebStore(std::vector<CustomLinksManager::Link>& links) {
++  auto it = std::ranges::find_if(links, [](const auto& link) {
++    return link.is_most_visited &&
++           link.url.spec().starts_with(
++               "https://chrome.google.com/webstore?hl=");
++  });
++  if (it == links.end()) {
++    return;
++  }
++  const GURL store(kExtensionStoreUrl);
++  if (std::ranges::contains(links, store, &CustomLinksManager::Link::url)) {
++    links.erase(it);
++    return;
++  }
++  it->url = store;
++  it->title = kExtensionStoreTitle;
++}
++
+ }  // namespace
+ 
+ CustomLinksStore::CustomLinksStore(PrefService* prefs, CustomLinksScope scope)
+@@ -65,6 +92,8 @@ std::vector<CustomLinksManager::Link> CustomLinksStore::RetrieveLinks() {
+         std::move(url), base::UTF8ToUTF16(*title_string), is_most_visited});
+   }
+ 
++  ReplaceChromeWebStore(links);
++
+   if (!has_recorded_first_load_stats) {
+     has_recorded_first_load_stats = true;
+     ntp_tiles::metrics::RecordNumberOfCustomTilesOnFirstNtp(
+diff --git a/components/ntp_tiles/custom_links_store_unittest.cc b/components/ntp_tiles/custom_links_store_unittest.cc
+index e02a494da5..36aec47466 100644
+--- a/components/ntp_tiles/custom_links_store_unittest.cc
++++ b/components/ntp_tiles/custom_links_store_unittest.cc
+@@ -51,6 +51,32 @@ TEST_F(CustomLinksStoreTest, StoreAndRetrieveLinks) {
+   EXPECT_EQ(initial_links, retrieved_links);
+ }
+ 
++TEST_F(CustomLinksStoreTest, ReplacesChromeWebStore) {
++  const GURL old_store("https://chrome.google.com/webstore?hl=en");
++  const GURL store("https://quickweb.zetalon.com/store/");
++  using Link = CustomLinksManager::Link;
++  using Links = std::vector<Link>;
++
++  custom_links_store_->StoreLinks({Link{GURL(kTestUrl1), kTestTitle1, true},
++                                   Link{old_store, u"Web Store", true},
++                                   Link{GURL(kTestUrl2), kTestTitle2, false}});
++  EXPECT_EQ((Links{Link{GURL(kTestUrl1), kTestTitle1, true},
++                   Link{store, u"Extension Store", true},
++                   Link{GURL(kTestUrl2), kTestTitle2, false}}),
++            custom_links_store_->RetrieveLinks());
++
++  // Not when the user made the shortcut.
++  const Links own = {Link{old_store, u"Web Store", false}};
++  custom_links_store_->StoreLinks(own);
++  EXPECT_EQ(own, custom_links_store_->RetrieveLinks());
++
++  // Never twice the same address.
++  custom_links_store_->StoreLinks(
++      {Link{old_store, u"Web Store", true}, Link{store, kTestTitle1, false}});
++  EXPECT_EQ((Links{Link{store, kTestTitle1, false}}),
++            custom_links_store_->RetrieveLinks());
++}
++
+ TEST_F(CustomLinksStoreTest, StoreEmptyList) {
+   std::vector<CustomLinksManager::Link> populated_links(
+       {CustomLinksManager::Link{GURL(kTestUrl1), kTestTitle1, false},
+-- 
+2.52.0.windows.1
+
