@@ -98,6 +98,9 @@ A change also applies to downloads that are running. Websites that can't send pa
 ### Uploading files
 When a website asks for a file, QuickWeb first offers the picture you copied last, then your recent downloads from new to old. Only files of the kind the website accepts are shown. Click one to upload it, or tick several if the website takes more than one. **Open File Explorer** at the end opens the usual window. Nothing is sent to the website until you choose a file. To always go straight to File Explorer, turn off "Offer copied pictures and recent downloads when you upload" in Settings > Downloads.
 
+### Shortcuts on the start page
+A new profile starts with shortcuts to the extension store, YouTube, Amazon, Claude, GitHub and Wikipedia. They are plain links that nobody pays QuickWeb for. Sites you visit often take their place. Point at a shortcut to remove it, or hide them all with **Customize QuickWeb**.
+
 ### Extensions
 QuickWeb has a small store of its own at [quickweb.zetalon.com/store](https://quickweb.zetalon.com/store/), with open-source extensions. Open one and press **Add to QuickWeb**; QuickWeb shows what it may do before it is added. The same button removes it again. You can also install any other extension from the Chrome Web Store. Extensions from other places can only be loaded with the developer mode on the Extensions page. If you make extensions, you can [publish them in the store](https://dev.zetalon.com/) with a link to their repository on GitHub.
 

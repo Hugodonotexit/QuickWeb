@@ -9,6 +9,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const [build = 'Baseline', older = 'Released', shots] = process.argv.slice(2);
 const OLD = 'https://chrome.google.com/webstore?hl=en', STORE = 'https://quickweb.zetalon.com/store/', OWN = 'https://example.com/';
+const DEFAULTS = ['YouTube https://www.youtube.com/', 'Amazon https://www.amazon.com/', 'Claude https://claude.ai/', 'GitHub https://github.com/', 'Wikipedia https://www.wikipedia.org/'];
 let failed = 0; const check = (name, ok, info = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); failed += !ok; };
 
 // The shortcuts on the start page, as "title address". `more` gets a function that opens another page and looks in it.
@@ -22,8 +23,9 @@ const shortcuts = async (which, dir, shot, more) => {
     const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(t => t.type === 'page'), ws = new WebSocket(page.webSocketDebuggerUrl); await new Promise(r => { ws.onopen = r; });
     let n = 0; const wait = new Map(); ws.onmessage = e => { const m = JSON.parse(e.data); wait.get(m.id)?.(m.result); };
     const send = (method, params = {}) => new Promise(r => { wait.set(++n, r); ws.send(JSON.stringify({id: n, method, params})); });
-    const found = (await send('Runtime.evaluate', {returnByValue: true, expression: `(() => { const list = [], walk = root => { for (const e of root.querySelectorAll('*')) { if (e.localName === 'a' && e.closest('.tile')) list.push((e.closest('.tile')?.title ?? '') + ' ' + e.href); if (e.shadowRoot) walk(e.shadowRoot); } }; walk(document); return {ready: !!document.querySelector('ntp-app')?.shadowRoot, list}; })()`})).result.value;
-    if (!found.ready) throw new Error('the start page did not load');
+    const look = async () => (await send('Runtime.evaluate', {returnByValue: true, expression: `(() => { const list = [], walk = root => { for (const e of root.querySelectorAll('*')) { if (e.localName === 'a' && e.closest('.tile')) list.push((e.closest('.tile')?.title ?? '') + ' ' + e.href); if (e.shadowRoot) walk(e.shadowRoot); } }; walk(document); return {ready: !!document.querySelector('ntp-app')?.shadowRoot, list, where: location.href + ' ' + document.readyState}; })()`})).result.value;
+    let found = await look(); for (let i = 0; i < 64 && !found.ready; i++) { await sleep(250); found = await look(); if (found.ready) { await sleep(2000); found = await look(); } }
+    if (!found.ready) throw new Error(`the start page did not load: ${found.where}`);
     if (shots && shot) writeFileSync(join(shots, shot), (await send('Page.captureScreenshot')).data, 'base64');
     if (more) await more(async (address, js, name) => {
       await send('Page.navigate', {url: address}); await sleep(2500);
@@ -42,7 +44,7 @@ const profile = async (name, prepare, test) => {
       const file = join(dir, 'Default', 'Preferences'), prefs = JSON.parse(readFileSync(file, 'utf8')); prepare(prefs); writeFileSync(file, JSON.stringify(prefs));
     }
     await test(dir);
-  } catch (e) { check(name, false, e.message); } finally { rmSync(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 300}); }
+  } catch (e) { check(name, false, e.message); } finally { try { rmSync(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 300}); } catch { console.log(`could not remove ${dir}`); } }
 };
 const saved = links => prefs => { prefs.custom_links = {...prefs.custom_links, initialized: true, list: links.map(([url, title, isMostVisited]) => ({url, title, isMostVisited}))}; };
 const google = list => list.some(s => s.includes('chrome.google.com')), store = list => list.filter(s => s === `Extension Store ${STORE}`).length;
@@ -55,8 +57,10 @@ await Promise.all([
     const themes = await look('chrome://customize-chrome-side-panel.top-chrome/', `all().find(e => e.id === 'editThemeButton')?.click(); await sleep(2000); const found = all(); return {open: found.some(e => e.id === 'classicChromeTile'), google: found.some(e => e.id === 'chromeWebStoreTile')}`, 'customize.png');
     check("customize panel: no themes from Google's store", themes.open && !themes.google, JSON.stringify(themes));
   })),
-  profile('new profile', null, async dir => { const l = await shortcuts(build, dir, 'new.png'); check("new profile: QuickWeb's store", store(l) === 1 && !google(l), l.join(', ')); }),
-  profile('older profile', () => {}, async dir => { const l = await shortcuts(build, dir, 'older.png'); check("older profile: QuickWeb's store instead of Google's", store(l) === 1 && !google(l), l.join(', ')); }),
+  profile('new profile', null, async dir => {
+    for (const time of ['first', 'second']) { const l = await shortcuts(build, dir, 'new.png'); check(`new profile: QuickWeb's store and the default shortcuts at the ${time} start`, l.join() === [`Extension Store ${STORE}`, ...DEFAULTS].join(), l.join(', ')); }
+  }),
+  profile('older profile', () => {}, async dir => { const l = await shortcuts(build, dir, 'older.png'); check("older profile: QuickWeb's store instead of Google's, and nothing else new", l.join() === `Extension Store ${STORE}`, l.join(', ')); }),
   profile('removed', prefs => { prefs.ntp = {...prefs.ntp, most_visited_blacklist: {[createHash('md5').update(OLD).digest('hex')]: null}}; }, async dir => {
     for (const time of ['first', 'second']) { const l = await shortcuts(build, dir); check(`removed: no store at the ${time} start`, !store(l) && !google(l), l.join(', ')); }
   }),
