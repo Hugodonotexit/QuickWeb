@@ -1,0 +1,176 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hugodonotexit <161391891+Hugodonotexit@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 15:08:34 +1030
+Subject: [PATCH] Link to QuickWeb's extension store on the extensions page,
+ and not to Google's themes
+
+The store has no themes, so the tile in the customize panel and the message on the New Tab Page that led to Google's are gone.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chrome/app/extensions_strings.grdp                |  6 +++---
+ chrome/browser/ui/webui/extensions/BUILD.gn       |  3 +++
+ .../browser/ui/webui/extensions/extensions_ui.cc  | 12 +++---------
+ .../ui/webui/new_tab_page/new_tab_page_handler.cc | 15 ---------------
+ .../ui/webui/new_tab_page/new_tab_page_handler.h  |  3 ---
+ .../new_tab_page/new_tab_page_handler_unittest.cc | 10 ++--------
+ .../customize_chrome/customize_chrome_ui.cc       |  5 ++---
+ 7 files changed, 13 insertions(+), 41 deletions(-)
+
+diff --git a/chrome/app/extensions_strings.grdp b/chrome/app/extensions_strings.grdp
+index f5623ca5a1..d2e04db25c 100644
+--- a/chrome/app/extensions_strings.grdp
++++ b/chrome/app/extensions_strings.grdp
+@@ -413,7 +413,7 @@
+     No recent activities
+   </message>
+   <message name="IDS_EXTENSIONS_NO_INSTALLED_ITEMS" desc="The message shown to the user on the Extensions settings page when there are no extensions or apps installed.">
+-    Find extensions and themes in the <ph name="BEGIN_LINK">&lt;a target="_blank" href="https://chrome.google.com/webstore/category/extensions"&gt;</ph>Chrome Web Store<ph name="END_LINK">&lt;/a&gt;<ex>&lt;/a&gt;</ex></ph>
++    Find extensions in the <ph name="BEGIN_LINK">&lt;a target="_blank" href="https://quickweb.zetalon.com/store/"&gt;</ph>Extension Store<ph name="END_LINK">&lt;/a&gt;<ex>&lt;/a&gt;</ex></ph>
+   </message>
+   <message name="IDS_EXTENSIONS_NO_DESCRIPTION" desc="The message shown to the user when an extension does not have any description.">
+     No description provided
+@@ -556,8 +556,8 @@
+   <message name="IDS_EXTENSIONS_SIDEBAR_EXTENSIONS" desc="The text displayed in the sidebar to go to the extensions section of the page.">
+     My extensions
+   </message>
+-  <message name="IDS_EXTENSIONS_SIDEBAR_DISCOVER_MORE" desc="The text displayed in the sidebar of the chrome://extensions page to open the Chrome Web Store to get more extensions.">
+-    Discover more extensions and themes on the <ph name="BEGIN_LINK">&lt;a target="_blank" href="$1"&gt;</ph>Chrome Web Store<ph name="END_LINK">&lt;/a&gt; <ex>&lt;/a&gt;</ex> </ph>
++  <message name="IDS_EXTENSIONS_SIDEBAR_DISCOVER_MORE" desc="The text displayed in the sidebar of the chrome://extensions page to open QuickWeb's extension store to get more extensions.">
++    Discover more extensions in the <ph name="BEGIN_LINK">&lt;a target="_blank" href="$1"&gt;</ph>Extension Store<ph name="END_LINK">&lt;/a&gt; <ex>&lt;/a&gt;</ex> </ph>
+   </message>
+   <message name="IDS_EXTENSIONS_MODERN_WEB_GUIDANCE_PROMO" desc="The promotional text displayed in the sidebar of the chrome://extensions page when Developer Mode is enabled. It encourages developers to download the Chrome Extensions and Chrome Web Store skill for their AI coding agents to get latest API updates and best practices.">
+     Using AI coding agents to build extensions? Install the <ph name="BEGIN_LINK">&lt;a target="_blank" href="$1"&gt;</ph><ph name="CHROME_EXTENSIONS">Chrome Extensions<ex>Chrome Extensions</ex></ph> and <ph name="WEB_STORE_SKILL">Chrome Web Store skill<ex>Chrome Web Store skill</ex></ph><ph name="END_LINK">&lt;/a&gt;</ph> to teach your coding agent the latest API updates and best practices.
+diff --git a/chrome/browser/ui/webui/extensions/BUILD.gn b/chrome/browser/ui/webui/extensions/BUILD.gn
+index e10ccc0f29..4d4d1134b9 100644
+--- a/chrome/browser/ui/webui/extensions/BUILD.gn
++++ b/chrome/browser/ui/webui/extensions/BUILD.gn
+@@ -74,6 +74,9 @@ if (enable_extensions_core) {
+       "//ui/webui",
+       "//ui/webui/tracked_element",
+     ]
++    if (is_win) {
++      deps += [ "//chrome/browser/quickweb_store:catalog" ]
++    }
+     if (!is_android) {
+       deps += [
+         "//chrome/browser/ui/user_education",
+diff --git a/chrome/browser/ui/webui/extensions/extensions_ui.cc b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+index 94c66bc85e..701dfe6ae9 100644
+--- a/chrome/browser/ui/webui/extensions/extensions_ui.cc
++++ b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+@@ -21,6 +21,7 @@
+ #include "chrome/browser/enterprise/isolated_mode/isolated_mode_settings_service_factory.h"
+ #include "chrome/browser/extensions/permissions_url_constants.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/quickweb_store/store_url.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/webui/extensions/sidebar_promos.h"
+ #include "chrome/browser/ui/webui/favicon_source.h"
+@@ -463,15 +464,8 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
+                              .spec()));
+   source->AddString("enhancedSafeBrowsingWarningHelpUrl",
+                     chrome::kCwsEnhancedSafeBrowsingLearnMoreURL);
+-  source->AddString(
+-      "getMoreExtensionsUrl",
+-      base::ASCIIToUTF16(
+-          google_util::AppendGoogleLocaleParam(
+-              extension_urls::AppendUtmSource(
+-                  extension_urls::GetWebstoreExtensionsCategoryURL(),
+-                  extension_urls::kExtensionsSidebarUtmSource),
+-              g_browser_process->GetApplicationLocale())
+-              .spec()));
++  source->AddString("getMoreExtensionsUrl",
++                    quickweb_store::GetStoreUrl().spec());
+   std::u16string sidebar_promo;
+   std::string sidebar_promo_url;
+   if (std::optional<SidebarPromo> promo =
+diff --git a/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.cc b/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.cc
+index d5e3ea6638..1d9943fa6e 100644
+--- a/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.cc
++++ b/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.cc
+@@ -527,13 +527,6 @@ NewTabPageHandler::NewTabPageHandler(
+                           base::Unretained(this)));
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+-  // `kSeedColorChangeCount` is registered by ThemeColorPickerHandler, which is
+-  // desktop-only, and the toast it drives points at the Chrome Web Store.
+-  pref_change_registrar_.Add(
+-      prefs::kSeedColorChangeCount,
+-      base::BindRepeating(&NewTabPageHandler::MaybeShowWebstoreToast,
+-                          base::Unretained(this)));
+-
+   if (base::FeatureList::IsEnabled(
+           feature_engagement::kIPHDesktopRealboxContextualSearchFeature)) {
+     searchbox_shown_subscription_ =
+@@ -1393,14 +1386,6 @@ void NewTabPageHandler::MaybeLaunchInteractionSurvey(
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ }
+ 
+-#if !BUILDFLAG(IS_ANDROID)
+-void NewTabPageHandler::MaybeShowWebstoreToast() {
+-  if (profile_->GetPrefs()->GetInteger(prefs::kSeedColorChangeCount) <= 3) {
+-    page_->ShowWebstoreToast();
+-  }
+-}
+-#endif  // !BUILDFLAG(IS_ANDROID)
+-
+ void NewTabPageHandler::RecordModuleInteraction(const std::string& module_id) {
+   DisableModuleAutoRemoval(profile_, module_id);
+   IncrementDictPrefKeyCount(prefs::kNtpModulesInteractedCountDict, module_id);
+diff --git a/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.h b/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.h
+index 2c0bb051ec..caf07604b0 100644
+--- a/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.h
++++ b/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.h
+@@ -217,9 +217,6 @@ class NewTabPageHandler
+   void MaybeLaunchInteractionSurvey(std::string_view interaction,
+                                     const std::string& module_id,
+                                     int delay_time_ms = 0);
+-#if !BUILDFLAG(IS_ANDROID)
+-  void MaybeShowWebstoreToast();
+-#endif  // !BUILDFLAG(IS_ANDROID)
+ 
+   void RecordModuleInteraction(const std::string& module_id);
+ 
+diff --git a/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler_unittest.cc b/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler_unittest.cc
+index e4e9c49cfc..1871fa1679 100644
+--- a/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler_unittest.cc
++++ b/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler_unittest.cc
+@@ -1715,16 +1715,10 @@ TEST_F(NewTabPageHandlerTest, UpdateActionChipsVisibility) {
+ }
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+-TEST_F(NewTabPageHandlerTest, ShowWebstoreToast) {
++// Its button opens Google's store.
++TEST_F(NewTabPageHandlerTest, DoNotShowWebstoreToast) {
+   profile_->GetPrefs()->SetInteger(prefs::kSeedColorChangeCount, 1);
+ 
+-  EXPECT_CALL(mock_page_, ShowWebstoreToast).Times(1);
+-  mock_page_.FlushForTesting();
+-}
+-
+-TEST_F(NewTabPageHandlerTest, DoNotShowWebstoreToastOnCountExceeded) {
+-  profile_->GetPrefs()->SetInteger(prefs::kSeedColorChangeCount, 4);
+-
+   EXPECT_CALL(mock_page_, ShowWebstoreToast).Times(0);
+   mock_page_.FlushForTesting();
+ }
+diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc
+index b215bf7227..cc7d6584a3 100644
+--- a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc
++++ b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc
+@@ -304,9 +304,8 @@ CustomizeChromeUI::CustomizeChromeUI(content::WebUI* web_ui)
+                      ntp_features::kNtpNextDisablementParam.Get());
+   source->AddBoolean("wallpaperSearchEnabled", wallpaper_search_enabled);
+   source->AddBoolean("toolbarCustomizationEnabled", !BUILDFLAG(IS_ANDROID));
+-  // Chrome Web Store themes are extension themes, which aren't supported on
+-  // Android.
+-  source->AddBoolean("chromeWebStoreThemesEnabled", !BUILDFLAG(IS_ANDROID));
++  // QuickWeb's extension store has no themes.
++  source->AddBoolean("chromeWebStoreThemesEnabled", false);
+   source->AddBoolean(
+       "wallpaperSearchInspirationCardEnabled",
+       wallpaper_search_enabled &&
+-- 
+2.52.0.windows.1
+

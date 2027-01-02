@@ -1,4 +1,4 @@
-// Tests the extension store's shortcut on the start page, in new profiles and in those of an older QuickWeb. Usage: node start_page_test.mjs [outdir] [older outdir, up to 0.3.5] [folder for screenshots]
+// Tests that the start page and the extensions page lead to QuickWeb's extension store and not to Google's, in new profiles and in those of an older QuickWeb. Usage: node start_page_test.mjs [outdir] [older outdir, up to 0.3.5] [folder for screenshots]
 // Opens small windows. The profiles are thrown away.
 import {exe} from './browser.mjs';
 import {sleep} from './cdp.mjs';
@@ -11,8 +11,8 @@ const [build = 'Baseline', older = 'Released', shots] = process.argv.slice(2);
 const OLD = 'https://chrome.google.com/webstore?hl=en', STORE = 'https://quickweb.zetalon.com/store/', OWN = 'https://example.com/';
 let failed = 0; const check = (name, ok, info = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); failed += !ok; };
 
-// The shortcuts on the start page, as "title address".
-const shortcuts = async (which, dir, shot) => {
+// The shortcuts on the start page, as "title address". `more` gets a function that opens another page and looks in it.
+const shortcuts = async (which, dir, shot, more) => {
   rmSync(join(dir, 'DevToolsActivePort'), {force: true});
   const proc = spawn(exe(which), [`--user-data-dir=${dir}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--lang=en-US', '--disable-component-update', '--window-size=1000,760', '--window-position=40,40', 'chrome://newtab'], {stdio: 'ignore'});
   const ended = new Promise(r => proc.once('exit', r));
@@ -25,6 +25,11 @@ const shortcuts = async (which, dir, shot) => {
     const found = (await send('Runtime.evaluate', {returnByValue: true, expression: `(() => { const list = [], walk = root => { for (const e of root.querySelectorAll('*')) { if (e.localName === 'a' && e.closest('.tile')) list.push((e.closest('.tile')?.title ?? '') + ' ' + e.href); if (e.shadowRoot) walk(e.shadowRoot); } }; walk(document); return {ready: !!document.querySelector('ntp-app')?.shadowRoot, list}; })()`})).result.value;
     if (!found.ready) throw new Error('the start page did not load');
     if (shots && shot) writeFileSync(join(shots, shot), (await send('Page.captureScreenshot')).data, 'base64');
+    if (more) await more(async (address, js, name) => {
+      await send('Page.navigate', {url: address}); await sleep(2500);
+      const value = (await send('Runtime.evaluate', {returnByValue: true, awaitPromise: true, expression: `(async () => { const all = (root = document) => [...root.querySelectorAll('*')].flatMap(e => e.shadowRoot ? [e, ...all(e.shadowRoot)] : [e]), sleep = ms => new Promise(r => setTimeout(r, ms)); ${js} })()`})).result.value;
+      if (shots) writeFileSync(join(shots, name), (await send('Page.captureScreenshot')).data, 'base64'); return value;
+    });
     send('Browser.close'); await Promise.race([ended, sleep(10000)]);
     return found.list;
   } finally { proc.kill(); }
@@ -44,6 +49,12 @@ const google = list => list.some(s => s.includes('chrome.google.com')), store = 
 
 if (!existsSync(exe(older))) throw new Error(`no older QuickWeb in ${older}`);
 await Promise.all([
+  profile('other pages', null, dir => shortcuts(build, dir, null, async look => {
+    const links = await look('chrome://extensions/', `return all().filter(e => e.localName === 'a' && /^http/.test(e.href)).map(e => e.textContent.trim() + ' ' + e.href)`, 'extensions.png');
+    check('extensions page: both links go to our store', links.length === 2 && links.every(l => l === `Extension Store ${STORE}`), links.join(', '));
+    const themes = await look('chrome://customize-chrome-side-panel.top-chrome/', `all().find(e => e.id === 'editThemeButton')?.click(); await sleep(2000); const found = all(); return {open: found.some(e => e.id === 'classicChromeTile'), google: found.some(e => e.id === 'chromeWebStoreTile')}`, 'customize.png');
+    check("customize panel: no themes from Google's store", themes.open && !themes.google, JSON.stringify(themes));
+  })),
   profile('new profile', null, async dir => { const l = await shortcuts(build, dir, 'new.png'); check("new profile: QuickWeb's store", store(l) === 1 && !google(l), l.join(', ')); }),
   profile('older profile', () => {}, async dir => { const l = await shortcuts(build, dir, 'older.png'); check("older profile: QuickWeb's store instead of Google's", store(l) === 1 && !google(l), l.join(', ')); }),
   profile('removed', prefs => { prefs.ntp = {...prefs.ntp, most_visited_blacklist: {[createHash('md5').update(OLD).digest('hex')]: null}}; }, async dir => {
